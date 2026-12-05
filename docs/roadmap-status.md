@@ -76,6 +76,7 @@ The HAR intake changes passed 53 unit and CLI tests before private diagnostics w
 
 | Check | Status | Scope and result |
 | --- | --- | --- |
+| Hosted CI for the evidence and handoff changes | Tested and validated | GitHub Actions passed the changes in `c66a4ff`. Java 17 ran the offline suite, checked the packaged archive, and passed the new isolated HTTP evidence fixture. Both Java 17 and Java 21 passed the build, checks and GUI tests. CodeQL passed for Java, JavaScript and Python. [Java CI](https://github.com/YurilLAB/WireZap/actions/runs/47478957149), [CodeQL](https://github.com/YurilLAB/WireZap/actions/runs/47478957188) |
 | Evidence, comparison and draft CLI regressions | Tested and validated | 113 offline unit and CLI tests passed. An independent 216-case check varied the choice of finding, verdict, severity, order and readiness. Synthetic markers and the other finding's ID stayed out of the selected draft. |
 | Fuzz tests of captured evidence and reports | Tested and validated | Atheris ran 250,000 inputs each for raw HAR, structured HAR, assessment comparison and issue draft. A second pass ran 100,000 per target with different seeds. The four targets processed 1.4 million inputs in total. In a separate sensitivity check, the targets detected all 14 deliberately changed behaviors. These results measure the evidence tools on their test inputs. |
 | Live daemon and session separation | Tested and validated | Freshly assembled Java 17 and 21 Linux packages each loaded 53 add-ons. The fixture exported 13 requests from one session and one from the next. It verified 6 of 12 expected routes and 1 of 12, respectively. Both runs stayed incomplete without browser evidence. The fixture checked distinct session markers, stale digest rejection, report redaction and shutdown. |
@@ -83,6 +84,22 @@ The HAR intake changes passed 53 unit and CLI tests before private diagnostics w
 | Scope-filtered Client Map export | Tested and validated | The pinned 0.35.0 exporter wrote four structural or content nodes for two in-scope URLs and retained a synthetic private parent label. Its output matched expected node names, URLs and visit fields in 256 scope and visit combinations. Treat this map as private input. [Browser evidence plan](browser-evidence-plan.md) |
 | Real Firefox fragment rendering | Tested and validated | In fresh Firefox 153.0 contexts the same shell returned HTTP 200 once per run. The positive fixture displayed two of two expected screens. The negative fixture displayed one of two. A server-side request count and browser-side visible headings confirmed both outcomes. [Run the fixture](browser-evidence-plan.md#delivery-and-validation) |
 | Detection accuracy and team workflow | In progress | A licensed side-by-side Burp run, wrong-role browser fixture, labeled reviewer study, durable review records and tracker retry tests remain open. [Comparison and acceptance checks](burp-professional-comparison.md) |
+
+Both fuzz passes used Python 3.12 and Atheris 3.0.0. The second pass used copies of the synthetic corpora as starting inputs. Input counts include mutations and repeated corpus entries.
+
+| Fuzz target | Seed for 250,000 inputs | Seed for independent 100,000 inputs |
+| --- | --- | --- |
+| Raw HAR | 17338 | 90482 |
+| Structured HAR | 17337 | 90481 |
+| Assessment comparison | 17336 | 90483 |
+| Issue draft | 1283321 | 90484 |
+
+The local daemon fixture verified the archive digest before each launch. These hashes identify the exact locally built packages used for the December checks.
+
+| Build and runtime | Linux archive SHA-256 |
+| --- | --- |
+| Temurin 17 | `37da5bfa8cd173457cfc993585ab76f9196ac07fe231f0a74dc99a549ba89820` |
+| Temurin 21 | `db895fc312e12f5998a9387713a9c1c26f75ce4fda03092b27a81e59ff8b9af6` |
 
 ## Test artifact
 
