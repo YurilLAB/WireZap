@@ -80,6 +80,7 @@ import org.parosproxy.paros.view.View;
 import org.parosproxy.paros.view.WorkbenchPanel;
 import org.zaproxy.zap.utils.FontUtils;
 import org.zaproxy.zap.utils.ZapHtmlLabel;
+import org.zaproxy.zap.view.WireZapLightLaf;
 
 // ZAP: Added support for selecting the locale
 
@@ -140,13 +141,13 @@ public class OptionsParamView extends AbstractParam {
     public static final String ALLOW_APP_INTEGRATION_IN_CONTAINERS = "view.allowAppsInContainers";
 
     /**
-     * The default look and feel: Flat Light.
+     * The default WireZap desktop look and feel.
      *
      * @since 2.10.0
      */
-    public static final String DEFAULT_LOOK_AND_FEEL_NAME = "Flat Light";
+    public static final String DEFAULT_LOOK_AND_FEEL_NAME = WireZapLightLaf.NAME;
 
-    public static final String DEFAULT_LOOK_AND_FEEL_CLASS = "com.formdev.flatlaf.FlatLightLaf";
+    public static final String DEFAULT_LOOK_AND_FEEL_CLASS = "org.zaproxy.zap.view.WireZapLightLaf";
     public static final LookAndFeelInfo DEFAULT_LOOK_AND_FEEL =
             new LookAndFeelInfo(DEFAULT_LOOK_AND_FEEL_NAME, DEFAULT_LOOK_AND_FEEL_CLASS);
 
@@ -256,10 +257,10 @@ public class OptionsParamView extends AbstractParam {
 
         scaleImages = getBoolean(SCALE_IMAGES, true);
         showDevWarning = getBoolean(SHOW_DEV_WARNING, true);
-        lookAndFeelInfo =
-                new LookAndFeelInfo(
-                        getString(LOOK_AND_FEEL, DEFAULT_LOOK_AND_FEEL.getName()),
-                        getString(LOOK_AND_FEEL_CLASS, DEFAULT_LOOK_AND_FEEL.getClassName()));
+        String lafClass = getString(LOOK_AND_FEEL_CLASS, DEFAULT_LOOK_AND_FEEL_CLASS);
+        String defaultName =
+                DEFAULT_LOOK_AND_FEEL_CLASS.equals(lafClass) ? DEFAULT_LOOK_AND_FEEL_NAME : "";
+        lookAndFeelInfo = new LookAndFeelInfo(getString(LOOK_AND_FEEL, defaultName), lafClass);
 
         allowAppIntegrationInContainers = getBoolean(ALLOW_APP_INTEGRATION_IN_CONTAINERS, false);
 
@@ -616,7 +617,16 @@ public class OptionsParamView extends AbstractParam {
      * @since 2.8.0
      */
     public String getLookAndFeel() {
-        return this.lookAndFeelInfo.getName();
+        String name = lookAndFeelInfo.getName();
+        if (name == null || name.isEmpty()) {
+            // A saved profile can identify its theme by class alone.
+            for (LookAndFeelInfo laf : UIManager.getInstalledLookAndFeels()) {
+                if (laf.getClassName().equals(lookAndFeelInfo.getClassName())) {
+                    return laf.getName();
+                }
+            }
+        }
+        return name;
     }
 
     /**

@@ -54,6 +54,8 @@ import org.zaproxy.zap.model.SessionUtils;
 import org.zaproxy.zap.utils.FontUtils;
 import org.zaproxy.zap.utils.LocaleUtils;
 import org.zaproxy.zap.view.LocaleDialog;
+import org.zaproxy.zap.view.WireZapDarkLaf;
+import org.zaproxy.zap.view.WireZapLightLaf;
 
 /**
  * The bootstrap process for GUI mode.
@@ -359,6 +361,13 @@ public class GuiBootstrap extends ZapBootstrap {
             return;
         }
         lookAndFeelSet = true;
+
+        UIManager.installLookAndFeel(WireZapLightLaf.NAME, WireZapLightLaf.class.getName());
+        UIManager.installLookAndFeel(WireZapDarkLaf.NAME, WireZapDarkLaf.class.getName());
+        UIManager.installLookAndFeel("Flat Light", "com.formdev.flatlaf.FlatLightLaf");
+        UIManager.installLookAndFeel("Flat Dark", "com.formdev.flatlaf.FlatDarkLaf");
+        UIManager.installLookAndFeel("Flat IntelliJ", "com.formdev.flatlaf.FlatIntelliJLaf");
+        UIManager.installLookAndFeel("Flat Darcula", "com.formdev.flatlaf.FlatDarculaLaf");
 
         UIManager.addAuxiliaryLookAndFeel(new ZapLookAndFeel());
 

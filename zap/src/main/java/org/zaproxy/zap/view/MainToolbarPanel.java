@@ -19,16 +19,23 @@
  */
 package org.zaproxy.zap.view;
 
+import com.formdev.flatlaf.FlatClientProperties;
+import java.awt.BorderLayout;
 import java.awt.Component;
-import java.awt.GridBagConstraints;
+import java.awt.Dimension;
+import java.awt.Insets;
+import java.awt.KeyboardFocusManager;
+import java.awt.Rectangle;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.beans.PropertyChangeEvent;
+import java.beans.PropertyChangeListener;
 import javax.swing.BorderFactory;
-import javax.swing.Box;
-import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
+import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
 import javax.swing.JToggleButton;
 import javax.swing.JToolBar;
 import javax.swing.SwingUtilities;
@@ -51,6 +58,9 @@ public class MainToolbarPanel extends JPanel {
     private static final Logger LOGGER = LogManager.getLogger(MainToolbarPanel.class);
 
     private JToolBar toolbar = null;
+    private JScrollPane scrollPane;
+    private transient PropertyChangeListener toolbarFocusListener;
+
     private JComboBox<String> modeSelect = null;
     private JButton btnNew = null;
     private JButton btnOpen = null;
@@ -65,29 +75,27 @@ public class MainToolbarPanel extends JPanel {
     }
 
     public void initialise() {
-        setLayout(new java.awt.GridBagLayout());
-        setPreferredSize(DisplayUtils.getScaledDimension(getMaximumSize().width, 25));
-        setMaximumSize(DisplayUtils.getScaledDimension(getMaximumSize().width, 25));
-        this.setBorder(BorderFactory.createEtchedBorder());
+        if (scrollPane != null) {
+            return;
+        }
+        setLayout(new BorderLayout());
+        scrollPane =
+                new JScrollPane(
+                        getToolbar(),
+                        JScrollPane.VERTICAL_SCROLLBAR_NEVER,
+                        JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+        scrollPane.setBorder(BorderFactory.createEmptyBorder());
+        scrollPane.setViewportBorder(BorderFactory.createEmptyBorder());
+        scrollPane.getHorizontalScrollBar().setUnitIncrement(DisplayUtils.getScaledSize(24));
+        add(scrollPane, BorderLayout.CENTER);
 
-        GridBagConstraints gridBagConstraints1 = new GridBagConstraints();
-        GridBagConstraints gridBagConstraints2 = new GridBagConstraints();
-
-        gridBagConstraints1.gridx = 0;
-        gridBagConstraints1.gridy = 0;
-        gridBagConstraints1.anchor = java.awt.GridBagConstraints.WEST;
-
-        gridBagConstraints2.gridx = 1;
-        gridBagConstraints2.gridy = 0;
-        gridBagConstraints2.weightx = 1.0;
-        gridBagConstraints2.weighty = 1.0;
-        gridBagConstraints2.anchor = java.awt.GridBagConstraints.EAST;
-        gridBagConstraints2.fill = java.awt.GridBagConstraints.HORIZONTAL;
-
-        add(getToolbar(), gridBagConstraints1);
-        add(Box.createHorizontalGlue(), gridBagConstraints2);
-
+        JLabel wordmark = new JLabel(Constant.messages.getString("wirezap.desktop.name"));
+        wordmark.putClientProperty(FlatClientProperties.STYLE_CLASS, "wirezapWordmark");
+        int gap = DisplayUtils.getScaledSize(8);
+        wordmark.setBorder(BorderFactory.createEmptyBorder(0, gap, 0, gap));
+        toolbar.add(wordmark);
         toolbar.add(getModeSelect());
+        toolbar.addSeparator();
         toolbar.add(getBtnNew());
         toolbar.add(getBtnOpen());
         toolbar.add(getBtnSave());
@@ -98,6 +106,56 @@ public class MainToolbarPanel extends JPanel {
         toolbar.addSeparator();
     }
 
+    @Override
+    public Dimension getPreferredSize() {
+        if (scrollPane == null || isPreferredSizeSet()) {
+            return super.getPreferredSize();
+        }
+        Dimension preferred = toolbar.getPreferredSize();
+        Insets insets = getInsets();
+        int width = preferred.width + insets.left + insets.right;
+        int height = preferred.height + insets.top + insets.bottom;
+        // BorderLayout asks for the north panel's height before setting its new width.
+        if (getParent() != null && getParent().getWidth() > 0) {
+            Insets parentInsets = getParent().getInsets();
+            int available = getParent().getWidth() - parentInsets.left - parentInsets.right;
+            if (width > available) {
+                height += scrollPane.getHorizontalScrollBar().getPreferredSize().height;
+            }
+        }
+        return new Dimension(width, height);
+    }
+
+    @Override
+    public void addNotify() {
+        super.addNotify();
+        if (toolbarFocusListener == null) {
+            toolbarFocusListener = this::scrollToFocusedControl;
+            KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                    .addPropertyChangeListener("focusOwner", toolbarFocusListener);
+        }
+    }
+
+    @Override
+    public void removeNotify() {
+        if (toolbarFocusListener != null) {
+            KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                    .removePropertyChangeListener("focusOwner", toolbarFocusListener);
+            toolbarFocusListener = null;
+        }
+        super.removeNotify();
+    }
+
+    private void scrollToFocusedControl(PropertyChangeEvent event) {
+        if (event.getNewValue() instanceof Component focused
+                && SwingUtilities.isDescendingFrom(focused, toolbar)) {
+            Rectangle target =
+                    SwingUtilities.convertRectangle(
+                            focused.getParent(), focused.getBounds(), toolbar);
+            toolbar.scrollRectToVisible(target);
+        }
+    }
+
     private JToolBar getToolbar() {
         if (toolbar == null) {
             toolbar = new JToolBar();
@@ -105,7 +163,10 @@ public class MainToolbarPanel extends JPanel {
             toolbar.setFloatable(false);
             toolbar.setRollover(true);
             toolbar.setName("Main Toolbar");
-            toolbar.setBorder(BorderFactory.createEmptyBorder());
+            toolbar.putClientProperty(FlatClientProperties.STYLE_CLASS, "wirezapMain");
+            toolbar.putClientProperty(FlatClientProperties.STYLE, "focusableButtons: true");
+            int inset = DisplayUtils.getScaledSize(5);
+            toolbar.setBorder(BorderFactory.createEmptyBorder(inset, inset, inset, inset));
         }
         return toolbar;
     }
@@ -150,6 +211,8 @@ public class MainToolbarPanel extends JPanel {
     private void revalidateAndRepaintToolbar() {
         getToolbar().revalidate();
         getToolbar().repaint();
+        // The scroll pane is a validation root. A new add-on button may also change our height.
+        revalidate();
     }
 
     /**
@@ -281,11 +344,7 @@ public class MainToolbarPanel extends JPanel {
     private JButton getBtnNew() {
         if (btnNew == null) {
             btnNew = new JButton();
-            btnNew.setIcon(
-                    DisplayUtils.getScaledIcon(
-                            new ImageIcon(
-                                    MainToolbarPanel.class.getResource(
-                                            "/resource/icon/16/021.png")))); // 'Blank file' icon
+            btnNew.setIcon(SessionToolbarIcon.NEW);
             btnNew.setToolTipText(Constant.messages.getString("menu.file.newSession"));
             btnNew.getAccessibleContext()
                     .setAccessibleName(Constant.messages.getString("menu.file.newSession"));
@@ -314,11 +373,7 @@ public class MainToolbarPanel extends JPanel {
     private JButton getBtnOpen() {
         if (btnOpen == null) {
             btnOpen = new JButton();
-            btnOpen.setIcon(
-                    DisplayUtils.getScaledIcon(
-                            new ImageIcon(
-                                    MainToolbarPanel.class.getResource(
-                                            "/resource/icon/16/047.png")))); // 'open folder' icon
+            btnOpen.setIcon(SessionToolbarIcon.OPEN);
             btnOpen.setToolTipText(Constant.messages.getString("menu.file.openSession"));
             btnOpen.getAccessibleContext()
                     .setAccessibleName(Constant.messages.getString("menu.file.openSession"));
@@ -347,11 +402,7 @@ public class MainToolbarPanel extends JPanel {
     private JButton getBtnSave() {
         if (btnSave == null) {
             btnSave = new JButton();
-            btnSave.setIcon(
-                    DisplayUtils.getScaledIcon(
-                            new ImageIcon(
-                                    MainToolbarPanel.class.getResource(
-                                            "/resource/icon/16/096.png")))); // 'diskette' icon
+            btnSave.setIcon(SessionToolbarIcon.SAVE);
             btnSave.setToolTipText(Constant.messages.getString("menu.file.persistSession"));
             btnSave.getAccessibleContext()
                     .setAccessibleName(Constant.messages.getString("menu.file.persistSession"));
@@ -387,11 +438,7 @@ public class MainToolbarPanel extends JPanel {
     private JButton getBtnSnapshot() {
         if (btnSnapshot == null) {
             btnSnapshot = new JButton();
-            btnSnapshot.setIcon(
-                    DisplayUtils.getScaledIcon(
-                            new ImageIcon(
-                                    MainToolbarPanel.class.getResource(
-                                            "/resource/icon/fugue/camera.png"))));
+            btnSnapshot.setIcon(SessionToolbarIcon.SNAPSHOT);
             btnSnapshot.setToolTipText(Constant.messages.getString("menu.file.snapshotSession"));
             btnSnapshot
                     .getAccessibleContext()
@@ -428,11 +475,7 @@ public class MainToolbarPanel extends JPanel {
     private JButton getBtnSession() {
         if (btnSession == null) {
             btnSession = new JButton();
-            btnSession.setIcon(
-                    DisplayUtils.getScaledIcon(
-                            new ImageIcon(
-                                    MainToolbarPanel.class.getResource(
-                                            "/resource/icon/16/024.png")))); // 'spreadsheet' icon
+            btnSession.setIcon(SessionToolbarIcon.PROPERTIES);
             btnSession.setToolTipText(Constant.messages.getString("menu.file.sessionProperties"));
             btnSession
                     .getAccessibleContext()
@@ -458,11 +501,7 @@ public class MainToolbarPanel extends JPanel {
             btnOptions
                     .getAccessibleContext()
                     .setAccessibleName(Constant.messages.getString("menu.tools.options"));
-            btnOptions.setIcon(
-                    DisplayUtils.getScaledIcon(
-                            new ImageIcon(
-                                    MainToolbarPanel.class.getResource(
-                                            "/resource/icon/16/041.png"))));
+            btnOptions.setIcon(SessionToolbarIcon.OPTIONS);
             btnOptions.addActionListener(
                     new ActionListener() {
                         @Override

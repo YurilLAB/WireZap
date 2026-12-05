@@ -783,7 +783,9 @@ public class OptionsViewPanel extends AbstractParamPanel {
             UIManager.LookAndFeelInfo[] looks = UIManager.getInstalledLookAndFeels();
             lookAndFeel.addItem(new LookAndFeelInfoUi(OptionsParamView.DEFAULT_LOOK_AND_FEEL));
             for (UIManager.LookAndFeelInfo look : looks) {
-                lookAndFeel.addItem(new LookAndFeelInfoUi(look));
+                if (!look.getClassName().equals(OptionsParamView.DEFAULT_LOOK_AND_FEEL_CLASS)) {
+                    lookAndFeel.addItem(new LookAndFeelInfoUi(look));
+                }
             }
         }
         return lookAndFeel;
@@ -818,7 +820,7 @@ public class OptionsViewPanel extends AbstractParamPanel {
         getScaleImages().setSelected(options.getViewParam().isScaleImages());
         getIconSize().setValue(options.getViewParam().getIconSize());
 
-        String nameLaf = options.getViewParam().getLookAndFeelInfo().getName();
+        String nameLaf = options.getViewParam().getLookAndFeel();
         selectItem(
                 getLookAndFeelSelect(),
                 item -> item.getLookAndFeelInfo().getName().equals(nameLaf));

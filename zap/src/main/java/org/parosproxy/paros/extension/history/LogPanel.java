@@ -180,6 +180,14 @@ public class LogPanel extends AbstractPanel {
 
             historyPanel.add(this.getPanelToolbar(), gridBagConstraints1);
             historyPanel.add(getScrollLog(), gridBagConstraints2);
+            // Center the empty message in the table body, below the column headers.
+            if (getHistoryReferenceTable() instanceof HistoryTable table) {
+                GridBagConstraints empty = new GridBagConstraints();
+                empty.gridx = 0;
+                empty.gridy = 1;
+                empty.insets.top = table.getTableHeader().getPreferredSize().height;
+                historyPanel.add(table.getEmptyMessage(), empty, 0);
+            }
         }
         return historyPanel;
     }
