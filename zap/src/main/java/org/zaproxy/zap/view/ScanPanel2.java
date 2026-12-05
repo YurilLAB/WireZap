@@ -29,6 +29,7 @@ import java.awt.Insets;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
@@ -87,6 +88,7 @@ public abstract class ScanPanel2<GS extends GenericScanner2, SC extends ScanCont
     private JButton optionsButton = null;
     private JProgressBar progressBar = null;
     private ScanStatus scanStatus = null;
+    private final AtomicBoolean progressRefreshPending = new AtomicBoolean();
     private Mode mode = Control.getSingleton().getMode();
 
     private static final Logger LOGGER = LogManager.getLogger(ScanPanel2.class);
@@ -511,8 +513,8 @@ public abstract class ScanPanel2<GS extends GenericScanner2, SC extends ScanCont
         }
 
         if (scanner != null) {
-            getProgressBar().setValue(scanner.getProgress());
             getProgressBar().setMaximum(scanner.getMaximum());
+            getProgressBar().setValue(scanner.getProgress());
         } else {
             getProgressBar().setValue(0);
         }
@@ -547,22 +549,22 @@ public abstract class ScanPanel2<GS extends GenericScanner2, SC extends ScanCont
     public void scanProgress(
             final int id, final String host, final int progress, final int maximum) {
         if (EventQueue.isDispatchThread()) {
-            scanProgressEventHandler(id, host, progress, maximum);
-        } else {
+            refreshScanProgress();
+        } else if (progressRefreshPending.compareAndSet(false, true)) {
+            // These notifications repaint live model state. Queue at most one refresh while
+            // the EDT is busy, even when several scans report progress at the same time.
             EventQueue.invokeLater(
-                    new Runnable() {
-                        @Override
-                        public void run() {
-                            scanProgressEventHandler(id, host, progress, maximum);
-                        }
+                    () -> {
+                        progressRefreshPending.set(false);
+                        refreshScanProgress();
                     });
         }
     }
 
-    private void scanProgressEventHandler(int id, String host, int progress, int maximum) {
-        // log.debug("scanProgress " + prefix + " on " + currentSite + " " + progress);
-        if (this.getSelectedScanner() != null && id == this.getSelectedScanner().getScanId()) {
-            updateProgressAndButtonsState(getSelectedScanner());
+    private void refreshScanProgress() {
+        GS selected = getSelectedScanner();
+        if (selected != null) {
+            updateProgressAndButtonsState(selected);
         }
         setActiveScanLabelsEventHandler();
     }

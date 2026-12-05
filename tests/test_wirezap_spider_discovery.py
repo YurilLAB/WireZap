@@ -1,6 +1,9 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
-from live_wirezap_spider_discovery import discovery_counts
+from live_wirezap_spider_discovery import PAGES, compare_export, discovery_counts
 
 
 class DiscoveryCountsTest(unittest.TestCase):
@@ -20,3 +23,30 @@ class DiscoveryCountsTest(unittest.TestCase):
         self.assertEqual(result["reached"], ["/", "/appendix"])
         self.assertEqual(result["requests"], {"/": 2, "/appendix": 1, "/robots.txt": 1})
         self.assertNotIn("document_requests", result)
+
+    def test_export_compares_exact_fixture_pages_with_independent_server_records(self):
+        base = "http://fixture.invalid"
+        visits = [("/chapter", "document"), ("/button-page", "empty")]
+        entries = [
+            {"request": {"method": "GET", "url": base + route,
+                         "headers": [{"name": "Sec-Fetch-Dest", "value": destination}]},
+             "response": {"status": 200, "content": {"text": PAGES[route]}}}
+            for route, destination in visits
+        ]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "capture.har"
+            self.assertEqual(compare_export(path, base, visits), {"status": "missing"})
+            path.write_bytes(b'{"truncated"')
+            self.assertEqual(compare_export(path, base, visits), {"status": "invalid"})
+            path.write_text(json.dumps({"log": {"version": "1.2", "entries": entries}}))
+            self.assertEqual(compare_export(path, base, visits), {
+                "status": "matched", "http_pages": ["/button-page", "/chapter"], "document_pages": ["/chapter"],
+            })
+            # Identical totals but a different document cannot satisfy the check.
+            swapped = [("/chapter", "empty"), ("/button-page", "document")]
+            self.assertEqual(compare_export(path, base, swapped)["status"], "mismatch")
+            entries[0]["response"]["content"]["text"] = "Wrong page"
+            path.write_text(json.dumps({"log": {"version": "1.2", "entries": entries}}))
+            self.assertEqual(compare_export(path, base, visits), {
+                "status": "mismatch", "http_pages": ["/button-page"], "document_pages": [],
+            })

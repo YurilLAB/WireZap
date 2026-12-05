@@ -212,7 +212,11 @@ Omit `coverage.observations` and add a top-level `har` object to the record. Rep
 }
 ```
 
-When the status helps distinguish outcomes, set the private record’s top-level `schema_version` to `2` and add an integer `expected_status` to the relevant HAR route rule. For example, use `"expected_status": 201` when a creation response must be distinguished from a `202 Accepted` response with the same body. A later matching response can still verify the route. Use a status from 200 to 299 except 206 and 226. Rules that omit the field keep the existing successful-response policy. Version 1 remains supported for older records. Using the new field with version 1 fails validation. The public report format retains schema version 1.
+When the status helps distinguish outcomes, use private assessment schema version `2` or `3` and add an integer `expected_status` to the relevant HAR route rule. For example, use `"expected_status": 201` when a creation response must be distinguished from a `202 Accepted` response with the same body. A later matching response can still verify the route. Use a status from 200 to 299 except 206 and 226. Rules that omit the field keep the existing successful-response policy. Version 1 remains supported for older records. Using the new field with version 1 fails validation. The public report format retains schema version 1.
+
+When a route represents a page visit, use assessment schema version `3` and set `"require_document_request": true` on that route's HAR rule. The same exchange must contain the expected response and exactly one `Sec-Fetch-Dest: document` request header. If a `Sec-Fetch-Mode` request header was captured it must be `navigate`. Prefetch or prerender markers in `Sec-Purpose` or `Purpose` disqualify that exchange. Missing destination evidence, ambiguous metadata and unknown purpose values leave the document request unverified. Fetch Metadata is normally sent for potentially trustworthy URLs. A browser capture that omitted these headers may therefore leave a genuine visit unverified. [Fetch Metadata](https://www.w3.org/TR/fetch-metadata/), [Chrome prerender metadata](https://developer.chrome.com/docs/web-platform/prerender-pages#detect-and-disable-prerender-server-side)
+
+This option expects a trustworthy capture of the browser's outgoing request. Use the browser state recording to verify the intended role, tab and foreground screen. For a Traditional Spider HTTP route or an API request, omit `require_document_request` to keep counting matching verified HTTP exchanges. An explicit `false` has the same effect in version 3. Versions 1 and 2 reject this field. The public report retains its existing format. [Browser coverage](browser-evidence-plan.md#review-a-recorded-browser-map)
 
 - The HAR file is limited to 16 MiB. Its digest covers the exact exported bytes. Record the digest when you capture the evidence and keep both inputs private. The digest links the report input to those bytes. The recorder still establishes which run produced them.
 - Supply one rule per expected route using the exact captured method and URL, including the query when present. Use unique route IDs and unique method and URL pairs. Get expected body digests from a known-good response for the intended fixture and identity. For HAR text, hash the text encoded as UTF-8. For base64, hash the decoded bytes. HAR text may already represent a decoded HTTP body. [HAR 1.2 specification](https://w3c.github.io/web-performance/specs/HAR/Overview.html)
@@ -249,18 +253,20 @@ When running with a HAR, request a separate diagnostics file to see the evidence
 python3 -m tools.wirezap assessment.json --har recorded.har --route-diagnostics private-diagnostics.json > team-summary.json
 ```
 
-The private file has schema version 1, the same opaque assessment ID as the team summary, and coverage totals and reasons. It lists routes in the order they appear in `expected_routes`. Each row counts entries whose method and URL exactly match the rule.
+The private file contains the same opaque assessment ID as the team summary, along with coverage totals and reasons. It uses schema version 2 when any route requires document request evidence and version 1 for the existing HTTP rules. It lists routes in the order they appear in `expected_routes`. Each row counts entries whose method and URL exactly match the rule.
 
 | Route status | Meaning |
 | --- | --- |
 | `verified` | At least one matching entry verified the response. Other entries for that route do not change the result. |
 | `request_not_seen` | The supplied capture had no entry with that route rule's exact method and URL. |
-| `response_not_verified` | Matching entries were present and none verified the response. Fixed reason codes describe the evidence gap. |
+| `document_request_not_verified` | The method and URL matched, but none of those requests met the document requirement. |
+| `response_not_verified` | At least one matching request met its request requirements, but no qualifying exchange verified the response. |
 
-If none of the matching responses verifies the route, the file lists each distinct first failure across those responses. For example, this can show an outage and a different body when they occurred in two separate entries.
+If no exchange verifies the route, the file lists each distinct first failure across the matching entries. For example, this can show an outage and a different body when they occurred in two separate entries.
 
 | Check | Reason codes |
 | --- | --- |
+| Browser document request | `document_metadata_missing`, `document_metadata_invalid`, `request_not_document`, `request_speculative` |
 | Response | `response_missing` |
 | HTTP status | `status_invalid`, `status_unsuccessful`, `status_partial`, `status_delta`, `status_mismatch` |
 | Recorder transfer status | `transfer_failed`, `transfer_status_invalid` |
@@ -312,7 +318,7 @@ The JSON comparison has schema version 1, a `before` and `after` assessment iden
 | `route_inventory_changed` | The runs declared different sets of expected routes. |
 | `authentication_requirement_unknown`, `authentication_requirement_changed` | A run omitted its authentication requirement, or the requirements differ. |
 | `evidence_source_changed` | One run uses a recorded HAR and the other uses supplied observations. |
-| `har_route_rules_changed` | At least one route present in both HAR inventories changed its expected request method, URL, body digest or status constraint. |
+| `har_route_rules_changed` | At least one route present in both HAR inventories changed its method, URL, expected body digest, status constraint or document request requirement. |
 | `har_capture_reused` | The validated HAR inputs have the same SHA-256 digest. Confirm which run produced the capture. |
 | `finding_set_changed` | At least one finding identity appears in only one run. |
 | `comparison_context_missing` | Only one run declares its comparison context, or context was required and neither run declares it. |

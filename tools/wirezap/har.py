@@ -16,6 +16,7 @@ _BAD_ROUTE_CHAR = re.compile(r"[^\x21-\x7e]|[\\#]")
 _BAD_LOCATION = re.compile(r"[^A-Za-z0-9._~!$&'()*+;=:@/%?#\[\]-]|%(?![0-9A-Fa-f]{2})")
 _HTTP_AUTHORITY = re.compile(r"(?:[A-Za-z0-9._~-]+|\[[A-Fa-f0-9:.]+\])(?::[0-9]+)?")
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+_REQUEST_PSEUDO_HEADERS = {":method", ":scheme", ":authority", ":path", ":protocol"}
 _HEADER_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
 
@@ -44,7 +45,7 @@ def _route_url(value):
     return value
 
 
-def _expected_requests(routes, expected_routes, *, allow_status_constraint):
+def _expected_requests(routes, expected_routes, *, allow_status_constraint, allow_document_constraint):
     if (
         not isinstance(routes, list)
         or not isinstance(expected_routes, list)
@@ -75,12 +76,51 @@ def _expected_requests(routes, expected_routes, *, allow_status_constraint):
                 raise ValueError("An expected HAR status requires assessment schema version 2")
             if type(status) is not int or not 200 <= status <= 299 or status in (206, 226):
                 raise ValueError("Expected HAR status must be a full-response success status")
-        expected[key] = (route_id, _digest(rule.get("body_sha256")), status)
+        document = rule.get("require_document_request", False)
+        if "require_document_request" in rule and not allow_document_constraint:
+            raise ValueError("A document request constraint requires assessment schema version 3")
+        if type(document) is not bool:
+            raise ValueError("Expected a boolean document request constraint")
+        expected[key] = (route_id, _digest(rule.get("body_sha256")), status, document)
         route_ids.add(route_id)
 
     if len(expected_routes) != len(route_ids) or set(expected_routes) != route_ids:
         raise ValueError("HAR routes differ from the declared inventory")
     return expected
+
+
+def _document_request_failure(request):
+    # Fetch Metadata is a property of this outgoing request. Response headers,
+    # exporter resource types and the response media type cannot substitute.
+    headers = request.get("headers", [])
+    if not isinstance(headers, list):
+        return "document_metadata_invalid"
+    metadata = {}
+    for field in headers:
+        if not isinstance(field, dict):
+            return "document_metadata_invalid"
+        name, value = field.get("name"), field.get("value")
+        if not isinstance(name, str) or not isinstance(value, str):
+            return "document_metadata_invalid"
+        if name not in _REQUEST_PSEUDO_HEADERS and not _HEADER_NAME.fullmatch(name):
+            return "document_metadata_invalid"
+        if _HEADER_CONTROL.search(value):
+            return "document_metadata_invalid"
+        key = name.lower()
+        if key in ("sec-fetch-dest", "sec-fetch-mode", "sec-purpose", "purpose"):
+            if key in metadata:
+                return "document_metadata_invalid"
+            metadata[key] = value.strip(" \t")
+    for key in ("sec-purpose", "purpose"):
+        if key in metadata:
+            if metadata[key].partition(";")[0].strip().lower() in ("prefetch", "prerender"):
+                return "request_speculative"
+            return "document_metadata_invalid"
+    if "sec-fetch-dest" not in metadata:
+        return "document_metadata_missing"
+    if metadata["sec-fetch-dest"] != "document" or metadata.get("sec-fetch-mode", "navigate") != "navigate":
+        return "request_not_document"
+    return None
 
 
 def _body_failure(response, body_sha256, *, body_forbidden):
@@ -223,19 +263,21 @@ def _response_failure(method, response, body_sha256, expected_status):
     )
 
 
-def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint=True):
+def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint=True,
+                 allow_document_constraint=True):
     """Return verified observations and private diagnostics for the declared routes.
 
-    Count exact request matches, retaining the first verified response in capture
-    order. A route without a verified response records the distinct first failures
-    of its matching entries. Diagnostics follow the expected inventory order.
+    Count exact method and URL matches, retaining the first exchange that meets
+    its request and response requirements. An unverified route records the first
+    failure of each matching entry. Diagnostics follow the expected inventory order.
     """
     if not isinstance(raw, bytes) or len(raw) > MAX_HAR_BYTES or not isinstance(specification, dict):
         raise ValueError("Invalid HAR input")
     if hashlib.sha256(raw).hexdigest() != _digest(specification.get("sha256")):
         raise ValueError("HAR digest differs from the recorded digest")
     expected = _expected_requests(
-        specification.get("routes"), expected_routes, allow_status_constraint=allow_status_constraint
+        specification.get("routes"), expected_routes, allow_status_constraint=allow_status_constraint,
+        allow_document_constraint=allow_document_constraint,
     )
 
     document = decode_json(raw, allow_bom=True)
@@ -248,6 +290,7 @@ def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint
 
     verified = {}
     matched = Counter()
+    eligible_requests = set()
     failures = defaultdict(set)
     for entry in entries:
         request = entry.get("request") if isinstance(entry, dict) else None
@@ -259,10 +302,16 @@ def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint
         match = expected.get((method, url))
         if match is None:
             continue
-        route_id, body_sha256, expected_status = match
+        route_id, body_sha256, expected_status, require_document = match
         matched[route_id] += 1
         if route_id in verified:
             continue
+        if require_document:
+            failure = _document_request_failure(request)
+            if failure:
+                failures[route_id].add(failure)
+                continue
+        eligible_requests.add(route_id)
         response = entry.get("response")
         failure = _response_failure(method, response, body_sha256, expected_status)
         if failure:
@@ -281,7 +330,8 @@ def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint
         if route_id in verified:
             status, reasons = "verified", []
         elif count:
-            status, reasons = "response_not_verified", sorted(failures[route_id])
+            status = "response_not_verified" if route_id in eligible_requests else "document_request_not_verified"
+            reasons = sorted(failures[route_id])
         else:
             status, reasons = "request_not_seen", []
         diagnostics.append(
