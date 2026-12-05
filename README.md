@@ -3,6 +3,8 @@
 WireZap is YurilLAB’s independent fork of ZAP for web and API security testing.
 Standard builds and source launches include a pinned default add-on bundle, with artifact verification and compatibility tests.
 
+Open **Help > WireZap Walkthrough...** in the desktop to practice the new menus with a sample report. [Walkthrough guide](docs/desktop-walkthrough.md)
+
 - [Desktop themes and screenshots](docs/desktop-appearance.md)
 - [Default add-ons and development options](docs/default-addons.md)
 - [Project research and development priorities](docs/fork-research.md)

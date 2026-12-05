@@ -25,6 +25,7 @@ The first fork bundle was validated at `3a1fd80`. Commit `4d158f4` added the Lin
 
 | Work item | Status | Evidence and remaining checks |
 | --- | --- | --- |
+| Interactive desktop onboarding | In progress | The Linux Help menu opens 16 practice steps for settings, History and report sharing. A live desktop run checked all 16 steps, 4,096 seeded navigation actions, reopening at step one and clipboard preservation. Compact-window tests check that the result scrolls into view and that the focused navigation button exposes the result to accessibility tools. Native Windows and macOS walkthroughs and screen-reader checks remain open. [Walkthrough guide](desktop-walkthrough.md) |
 | Desktop appearance and keyboard access | In progress | The Linux desktop passed live checks for toolbar overflow, keyboard access, theme switching, and filtered History. Windows and macOS visual checks remain pending. [Desktop screenshots](desktop-appearance.md) |
 | Build-only CI and Linux preview | In progress | The Java 17 and 21 test suites, package verification, and isolated Linux daemon smoke passed locally. Java CI and CodeQL also passed for the published baseline. Signing, publication and broader platform checks remain open. |
 | Local Linux preview startup and footprint | Completed | Verified the stock and WireZap archives, then completed six fresh-profile pairs and two confirmation pairs under loopback-only isolation. The roadmap records exact installed inventories, startup, memory, disk footprint, and shutdown data. |

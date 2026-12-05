@@ -1,0 +1,60 @@
+# Get started with WireZap
+
+Open **Help > WireZap Walkthrough...** in the desktop. The walkthrough uses a fictional session and a sample report about Rowan. You can try every action without changing settings, copying anything to your clipboard, opening a mail app or entering a password.
+
+## Table of contents
+
+- [Use the walkthrough](#use-the-walkthrough)
+- [Find your settings and History](#find-your-settings-and-history)
+- [Open and redact a report](#open-and-redact-a-report)
+- [Share the reviewed copy and recover the original](#share-the-reviewed-copy-and-recover-the-original)
+- [Find the bundled add-ons](#find-the-bundled-add-ons)
+- [Work with recorded evidence from the command line](#work-with-recorded-evidence-from-the-command-line)
+
+## Use the walkthrough
+
+Each step shows the menu location and one control inside the **Try this control** outline. If a long control name cannot fit on the button, the full name appears in the menu location and the button says **Try**. Activate it to change the **Sample preview** into a **Practice result**. The result stays on screen until you choose **Next**. You can also choose **Next** immediately or **Back** to try an earlier step again. Use **Tab** or **Shift+Tab** to move focus and **Space** to activate a focused button.
+
+Choose **Close** or press **Escape** to leave at any point. At the last step, **Start over** returns to the beginning and **Finish** closes the guide. Reopening it from **Help** starts a new walkthrough.
+
+## Find your settings and History
+
+1. Open **Tools > Options...** to see where WireZap keeps desktop and privacy settings.
+2. In **Display**, use the **Look and Feel** list to try **WireZap Dark**. In the real desktop, select **OK** to save your choice. New profiles start in **WireZap Light**. On a narrow window, scroll the main toolbar horizontally or use the keyboard to bring a control into view. [Desktop appearance](desktop-appearance.md)
+3. In **Call Home**, clear **Telemetry Enabled** and select **OK** to turn off usage statistics. The example starts with an existing profile that has it enabled. Fresh profiles already have it off. The bundled Call Home add-on supplies this panel. Update and news checks have their own settings. [Desktop privacy](desktop-privacy.md)
+4. In the **History** tab, inspect **Filter** when the table says **No requests in this view**. The practice filter shows only POST requests. Clearing that condition reveals a GET that was already recorded.
+
+## Open and redact a report
+
+5. Open **Report** on the main menu bar. Find the commands for exporting alert counts and reviewing text.
+6. Choose **Export Redacted Alert Summary...** and a folder to save `wirezap-alert-summary.txt`. It counts retained alert instances by risk and includes a separate count for instances marked false positive. Duplicate suppression and display limits affect these counts. This command is unavailable in low-memory mode.
+7. Choose **Review and Redact Report...** to see the current alert-count snapshot. In low-memory mode, this window starts empty.
+8. Choose **Open Report...** to review UTF-8 text, JSON or a WireZap recipient ZIP. The example loads three lines that name Rowan as owner, reviewer and backup.
+9. If you need a recoverable original, choose **Protect Original...** before editing. Choose a private folder, then enter and confirm a password. Keep the resulting `wirezap-private-recovery.wzr` and its password separate from the material you share.
+10. Try **Redact Selection**. The example preselects Rowan on the Owner line. In a real review, select the passage yourself and confirm. Only the owner entry changes to `[REDACTED]`. Selecting part of a linked character includes that entire character in the redaction.
+11. Try **Redact All Matches** with Rowan selected on the Reviewer line. Both remaining exact, case-sensitive matches change. Read the whole preview before exporting. Spelling and case variants need their own review.
+
+![Step 10 of the desktop walkthrough with Rowan highlighted on the Owner line and Redact Selection in the outlined practice area](images/wirezap-walkthrough.png)
+
+## Share the reviewed copy and recover the original
+
+12. Choose **Save Shareable Copy...** and a recipient folder to save the edited preview as `wirezap-reviewed-report.txt`. This is the selectable text version.
+13. Choose **Save PDF...** to save `wirezap-reviewed-report.pdf`. WireZap reports when it uses page images for complex text. Use the text copy when the recipient needs selectable words or screen-reader access.
+14. Choose **Copy PDF...** to save the PDF and put the file on the system clipboard. Paste into an application that accepts files and leave the PDF in its folder until you paste.
+15. Choose **Email PDF...** to save `wirezap-report-draft.eml` and ask the desktop to open it. Check the single PDF attachment, choose the recipients and send through your mail app. If the draft opens read-only or there is no mail handler, choose **Save PDF...** in the review window, then attach that file to a new message. [Report sharing guide](assessment-evidence.md#save-copy-or-email-a-reviewed-pdf)
+16. After your team's approval, choose **Open Recovery...**, select the separate private recovery file and enter its password. The original opens in a separate read-only view. Close that view to return to the edited copy. The recipient's PDF and text still contain the redactions. [Recovery guide](assessment-evidence.md#recover-a-protected-original)
+
+## Find the bundled add-ons
+
+On the main toolbar, open **Manage Add-ons** and select **Installed** to inspect the add-ons present in your profile. To check a specific component, compare its name and version with the pinned manifest. The manifest contains 55 entries across platforms, including 22 marked for the minimal core build. A fresh standard Linux package in the recorded test loaded 53 add-ons because packaging selects the platform's WebDriver. A customized profile can show a different set. [Default add-ons](default-addons.md), [Pinned manifest](../zap/src/main/main-add-ons.yml), [Package validation](roadmap-status.md#local-validation)
+
+## Work with recorded evidence from the command line
+
+The following tools read local records from the repository root. Each linked guide explains the inputs and how to read incomplete or inconclusive results.
+
+| Task | Command | Output |
+| --- | --- | --- |
+| Review evidence for a finding | `python3 -m tools.wirezap assessment.json` | A team summary with findings, recorded verdicts and coverage. Supply the HAR when the assessment declares a capture. [Evidence check](assessment-evidence.md#run-the-evidence-check) |
+| Compare runs from the same project | `python3 -m tools.wirezap.compare baseline.json followup.json` | A comparison of finding and coverage changes across two distinct runs. [Compare runs](assessment-evidence.md#compare-two-assessment-runs) |
+| Draft one finding for a teammate | `python3 -m tools.wirezap.draft assessment.json --finding "$finding_id"` | A local text draft for the full finding ID in the team summary. Review the draft before sharing. [Finding draft](assessment-evidence.md#draft-a-finding-for-a-teammate) |
+| Inspect recorded browser states | `python3 -m tools.wirezap.browser_map inventory.json capture.json --share-to outgoing` | A recipient ZIP with separate counts for references, visits and verified visible states. Open the ZIP with **Open Report...**. [Browser-state map](assessment-evidence.md#read-a-recorded-browser-state-map) |
