@@ -17,6 +17,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import urlencode
+from zipfile import ZipFile
 
 REPO = Path(__file__).resolve().parents[1]
 SMOKE = runpy.run_path(str(REPO / ".github/scripts/verify-linux-install.py"))
@@ -158,7 +159,15 @@ def capture_session(port, base, key, requests, marker):
 def assessment_record(base, har, run_id):
     identity = {"project_id": "live-private-project", "run_id": run_id}
     return {
-        **identity, "schema_version": 1, "findings": [],
+        **identity, "schema_version": 1,
+        "metadata": {"author": "private-analyst-canary", "source": "/private/capture-origin"},
+        # These synthetic findings have no verification evidence. A good HAR visit
+        # must never upgrade their verdict in a recipient's report or issue draft.
+        "findings": [
+            {**identity, "target_id": "private-service", "route_id": "start", "method": "GET",
+             "input_id": slot, "severity": "low", "rule_id": 10021}
+            for slot in ("private-slot-one", "private-slot-two")
+        ],
         "coverage": {
             **identity, "browser_ready": False, "extension_ready": False,
             "authentication_required": False, "stop_reason": "exhausted",
@@ -175,6 +184,30 @@ def assessment_record(base, har, run_id):
     }
 
 
+def share_payload(work, command, kind, member_name, private_values):
+    directory = work / f"recipient-{kind}"
+    directory.mkdir()
+    result = subprocess.run(
+        [*command, "--share-to", str(directory)], cwd=REPO, capture_output=True, timeout=10
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (3, b"", b""), result.stderr
+    path = directory / f"wirezap-{kind}.zip"
+    assert list(directory.iterdir()) == [path]
+    with ZipFile(path) as archive:
+        assert archive.namelist() == [member_name] and not archive.comment
+        member = archive.getinfo(member_name)
+        assert member.date_time == (1980, 1, 1, 0, 0, 0) and not member.comment and not member.extra
+        payload = archive.read(member)
+    raw = path.read_bytes()
+    for value in (
+        *private_values, PRIVATE_COOKIE, "query-canary", "live-private", "private-analyst-canary",
+        "/private/capture-origin", "private-slot-", "private-service", "private-before-marker",
+        "private-after-marker", str(work), "fixture.har", "before.har", "after.har", "wz1-", "wza1-",
+    ):
+        assert value.encode() not in raw and value.encode() not in payload
+    return payload
+
+
 def run_report(work, base, har):
     assessment = assessment_record(base, har, "live-private-run")
     assert PRIVATE_COOKIE.encode() in har
@@ -183,15 +216,31 @@ def run_report(work, base, har):
     capture = work / "fixture.har"
     capture.write_bytes(har)
     diagnostics = work / "diagnostics.json"
-    command = [
-        sys.executable, "-m", "tools.wirezap", str(record), "--har",
-        str(capture), "--route-diagnostics", str(diagnostics),
-    ]
-    result = subprocess.run(command, cwd=REPO, capture_output=True, timeout=10)
+    command = [sys.executable, "-m", "tools.wirezap", str(record), "--har", str(capture)]
+    diagnostic_command = [*command, "--route-diagnostics", str(diagnostics)]
+    result = subprocess.run(diagnostic_command, cwd=REPO, capture_output=True, timeout=10)
     assert result.returncode == 3 and result.stderr == b"", (result.returncode, result.stderr)
     report = json.loads(result.stdout)
     assert report["coverage"] == {"status": "incomplete", "expected": len(ROUTES), "reached": 6}, report
-    assert report["findings"] == []
+    finding_ids = [row["finding_id"] for row in report["findings"]]
+    assert len(set(finding_ids)) == 2
+    assert all(row["verification"] == "inconclusive" for row in report["findings"])
+    secrets_in_record = [
+        base, assessment["har"]["sha256"], report["assessment_id"], *finding_ids,
+        json.loads(har)["log"]["entries"][0]["startedDateTime"],
+    ]
+    shared = json.loads(share_payload(work, command, "assessment", "report.json", secrets_in_record))
+    assert shared["coverage"] == report["coverage"]
+    assert shared["findings"] == [
+        {"rule_id": 10021, "severity": "low", "verification": "inconclusive", "count": 2}
+    ]
+    draft_command = [
+        sys.executable, "-m", "tools.wirezap.draft", str(record), "--har", str(capture),
+        "--finding", finding_ids[0],
+    ]
+    draft = share_payload(work, draft_command, "finding", "finding.txt", secrets_in_record).decode()
+    assert "10021" in draft and "inconclusive" in draft and "6/12" in draft
+    assert all(ref.removeprefix("wz1-")[:12] not in draft for ref in finding_ids)
     for private in (
         PRIVATE_COOKIE, "query-canary", base, "live-private", "private-before-marker",
         assessment["har"]["sha256"],
@@ -226,18 +275,24 @@ def run_report(work, base, har):
     assert stat.S_IMODE(diagnostics.stat().st_mode) == 0o600
     for private_value in (PRIVATE_COOKIE, "query-canary", base, "plausible sign-in page", "private-before-marker"):
         assert private_value.encode() not in diagnostic_bytes
-    repeat = subprocess.run(command, cwd=REPO, capture_output=True, timeout=10)
+    repeat = subprocess.run(diagnostic_command, cwd=REPO, capture_output=True, timeout=10)
     assert (repeat.returncode, repeat.stdout, repeat.stderr) == (
         1, b"", b"Could not write private route diagnostics.\n"
     )
     assert diagnostics.read_bytes() == diagnostic_bytes
     diagnostics.unlink()
     capture.write_bytes(har + b"\n")
-    tampered = subprocess.run(command, cwd=REPO, capture_output=True, timeout=10)
+    tampered = subprocess.run(diagnostic_command, cwd=REPO, capture_output=True, timeout=10)
     assert (tampered.returncode, tampered.stdout, tampered.stderr) == (
         1, b"", b"Invalid WireZap assessment record.\n"
     )
     assert not diagnostics.exists()
+    directory = work / "invalid-share"
+    directory.mkdir()
+    invalid = subprocess.run(
+        [*command, "--share-to", str(directory)], cwd=REPO, capture_output=True, timeout=10
+    )
+    assert invalid.returncode == 1 and not invalid.stdout and not list(directory.iterdir())
 
 
 def run_comparison(work, base, before, after):
@@ -256,9 +311,24 @@ def run_comparison(work, base, before, after):
     report = json.loads(result.stdout)
     assert report["before"]["coverage"] == {"status": "incomplete", "expected": len(ROUTES), "reached": 6}
     assert report["after"]["coverage"] == {"status": "incomplete", "expected": len(ROUTES), "reached": 1}
-    assert report["comparison_limits"] == ["before_coverage_incomplete", "after_coverage_incomplete"]
+    assert report["comparison_limits"] == [
+        "before_coverage_incomplete", "after_coverage_incomplete",
+        "before_findings_inconclusive", "after_findings_inconclusive",
+    ]
     assert report["before"]["assessment_id"] != report["after"]["assessment_id"]
-    assert report["findings"] == []
+    assert len(report["findings"]) == 2
+    shared = json.loads(share_payload(work, command, "comparison", "report.json", [
+        base, hashlib.sha256(before).hexdigest(), hashlib.sha256(after).hexdigest(),
+        report["before"]["assessment_id"], report["after"]["assessment_id"],
+        *(row["finding_id"] for row in report["findings"]),
+    ]))
+    assert shared["before"] == report["before"]["coverage"]
+    assert shared["after"] == report["after"]["coverage"]
+    assert sorted(shared["comparison_limits"]) == sorted(report["comparison_limits"])
+    inconclusive = {"severity": "low", "verification": "inconclusive"}
+    assert shared["findings"] == [
+        {"rule_id": 10021, "before": inconclusive, "after": inconclusive, "count": 2}
+    ]
     for private_value in (PRIVATE_COOKIE, "query-canary", base, "live-private", "private-before-marker", "private-after-marker"):
         assert private_value.encode() not in result.stdout
 
@@ -313,8 +383,8 @@ def main():
                         process.wait(timeout=5)
     print(
         f"Live fixture passed with {len(actual)} installed add-ons and {len(REQUESTS)} plus 1 exported requests. "
-        "Comparison kept the 6-of-12 and 1-of-12 runs incomplete. Verified redaction, "
-        "stale digest rejection, and clean shutdown."
+        "Comparison kept the 6-of-12 and 1-of-12 runs incomplete. Verified the recipient "
+        "assessment, comparison and finding archives, stale digest rejection, and clean shutdown."
     )
 
 

@@ -102,7 +102,7 @@ class DiagnosticsCommandTest(unittest.TestCase):
         self.assertEqual(set(self.root.iterdir()), {self.capture, self.destination})
 
     def test_failed_publish_cleans_up_temporary_file(self):
-        with patch("tools.wirezap.__main__.os.link", side_effect=PermissionError):
+        with patch("tools.wirezap.output.os.link", side_effect=PermissionError):
             with self.assertRaises(PermissionError):
                 write_private_diagnostics(self.destination, {"schema_version": 1})
         self.assertEqual(list(self.root.iterdir()), [])
@@ -110,8 +110,8 @@ class DiagnosticsCommandTest(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "This check verifies POSIX file permissions")
     def test_permissive_filesystem_refuses_private_data_before_it_is_written(self):
         with (
-            patch("tools.wirezap.__main__.os.fstat", return_value=SimpleNamespace(st_mode=0o644)),
-            patch("tools.wirezap.__main__._json_output") as serialize,
+            patch("tools.wirezap.output.os.fstat", return_value=SimpleNamespace(st_mode=0o644)),
+            patch("tools.wirezap.__main__.json_text") as serialize,
             self.assertRaises(PermissionError),
         ):
             write_private_diagnostics(self.destination, {"schema_version": 1})

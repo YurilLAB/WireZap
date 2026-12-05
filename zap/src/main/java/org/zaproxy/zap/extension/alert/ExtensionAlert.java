@@ -24,6 +24,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -33,7 +34,10 @@ import java.util.Properties;
 import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.Vector;
+import java.util.concurrent.ExecutionException;
+import javax.swing.JFileChooser;
 import javax.swing.JTree;
+import javax.swing.SwingWorker;
 import javax.swing.tree.TreePath;
 import org.apache.commons.httpclient.URI;
 import org.apache.commons.httpclient.URIException;
@@ -72,6 +76,7 @@ import org.zaproxy.zap.model.SessionStructure;
 import org.zaproxy.zap.model.Target;
 import org.zaproxy.zap.utils.ErrorUtils;
 import org.zaproxy.zap.utils.ThreadUtils;
+import org.zaproxy.zap.view.ZapMenuItem;
 import org.zaproxy.zap.view.popup.MenuWeights;
 
 public class ExtensionAlert extends ExtensionAdaptor
@@ -119,6 +124,7 @@ public class ExtensionAlert extends ExtensionAdaptor
             extensionHook.getHookMenu().addPopupMenuItem(getPopupMenuAlertsRefresh());
             extensionHook.getHookMenu().addPopupMenuItem(getPopupMenuShowAlerts());
 
+            extensionHook.getHookMenu().addReportMenuItem(createRedactedSummaryItem());
             extensionHook.getHookView().addStatusPanel(getAlertPanel());
 
             ExtensionHelp.enableHelpKey(getAlertPanel(), "ui.tabs.alerts");
@@ -126,6 +132,64 @@ public class ExtensionAlert extends ExtensionAdaptor
         extensionHook.addSessionListener(this);
         extensionHook.addOptionsChangedListener(this);
         extensionHook.addApiImplementor(new AlertAPI(this));
+    }
+
+    private ZapMenuItem createRedactedSummaryItem() {
+        ZapMenuItem item = new ZapMenuItem("wirezap.alertsummary.menu", null);
+        item.setEnabled(!Constant.isLowMemoryOptionSet());
+        item.addActionListener(event -> exportRedactedSummary(item));
+        return item;
+    }
+
+    private void exportRedactedSummary(ZapMenuItem item) {
+        AlertTreeModel model = getTreeModel();
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle(Constant.messages.getString("wirezap.alertsummary.choose"));
+        chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+        chooser.setAcceptAllFileFilterUsed(false);
+        if (chooser.showDialog(
+                        getView().getMainFrame(),
+                        Constant.messages.getString("wirezap.alertsummary.export"))
+                != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+        if (model != getTreeModel()) {
+            getView()
+                    .showWarningDialog(Constant.messages.getString("wirezap.alertsummary.changed"));
+            return;
+        }
+        var directory = chooser.getSelectedFile().toPath();
+        var snapshot = RedactedAlertSummary.from(model);
+        item.setEnabled(false);
+        new SwingWorker<Void, Void>() {
+            @Override
+            protected Void doInBackground() throws IOException {
+                snapshot.write(directory);
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                item.setEnabled(true);
+                try {
+                    get();
+                    getView()
+                            .showMessageDialog(
+                                    Constant.messages.getString("wirezap.alertsummary.saved"));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    getView()
+                            .showWarningDialog(
+                                    Constant.messages.getString("wirezap.alertsummary.failed"));
+                } catch (ExecutionException e) {
+                    String key =
+                            e.getCause() instanceof FileAlreadyExistsException
+                                    ? "wirezap.alertsummary.exists"
+                                    : "wirezap.alertsummary.failed";
+                    getView().showWarningDialog(Constant.messages.getString(key));
+                }
+            }
+        }.execute();
     }
 
     @Override

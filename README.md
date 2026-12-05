@@ -9,7 +9,7 @@ Standard builds and source launches include a pinned default add-on bundle, with
 - [WireZap roadmap](docs/roadmap.md)
 - [Comparison with Burp Suite Professional](docs/burp-professional-comparison.md)
 - [Roadmap status and verification](docs/roadmap-status.md)
-- [Offline assessment evidence and shareable reports](docs/assessment-evidence.md)
+- [Offline evidence and redacted sharing archives](docs/assessment-evidence.md#share-a-redacted-archive)
 - [Build and test instructions](BUILDING.md)
 - [Initial validation results](docs/validation.md)
 

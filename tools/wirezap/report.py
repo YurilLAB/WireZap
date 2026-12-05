@@ -40,7 +40,8 @@ def _check_reasons(record, field, *, confirmed):
         raise ValueError(f"{field} reasons contradict the result or are invalid")
 
 
-def _coverage_summary(coverage):
+def coverage_counts(coverage):
+    """Select and validate the three coverage fields used in public output."""
     if type(coverage) is not dict:
         raise ValueError("coverage must be an object")
     status = _choice(coverage.get("status"), _COVERAGE_STATES, "coverage status")
@@ -50,8 +51,19 @@ def _coverage_summary(coverage):
         status == "complete" and (expected == 0 or reached != expected)
     ):
         raise ValueError("coverage status contradicts its route counts")
-    _check_reasons(coverage, "coverage", confirmed=status == "complete")
     return {"status": status, "expected": expected, "reached": reached}
+
+
+def validate_rule_id(value):
+    return _number(value, "rule_id", minimum=1)
+
+
+def validate_severity(value):
+    return _choice(value, _SEVERITIES, "severity")
+
+
+def validate_verdict(value):
+    return _choice(value, _VERIFICATION_STATES, "verification result")
 
 
 def _reference(prefix, identity):
@@ -87,15 +99,13 @@ def _finding_summary(project_id, run_id, finding):
     verification = finding.get("verification")
     if type(verification) is not dict:
         raise ValueError("verification must be an object")
-    result = _choice(
-        verification.get("result"), _VERIFICATION_STATES, "verification result"
-    )
+    result = validate_verdict(verification.get("result"))
     _check_reasons(verification, "verification", confirmed=result != "inconclusive")
-    rule_id = _number(finding.get("rule_id"), "rule_id", minimum=1)
+    rule_id = validate_rule_id(finding.get("rule_id"))
     return {
         "finding_id": _finding_reference(project_id, finding, rule_id),
         "rule_id": rule_id,
-        "severity": _choice(finding.get("severity"), _SEVERITIES, "severity"),
+        "severity": validate_severity(finding.get("severity")),
         "verification": result,
     }
 
@@ -111,7 +121,8 @@ def build_report(project_id: str, run_id: str, coverage: dict, findings: list[di
     if type(findings) is not list or len(findings) > _MAX_FINDINGS:
         raise ValueError("findings must be a list of at most 10000 entries")
 
-    summary = _coverage_summary(coverage)
+    summary = coverage_counts(coverage)
+    _check_reasons(coverage, "coverage", confirmed=summary["status"] == "complete")
     entries = {}
     for finding in findings:
         entry = _finding_summary(project_id, run_id, finding)
