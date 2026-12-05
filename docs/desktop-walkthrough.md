@@ -13,7 +13,7 @@ Open **Help > WireZap Walkthrough...** in the desktop. The walkthrough uses a fi
 
 ## Use the walkthrough
 
-Each step shows the menu location and one control inside the **Try this control** outline. Activate the control to change the **Sample preview** into a **Practice result**. The result stays on screen until you choose **Next**. You can also choose **Next** immediately or **Back** to try an earlier step again. Use **Tab** or **Shift+Tab** to move focus and **Space** to activate a focused button.
+Each step shows the menu location and one control inside the **Try this control** outline. If a long control name cannot fit on the button, the full name appears in the menu location and the button says **Try**. Activate it to change the **Sample preview** into a **Practice result**. The result stays on screen until you choose **Next**. You can also choose **Next** immediately or **Back** to try an earlier step again. Use **Tab** or **Shift+Tab** to move focus and **Space** to activate a focused button.
 
 Choose **Close** or press **Escape** to leave at any point. At the last step, **Start over** returns to the beginning and **Finish** closes the guide. Reopening it from **Help** starts a new walkthrough.
 

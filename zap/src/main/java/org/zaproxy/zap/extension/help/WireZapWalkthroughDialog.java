@@ -65,6 +65,8 @@ final class WireZapWalkthroughDialog extends JDialog {
     private final JTextArea preview = text("preview");
     private final JLabel previewLabel = new JLabel();
     private final JButton action = new JButton();
+    private final FlowLayout actionLayout = new FlowLayout(FlowLayout.LEADING);
+    private final JPanel spotlight = new JPanel(actionLayout);
     private final JButton back = button("back");
     private final JButton next = button("next");
     private final JButton restart = button("restart");
@@ -97,10 +99,17 @@ final class WireZapWalkthroughDialog extends JDialog {
         body.add(instruction, row);
         action.setName("wirezap.walkthrough.action");
         action.addActionListener(event -> practice());
-        var spotlight = new JPanel(new FlowLayout(FlowLayout.LEADING));
         var outline = BorderFactory.createLineBorder(progress.getForeground(), 2);
         spotlight.setBorder(BorderFactory.createTitledBorder(outline, msg("spotlight")));
         spotlight.add(action);
+        spotlight.addComponentListener(
+                new ComponentAdapter() {
+                    @Override
+                    public void componentResized(ComponentEvent event) {
+                        updateControlLabel();
+                    }
+                });
+        action.addPropertyChangeListener("font", event -> updateControlLabel());
         body.add(spotlight, row);
         previewLabel.setLabelFor(preview);
         body.add(previewLabel, row);
@@ -195,7 +204,6 @@ final class WireZapWalkthroughDialog extends JDialog {
         progress.setText(
                 Constant.messages.getString(
                         "wirezap.walkthrough.progress", index + 1, steps.size()));
-        location.setText(step.location());
         instruction.setText(step.instruction());
         instruction.getAccessibleContext().setAccessibleName(step.control());
         preview.getHighlighter().removeAllHighlights();
@@ -224,7 +232,8 @@ final class WireZapWalkthroughDialog extends JDialog {
         }
         previewLabel.setText(caption);
         preview.getAccessibleContext().setAccessibleName(caption);
-        action.setText(step.control());
+        updateControlLabel();
+        action.getAccessibleContext().setAccessibleName(step.control());
         action.setToolTipText(step.control());
         action.getAccessibleContext()
                 .setAccessibleDescription(
@@ -237,6 +246,23 @@ final class WireZapWalkthroughDialog extends JDialog {
         next.getAccessibleContext().setAccessibleDescription(null);
         scroll.getVerticalScrollBar().setValue(0);
         action.requestFocusInWindow();
+    }
+
+    private void updateControlLabel() {
+        var step = steps.get(index);
+        var outer = spotlight.getInsets();
+        int available =
+                spotlight.getWidth() - outer.left - outer.right - 2 * actionLayout.getHgap();
+        // Show the full control name in the wrapping menu path when the button cannot fit it.
+        action.setText(step.control());
+        boolean compact = spotlight.getWidth() > 0 && action.getPreferredSize().width > available;
+        if (compact) {
+            action.setText(msg("try"));
+        }
+        String path = compact ? step.location() + " > " + step.control() : step.location();
+        if (!path.equals(location.getText())) {
+            location.setText(path);
+        }
     }
 
     private void practice() {

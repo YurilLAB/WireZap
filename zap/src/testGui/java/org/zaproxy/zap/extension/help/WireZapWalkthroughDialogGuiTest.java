@@ -161,6 +161,39 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
     }
 
     @Test
+    void longControlNameMovesToTheMenuPathWhenTheButtonCannotFit() {
+        var step = WalkthroughStep.steps().get(5);
+        for (int i = 0; i < 5; i++) {
+            click("next");
+        }
+        var control = button("action");
+        var font = executeInEdt(control::getFont);
+        executeInEdt(
+                () -> {
+                    guide.target().setSize(380, 340);
+                    control.setFont(font.deriveFont(36f));
+                    guide.target().validate();
+                });
+        robot().waitForIdle();
+        guide.button(ID + "action").requireText("Try");
+        guide.textBox(ID + "location").requireText(step.location() + " > " + step.control());
+        assertEquals(
+                step.control(),
+                executeInEdt(() -> control.getAccessibleContext().getAccessibleName()));
+        click("action");
+        guide.textBox(ID + "preview").requireText(step.result());
+        executeInEdt(
+                () -> {
+                    control.setFont(font);
+                    guide.target().setSize(700, 500);
+                    guide.target().validate();
+                });
+        robot().waitForIdle();
+        guide.button(ID + "action").requireText(step.control());
+        guide.textBox(ID + "location").requireText(step.location());
+    }
+
+    @Test
     void compactWindowWrapsLargePrintAndKeepsNavigationReachable() {
         executeInEdt(
                 () -> {
@@ -204,7 +237,7 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
                                                                 control.getY()
                                                                         + control.getHeight()
                                                                         - 1)),
-                        key);
+                        steps.get(i).control() + " (" + key + ")");
             }
             click("action");
             assertTrue(
