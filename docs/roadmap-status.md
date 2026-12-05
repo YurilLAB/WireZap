@@ -1,0 +1,76 @@
+# WireZap roadmap status
+
+The working changes started from fork commit `3a1fd80`. The initial bundle validation covers that baseline. [Fork commit](https://github.com/YurilLAB/zaproxy/commit/3a1fd80cfc255a67007a902e9ef9fb3ed97d5b6c), [initial bundle validation](validation.md)
+
+## Table of contents
+
+- [Status labels](#status-labels)
+- [Work items](#work-items)
+- [Acceptance checks still open](#acceptance-checks-still-open)
+- [Local validation](#local-validation)
+- [Test artifact](#test-artifact)
+
+## Status labels
+
+| Status | Meaning |
+| --- | --- |
+| Pending | The work is planned and implementation or validation has yet to begin. |
+| In progress | Implementation, review, or acceptance checks are underway. |
+| Completed | A discrete deliverable meets its acceptance criteria in the recorded scope. |
+| Tested and validated | A specific check passed for the recorded revision, artifact, and environment. |
+| Not completed | An attempted acceptance check remains open or blocked. The row gives the reason and the next check. |
+
+## Work items
+
+| Work item | Status | Evidence and remaining checks |
+| --- | --- | --- |
+| Build-only CI and Linux preview | In progress | The Java 17 and 21 test suites, package verification, and isolated Linux daemon smoke passed locally. Hosted execution, publication, and broader platform checks remain open. |
+| Local Linux preview startup and footprint | Completed | Verified the stock and WireZap archives, then completed six fresh-profile pairs and two confirmation pairs under loopback-only isolation. The roadmap records exact installed inventories, startup, memory, disk footprint, and shutdown data. |
+| Crawl readiness and route coverage | In progress | The offline evaluator checks intended route visits from private HAR exports. Full coverage also requires browser and extension readiness, confirmation of required login, and normal termination. The optional private diagnostics file explains route-level evidence gaps. Client Spider collection remains open. |
+| Finding accuracy | In progress | The offline verifier binds evidence to the finding context and requires the expected response, rule, and completed processing. The live assessment integration and analyst review workflow remain open. |
+| Private HAR diagnostics | Completed | The offline CLI writes a separate route evidence file with fixed reason codes. Regression tests, publication checks, and a packaged loopback capture passed. [Private route diagnostics](assessment-evidence.md#private-route-diagnostics) |
+| Shareable offline JSON summary | Completed | The offline CLI reports coverage totals and findings through an allowlist. Stable finding references, redaction, malformed input, and exit status checks passed. [Shareable output](assessment-evidence.md#shareable-output) |
+| Offline assessment comparison | Completed | The CLI compares two distinct recorded runs from one project. Offline tests and a packaged two-session capture passed for changed evidence conditions, absent findings, privacy, and stable result ordering. [Compare two assessment runs](assessment-evidence.md#compare-two-assessment-runs) |
+| Shared review history and issue synchronization | Pending | Define review history, export permissions, draft content, and retry behavior. |
+| Preview signing, upgrade, and full packaged-component SBOM | Pending | The remaining release work includes signing, upgrade and rollback, and a whole-distribution component inventory. |
+
+## Acceptance checks still open
+
+| Check | Status | Evidence required |
+| --- | --- | --- |
+| Hosted CI for the current working changes | Pending | Run Java 17 and 21 in GitHub Actions for the revision that includes the package and offline workflow changes. |
+| Packaged desktop and browser startup with outbound isolation | Pending | Extend the successful daemon-only namespace check to the packaged desktop/browser workflow. |
+| Packaged authenticated Client Spider | In progress | Record a browser launch and extension handshake, prove the expected start and role-specific routes, and verify completion reasons against fixture behavior. |
+| Local Chrome Client Spider comparison | Not completed | The earlier browser launch failed with a workspace socket permission error. Rerun in a browser-capable environment and require fixture requests before comparing coverage. |
+| Bodyless HAR exports with missing captured text | Pending | Investigate how to establish an empty body from recorded metadata. The current evaluator keeps such routes unverified. |
+
+## Local validation
+
+| Check | Status | Result |
+| --- | --- | --- |
+| Offline coverage tests | Tested and validated | Unit tests and 6,500 seeded checks exercised missing readiness, 503 responses, empty scope, duplicate visits, and evidence split across observations. |
+| Offline finding tests | Tested and validated | Unit tests and 32,805 combinations exercised absent, mismatched, and ambiguous prerequisites, including 503 responses, incorrect identities, and incomplete processing. |
+| Report redaction and identity tests | Tested and validated | Unit tests and 1,000 seeded checks exercised mixed project and run records, duplicate findings, malformed selectors, and synthetic credential omission. |
+| CLI integration | Tested and validated | End-to-end tests covered context binding, reports without private input, duplicate or malformed JSON, early browser failures, and distinct incomplete and invalid outcomes. |
+| Recorded HAR route checks | Tested and validated | Regression tests and two independent input matrices checked exact request matching, body identity, duplicate visits, malformed archives, stale digests, and report redaction. Atheris 3.0.0 ran 100,000 coverage-guided inputs without a crash or assertion failure. |
+| Live loopback HAR export | Tested and validated | The source-built Linux daemon exported eight fixture requests. The CLI verified two of seven expected routes and rejected the false-green sign-in page, redirect, 503, partial response, and unexpected query. Synthetic request secrets stayed out of the report. |
+| Private route diagnostics | Tested and validated | All 67 offline unit and CLI tests passed. Two independent input checks covered 6,000 structured cases and 9,000 archive and digest variations. A concurrency check exercised 32 competing writers. |
+| HAR diagnostics fuzz checks | Tested and validated | Atheris passed 100,000 inputs on the main target, 150,000 in a comparison against the previous parser, and 120,000 in a separate run with a larger input limit. |
+| Comparison and response evidence regressions | Tested and validated | All 89 offline tests passed. Independent review exercised 10,000 prior/current report inputs, 12,000 assessment pairs, and file-size boundaries. |
+| Current comparison and HAR fuzz checks | Tested and validated | Atheris passed 250,000 structured manual comparison inputs, 150,000 independent mixed-format comparison inputs, and 150,000 HAR inputs covering body checks and diagnostics. |
+| Live diagnostics and report privacy | Tested and validated | The Java 17 preview exported eight loopback requests. The CLI checked all seven private route rows, verified two intended routes, and kept the shareable summary free of fixture secrets. The harness checked file permissions, refusal to overwrite, stale capture rejection, and shutdown. [Live loopback check](assessment-evidence.md#live-loopback-check) |
+| Live comparison of two captures | Tested and validated | The Java 17-built archive passed under Java 17, Debian OpenJDK 21, and Temurin 21. The Java 21-built archive also passed under Temurin 21. In loopback-only namespaces the fixture exported eight and one requests. WireZap verified two and one of seven expected routes and kept both runs incomplete. The fixture exercised redaction, stale capture rejection, and clean shutdown. [Live loopback check](assessment-evidence.md#live-loopback-check) |
+| Java 17 source build and archive verification | Tested and validated | `assemble`, `check`, and `:zap:verifyLinuxPackage` passed with the verified pins and cached dependencies. Fresh test XML confirmed 2,776 core tests passed, 4 skipped, and 136 bundle tests passed. The build used a local Mockito startup agent for the test JVMs. |
+| Java 21 source tests and archive verification | Tested and validated | Temurin 21 test JVMs recorded 2,776 core tests passed, 4 skipped, and 136 bundle tests passed. Gradle verified the Java 21-built Linux archive. An earlier run as mapped namespace UID 0 failed the unreadable-file check. It passed in the full rerun under the ordinary user. |
+| Daemon startup with outbound isolation | Tested and validated | Both archives started with only loopback available in the Linux network namespace. WireZap also passed with normal update settings in fresh and reused profiles. An invalid profile path was refused and its existing file was preserved. |
+| Linux archive and startup | Tested and validated | The source-built tar matched 53 pinned hashes, had unique safe paths and both third-party notices, and installed all 53 add-ons in a fresh profile before shutting down cleanly. |
+| Linux archive rejection | Tested and validated | The actual Gradle verifier rejected tampered, missing, and duplicated add-on entries in temporary archives. The original build output was restored and rechecked by SHA-256. |
+| Manifest and smoke edge cases | Tested and validated | The 55 real pins validated. Separate fixtures rejected 11 malformed manifests and exercised 11 runtime cases, including unsafe archive entries, an unauthorized API, and mismatched or unloaded add-ons. |
+
+The HAR intake changes passed 53 unit and CLI tests before private diagnostics were added. Earlier validation also checked 2,000 seeded records against an independent coverage and verification model and kept synthetic private input out of the results.
+
+## Test artifact
+
+The Java 17 smoke used `ZAP_2.18.0-SNAPSHOT_Linux.tar.gz` with SHA-256
+`7c2604d8e242afb405904311685760d7a35460997ceb6222a544f3826f85b5cf`.
+A separate optional formatter run reported five build-source Java files. Their bytes matched the starting commit, and the changed Java build sources passed that formatting comparison.

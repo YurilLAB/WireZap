@@ -7,8 +7,8 @@ on:
       - main
   pull_request:
 
-concurrency: 
-  group:  ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -17,6 +17,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +25,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test the offline assessment tools
+        if: matrix.java == 17
+        run: python3 -m unittest discover -s tests -p 'test_wirezap_*.py'
       - uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
@@ -31,4 +37,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - run: ./gradlew assemble
       - run: ./gradlew check
+      - name: Verify the Linux archive
+        if: matrix.java == 17
+        run: ./gradlew :zap:verifyLinuxPackage
+      - name: Verify installed add-ons from the Linux archive
+        if: matrix.java == 17
+        timeout-minutes: 3
+        run: python3 .github/scripts/verify-linux-install.py zap/build/distributions/*_Linux.tar.gz
       - run: xvfb-run -a ./gradlew :zap:testGui

@@ -57,6 +57,7 @@ public abstract class UpdateMainAddOns extends DefaultTask {
         Map<String, MarketplaceAddOn> marketplace = Utils.getZapVersionsAddOns(zapVersions);
         MainAddOnsData data = Utils.parseData(getAddOnsData().get().getAsFile().toPath());
         updateAddOns(data, marketplace);
+        Utils.validateLockedAddOns(data);
 
         Utils.updateYaml(
                 data,

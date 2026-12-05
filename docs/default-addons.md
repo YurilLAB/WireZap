@@ -46,8 +46,8 @@ These add-ons remain available separately upstream. LLM/MCP integrations, broad 
 
 The build uses this sequence:
 
-1. `downloadMainAddOns` reads fixed release URLs and expected SHA-256 values from the manifest.
-2. Existing downloads are reused only when their digest matches. Missing or mismatched artifacts must be fetched and verified.
+1. `downloadMainAddOns` checks the manifest for unique IDs, fixed HTTPS URLs, and SHA-256 pins.
+2. Existing downloads are reused only when their digest matches. New downloads are staged temporarily and enter the cache after digest verification.
 3. `prepareBundledAddOns` stages the selected artifacts under `zap/build/bundledAddOns/` and rejects duplicate add-on IDs.
 4. `prepareRun` copies application resources into `zap/build/run/`, and its `prepareRunAddOns` dependency synchronizes only the managed `plugin/` directory.
 5. Standard distribution and installer tasks include the same prepared artifacts, with the normal platform filters where applicable.
@@ -79,6 +79,12 @@ From the repository root, using the Gradle wrapper and JDK 17 or later:
 
 # Build the full and minimal cross-platform distributions.
 ./gradlew :zap:distCrossplatform :zap:distCore
+
+# Build the Linux archive and verify its pinned add-on inventory.
+./gradlew :zap:verifyLinuxPackage
+
+# Check loaded versions from the Linux archive with Python 3.12 or later.
+python3 .github/scripts/verify-linux-install.py zap/build/distributions/*_Linux.tar.gz
 ```
 
 The tests use ZAP's own artifact parser and dependency resolver. They check required capabilities, exact selected files,

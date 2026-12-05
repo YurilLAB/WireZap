@@ -22,13 +22,16 @@ package org.zaproxy.zap.tasks;
 import de.undercouch.gradle.tasks.download.DownloadAction;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Iterator;
 import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.gradle.api.DefaultTask;
-import org.gradle.api.InvalidUserDataException;
 import org.gradle.api.file.DirectoryProperty;
 import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.model.ObjectFactory;
@@ -93,33 +96,47 @@ public class DownloadMainAddOns extends DefaultTask {
 
     private void downloadFile(MainAddOn addOn) throws IOException {
         Path file = addOn.getOutputFile();
-        DownloadAction downloadAction = new DownloadAction(getProject());
-        downloadAction.src(addOn.getUrl());
-        downloadAction.dest(file.toFile());
+        Files.createDirectories(file.getParent());
+        Path pendingDir = Files.createTempDirectory(file.getParent(), ".pending-");
+        Path pending = pendingDir.resolve(file.getFileName());
         try {
-            downloadAction.execute().get();
-        } catch (Exception e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
+            DownloadAction downloadAction = new DownloadAction(getProject());
+            downloadAction.src(addOn.getUrl());
+            downloadAction.dest(pending.toFile());
+            try {
+                downloadAction.execute().get();
+            } catch (Exception e) {
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new IOException("Failed to download add-on " + addOn.getId(), e);
             }
-            throw new IOException("Failed to download:", e);
-        }
 
-        String computedHash = Utils.hash(file, addOn);
-        if (!computedHash.equalsIgnoreCase(addOn.getHash())) {
-            throw new IOException(
-                    "Hash mismatch for file "
-                            + file
-                            + " expected "
-                            + addOn.getHash()
-                            + " but got "
-                            + computedHash);
+            String computedHash = Utils.hash(pending, addOn);
+            if (!computedHash.equalsIgnoreCase(addOn.getHash())) {
+                throw new IOException(
+                        "Hash mismatch for file "
+                                + file
+                                + " expected "
+                                + addOn.getHash()
+                                + " but got "
+                                + computedHash);
+            }
+            try {
+                Files.move(pending, file, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(pending, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(pending);
+            Files.deleteIfExists(pendingDir);
         }
     }
 
     private static boolean hasSameHash(Path file, MainAddOn addOn) {
         try {
-            return Utils.hash(file, addOn).equalsIgnoreCase(addOn.getHash());
+            return Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                    && Utils.hash(file, addOn).equalsIgnoreCase(addOn.getHash());
         } catch (Exception ignore) {
             // Ignore
         }
@@ -127,22 +144,11 @@ public class DownloadMainAddOns extends DefaultTask {
     }
 
     private MainAddOnsData parseData() throws IOException {
-        MainAddOnsData data = Utils.parseData(getAddOnsData().get().getAsFile().toPath());
+        MainAddOnsData data = Utils.readLockedAddOns(getAddOnsData().get().getAsFile().toPath());
         Path outputDirectory = getOutputDir().get().getAsFile().toPath();
-        data.getAddOns()
-                .forEach(
-                        addOn -> {
-                            String fileName = getFileName(addOn.getUrl());
-                            addOn.setOutputFile(outputDirectory.resolve(fileName));
-                        });
-        return data;
-    }
-
-    private static String getFileName(String url) {
-        int index = url.lastIndexOf("/");
-        if (index == -1) {
-            throw new InvalidUserDataException("The url does not contain a file name: " + url);
+        for (MainAddOn addOn : data.getAddOns()) {
+            addOn.setOutputFile(outputDirectory.resolve(Utils.artifactFileName(addOn)));
         }
-        return url.substring(index + 1);
+        return data;
     }
 }

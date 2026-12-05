@@ -240,7 +240,11 @@ tasks.register<Zip>("distCore") {
     }
 }
 
-tasks.register<Tar>("distLinux") {
+fun isOtherPlatformAddOn(name: String) =
+    name.endsWith(".zap") && (name.contains("macos") || name.contains("windows"))
+
+val linuxDistributionRoot = "ZAP_${project.version}"
+val distLinux by tasks.registering(Tar::class) {
     group = "Distribution"
     description = "Bundles the Linux distribution."
 
@@ -249,13 +253,54 @@ tasks.register<Tar>("distLinux") {
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
 
-    val topLevelDir = "ZAP_${project.version}"
     from(distFiles) {
-        into(topLevelDir)
+        into(linuxDistributionRoot)
     }
     from(bundledAddOns) {
-        into("$topLevelDir/plugin")
-        exclude(listOf("Readme.txt", "*macos*.zap", "*windows*.zap"))
+        into("$linuxDistributionRoot/plugin")
+        exclude("Readme.txt")
+        exclude { isOtherPlatformAddOn(it.name) }
+    }
+}
+
+tasks.register("verifyLinuxPackage") {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Checks the Linux archive against the pinned add-on inventory and SHA-256 digests."
+
+    val archiveFile = distLinux.flatMap { it.archiveFile }
+    inputs.file(archiveFile)
+    inputs.file(mainAddOnsFile)
+    inputs.property("useLocalAddOns", useLocalAddOns)
+
+    doLast {
+        if (useLocalAddOns.get()) {
+            throw GradleException("verifyLinuxPackage requires the pinned bundle. Omit -PuseLocalAddOns=true.")
+        }
+
+        val expected = Utils.readLockedAddOns(mainAddOnsFile.toPath()).addOns
+            .associateBy { Utils.artifactFileName(it) }
+            .filterKeys { !isOtherPlatformAddOn(it) }
+            .toMutableMap()
+        val pluginPath = "$linuxDistributionRoot/plugin/"
+        var verified = 0
+
+        tarTree(archiveFile.get().asFile).visit {
+            if (isDirectory || !path.startsWith(pluginPath)) {
+                return@visit
+            }
+            val entryName = path.removePrefix(pluginPath)
+            val addOn = expected.remove(entryName)
+                ?: throw GradleException("Unexpected or duplicate Linux archive add-on entry: $path")
+            if (!Utils.hash(file.toPath(), addOn).equals(addOn.hash, ignoreCase = true)) {
+                throw GradleException("Linux archive add-on digest mismatch: $path")
+            }
+            verified++
+        }
+
+        if (expected.isNotEmpty()) {
+            throw GradleException("Linux archive is missing pinned add-ons: ${expected.keys.sorted().joinToString()}")
+        }
+        logger.lifecycle("Verified $verified pinned add-ons in ${archiveFile.get().asFile.name}.")
     }
 }
 
