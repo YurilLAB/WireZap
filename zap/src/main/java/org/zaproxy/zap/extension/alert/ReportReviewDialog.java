@@ -376,10 +376,11 @@ final class ReportReviewDialog extends JDialog {
                     return switch (format) {
                         case TEXT -> {
                             ReportReviewFiles.writeShare(directory, visible);
-                            yield directory.resolve(ReportReviewFiles.SHARE_NAME);
+                            yield new ReportReviewFiles.SavedReport(
+                                    directory.resolve(ReportReviewFiles.SHARE_NAME), false);
                         }
-                        case PDF, COPY_PDF -> ReportReviewFiles.savePdf(directory, visible);
-                        case EMAIL_DRAFT -> ReportReviewFiles.saveEmailDraft(directory, visible);
+                        case PDF, COPY_PDF, EMAIL_DRAFT -> ReportReviewFiles.savePdfForSharing(
+                                directory, visible, format == Export.EMAIL_DRAFT);
                     };
                 },
                 saved -> {
@@ -387,23 +388,33 @@ final class ReportReviewDialog extends JDialog {
                     dirty = false;
                     switch (format) {
                         case TEXT -> status.setText(msg("saved"));
-                        case PDF -> status.setText(msg("pdfsaved"));
+                        case PDF -> showExportStatus("pdfsaved", saved.imageOnly());
                         case COPY_PDF -> {
                             try {
-                                ReportPdfHandoff.copy(saved);
-                                status.setText(msg("pdfcopied"));
+                                ReportPdfHandoff.copy(saved.path());
+                                showExportStatus("pdfcopied", saved.imageOnly());
                             } catch (IOException e) {
-                                status.setText(msg("copyfailed"));
+                                showExportStatus("copyfailed", saved.imageOnly());
                             }
                         }
                         case EMAIL_DRAFT -> runTask(
-                                () -> openDraft.test(saved),
+                                () -> openDraft.test(saved.path()),
                                 opened ->
-                                        status.setText(msg(opened ? "draftopened" : "draftsaved")),
+                                        showExportStatus(
+                                                opened ? "draftopened" : "draftsaved",
+                                                saved.imageOnly()),
                                 "draftsaved");
                     }
                 },
                 "writefailed");
+    }
+
+    private void showExportStatus(String outcome, boolean imageOnly) {
+        String message = msg(outcome);
+        status.setText(
+                imageOnly
+                        ? Constant.messages.getString("wirezap.reportreview.imagesaved", message)
+                        : message);
     }
 
     private void protectOriginal() {
@@ -439,7 +450,7 @@ final class ReportReviewDialog extends JDialog {
         for (Path previous : previousFolders) {
             try {
                 if (Files.isSameFile(previous, chosen)) {
-                    throw new MixedFoldersException();
+                    throw new ReportReviewFiles.MixedFoldersException();
                 }
             } catch (NoSuchFileException ignored) {
                 // A previously used directory may have been removed.
@@ -514,8 +525,10 @@ final class ReportReviewDialog extends JDialog {
                 } catch (ExecutionException e) {
                     Throwable cause = e.getCause();
                     String message = failure;
-                    if (cause instanceof MixedFoldersException) {
+                    if (cause instanceof ReportReviewFiles.MixedFoldersException) {
                         message = "separate";
+                    } else if (cause instanceof ReportReviewFiles.ExportPendingException) {
+                        message = "pending";
                     } else if (cause instanceof FileAlreadyExistsException) {
                         message = "exists";
                     } else if (cause instanceof ReportReviewPdf.UnsupportedTextException) {
@@ -526,8 +539,6 @@ final class ReportReviewDialog extends JDialog {
             }
         }.execute();
     }
-
-    private static final class MixedFoldersException extends IOException {}
 
     private static final class ReviewArea extends JTextArea {
         ReviewArea() {

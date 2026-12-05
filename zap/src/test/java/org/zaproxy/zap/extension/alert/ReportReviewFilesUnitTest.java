@@ -31,6 +31,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -150,8 +151,11 @@ class ReportReviewFilesUnitTest {
                         message.indexOf(marker) + marker.length(), message.lastIndexOf("\r\n--"));
         assertArrayEquals(expected, Base64.getMimeDecoder().decode(attachment));
 
-        assertThrows(IOException.class, () -> ReportReviewFiles.saveEmailDraft(root, "Changed"));
-        assertThrows(IOException.class, () -> ReportReviewFiles.savePdf(root, "Changed"));
+        assertThrows(
+                FileAlreadyExistsException.class,
+                () -> ReportReviewFiles.saveEmailDraft(root, "Changed"));
+        assertThrows(
+                FileAlreadyExistsException.class, () -> ReportReviewFiles.savePdf(root, "Changed"));
         assertArrayEquals(expected, Files.readAllBytes(pdf));
         byte[] modified = expected.clone();
         modified[modified.length / 2] ^= 1;
@@ -166,14 +170,27 @@ class ReportReviewFilesUnitTest {
     void pdfAndDraftDestinationsAreIncompatibleWithRecoveryInEitherOrder() throws Exception {
         Path privateFolder = Files.createDirectory(root.resolve("private"));
         Files.writeString(privateFolder.resolve(ReportReviewFiles.RECOVERY_NAME), "private");
-        assertThrows(IOException.class, () -> ReportReviewFiles.savePdf(privateFolder, "report"));
         assertThrows(
-                IOException.class, () -> ReportReviewFiles.saveEmailDraft(privateFolder, "report"));
-        for (String name : List.of(ReportReviewFiles.PDF_NAME, ReportReviewFiles.DRAFT_NAME)) {
+                ReportReviewFiles.MixedFoldersException.class,
+                () -> ReportReviewFiles.savePdf(privateFolder, "report"));
+        assertThrows(
+                ReportReviewFiles.MixedFoldersException.class,
+                () -> ReportReviewFiles.saveEmailDraft(privateFolder, "report"));
+        assertThrows(
+                ReportReviewFiles.MixedFoldersException.class,
+                () -> ReportReviewFiles.writeShare(privateFolder, "report"));
+        assertEquals(
+                "private",
+                Files.readString(privateFolder.resolve(ReportReviewFiles.RECOVERY_NAME)));
+        for (String name :
+                List.of(
+                        ReportReviewFiles.SHARE_NAME,
+                        ReportReviewFiles.PDF_NAME,
+                        ReportReviewFiles.DRAFT_NAME)) {
             Path publicFolder = Files.createDirectory(root.resolve(name + "-folder"));
             Files.writeString(publicFolder.resolve(name), "public");
             assertThrows(
-                    IOException.class,
+                    ReportReviewFiles.MixedFoldersException.class,
                     () ->
                             ReportReviewFiles.writeRecovery(
                                     publicFolder,
@@ -181,7 +198,21 @@ class ReportReviewFilesUnitTest {
                                     "unit test passphrase".toCharArray()));
             assertFalse(Files.exists(publicFolder.resolve(ReportReviewFiles.RECOVERY_NAME)));
             assertFalse(Files.exists(publicFolder.resolve(".wirezap-review.pending")));
+            assertEquals("public", Files.readString(publicFolder.resolve(name)));
         }
+    }
+
+    @Test
+    void occupiedStagingFileIsPreservedAndReportedSeparatelyFromAnExistingExport()
+            throws Exception {
+        Path marker = Files.writeString(root.resolve(".wirezap-review.pending"), "another export");
+        assertThrows(
+                ReportReviewFiles.ExportPendingException.class,
+                () -> ReportReviewFiles.savePdf(root, "Reviewed"));
+        assertEquals("another export", Files.readString(marker));
+        assertFalse(Files.exists(root.resolve(ReportReviewFiles.PDF_NAME)));
+        Files.delete(marker);
+        assertTrue(Files.isRegularFile(ReportReviewFiles.savePdf(root, "Reviewed")));
     }
 
     @Test
@@ -262,7 +293,9 @@ class ReportReviewFilesUnitTest {
         Path linked = Files.createSymbolicLink(root.resolve("read.txt"), original);
         assertThrows(IOException.class, () -> ReportReviewFiles.readText(linked));
         Path pending = Files.createSymbolicLink(root.resolve(".wirezap-review.pending"), original);
-        assertThrows(IOException.class, () -> ReportReviewFiles.writeShare(root, "public"));
+        assertThrows(
+                ReportReviewFiles.ExportPendingException.class,
+                () -> ReportReviewFiles.writeShare(root, "public"));
         assertTrue(Files.isSymbolicLink(pending));
         assertEquals("private", Files.readString(original));
         assertFalse(Files.exists(root.resolve(ReportReviewFiles.SHARE_NAME)));

@@ -214,12 +214,27 @@ final class ReportReviewFiles {
         }
     }
 
+    record SavedReport(Path path, boolean imageOnly) {}
+
     static Path savePdf(Path directory, String visibleText) throws IOException {
-        return publish(directory, PDF_NAME, ReportReviewPdf.render(visibleText));
+        return savePdfForSharing(directory, visibleText, false).path();
     }
 
     static Path saveEmailDraft(Path directory, String visibleText) throws IOException {
-        byte[] pdf = ReportReviewPdf.render(visibleText);
+        return savePdfForSharing(directory, visibleText, true).path();
+    }
+
+    static SavedReport savePdfForSharing(Path directory, String visibleText, boolean asDraft)
+            throws IOException {
+        var pdf = ReportReviewPdf.renderWithLayout(visibleText);
+        Path path =
+                asDraft
+                        ? publish(directory, DRAFT_NAME, emailDraft(pdf.bytes()))
+                        : publish(directory, PDF_NAME, pdf.bytes());
+        return new SavedReport(path, pdf.imageOnly());
+    }
+
+    private static byte[] emailDraft(byte[] pdf) {
         // All message headers and filenames are fixed. Only the attachment carries report data.
         String boundary = "wirezap-reviewed-attachment";
         String headers =
@@ -241,13 +256,11 @@ final class ReportReviewFiles {
         byte[] prefix = headers.getBytes(StandardCharsets.US_ASCII);
         byte[] encoded = Base64.getMimeEncoder().encode(pdf);
         byte[] footer = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII);
-        byte[] draft =
-                ByteBuffer.allocate(prefix.length + encoded.length + footer.length)
-                        .put(prefix)
-                        .put(encoded)
-                        .put(footer)
-                        .array();
-        return publish(directory, DRAFT_NAME, draft);
+        return ByteBuffer.allocate(prefix.length + encoded.length + footer.length)
+                .put(prefix)
+                .put(encoded)
+                .put(footer)
+                .array();
     }
 
     static void writeSummary(Path directory, String text) throws IOException {
@@ -272,11 +285,19 @@ final class ReportReviewFiles {
         // cannot both pass the directory separation check. Only its creator may clean it up.
         Path temporary =
                 directory.resolve(review ? STAGING_NAME : ".wirezap-" + UUID.randomUUID() + ".tmp");
-        var channel =
-                FileChannel.open(
-                        temporary,
-                        EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
-                        attributes);
+        FileChannel channel;
+        try {
+            channel =
+                    FileChannel.open(
+                            temporary,
+                            EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
+                            attributes);
+        } catch (FileAlreadyExistsException e) {
+            if (review) {
+                throw new ExportPendingException(e);
+            }
+            throw e;
+        }
         try {
             try (channel) {
                 if (name.equals(RECOVERY_NAME)) {
@@ -350,7 +371,18 @@ final class ReportReviewFiles {
         } catch (NoSuchFileException e) {
             return;
         }
-        throw new FileAlreadyExistsException(
-                "Choose separate folders for public and private copies.");
+        throw new MixedFoldersException();
+    }
+
+    static final class MixedFoldersException extends IOException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    static final class ExportPendingException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        private ExportPendingException(FileAlreadyExistsException cause) {
+            super(cause);
+        }
     }
 }
