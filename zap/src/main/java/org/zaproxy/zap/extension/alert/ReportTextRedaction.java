@@ -19,7 +19,10 @@
  */
 package org.zaproxy.zap.extension.alert;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.BitSet;
+import java.util.Properties;
 import java.util.regex.Pattern;
 
 /** Removes selected UTF-16 ranges without leaving partial graphemes in the resulting text. */
@@ -27,19 +30,80 @@ final class ReportTextRedaction {
 
     private static final String MARKER = "[REDACTED]";
     private static final Pattern GRAPHEME = Pattern.compile("\\X");
+    private static final BitSet LINKERS;
+    private static final BitSet EXTENDERS;
+    private static final BitSet CONSONANTS;
+    private static final int FIRST_LINKER;
+
+    static {
+        var properties = new Properties();
+        try (var stream =
+                ReportTextRedaction.class.getResourceAsStream(
+                        "ReportTextRedactionIndic.properties")) {
+            if (stream == null) {
+                throw new IOException("Missing Indic conjunct data");
+            }
+            properties.load(stream);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        LINKERS = codePoints(properties, "Linker");
+        EXTENDERS = codePoints(properties, "Extend");
+        CONSONANTS = codePoints(properties, "Consonant");
+        FIRST_LINKER = LINKERS.nextSetBit(0);
+    }
+
+    private static BitSet codePoints(Properties properties, String key) {
+        var result = new BitSet();
+        for (String range : properties.getProperty(key).split(" +")) {
+            String[] ends = range.split("-");
+            int first = Integer.parseInt(ends[0], 16);
+            int last = ends.length == 1 ? first : Integer.parseInt(ends[1], 16);
+            result.set(first, last + 1);
+        }
+        return result;
+    }
+
+    // Java 17 and 21 predate UAX #29 revision 49, rule GB9c:
+    // Linker Extend* × Consonant. Apply that rule to the JDK's other grapheme boundaries.
+    private static void joinLinkedConsonants(String source, BitSet boundaries) {
+        boolean afterLinker = false;
+        for (int pos = 0; pos < source.length(); ) {
+            if (!afterLinker && source.charAt(pos) < FIRST_LINKER) {
+                pos++;
+                continue;
+            }
+            int c = source.codePointAt(pos);
+            if (LINKERS.get(c)) {
+                afterLinker = true;
+            } else if (afterLinker && !EXTENDERS.get(c)) {
+                if (CONSONANTS.get(c)) {
+                    boundaries.clear(pos);
+                }
+                afterLinker = false;
+            }
+            pos += Character.charCount(c);
+        }
+    }
 
     private ReportTextRedaction() {}
 
-    static String apply(String source, int start, int end, boolean allMatches) {
-        if (start < 0 || start >= end || end > source.length()) {
-            throw new IllegalArgumentException("Invalid text selection");
-        }
+    static BitSet graphemeBoundaries(String source) {
         var boundaries = new BitSet(source.length() + 1);
         boundaries.set(0);
         var graphemes = GRAPHEME.matcher(source);
         while (graphemes.find()) {
             boundaries.set(graphemes.end());
         }
+        joinLinkedConsonants(source, boundaries);
+        return boundaries;
+    }
+
+    static String apply(String source, int start, int end, boolean allMatches) {
+        if (start < 0 || start >= end || end > source.length()) {
+            throw new IllegalArgumentException("Invalid text selection");
+        }
+        var boundaries = graphemeBoundaries(source);
         start = boundaries.previousSetBit(start);
         end = boundaries.nextSetBit(end);
         if (!allMatches) {

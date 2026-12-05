@@ -102,6 +102,7 @@ dependencies {
     api(libs.commons.lang3)
     api(libs.commons.text)
     implementation(libs.harlib)
+    implementation(libs.pdfbox)
     api(libs.javahelp)
     api(libs.log4j.api)
     api(libs.log4j.api12)

@@ -88,6 +88,32 @@ class BrowserMapTests(unittest.TestCase):
             with self.subTest(events=events):
                 self.assertEqual(run(events)["states"]["visible"], 0)
 
+    def test_current_unlisted_page_can_establish_identity_loss_without_adding_coverage(self):
+        complete = [IDENTITY, NAV, VISIBLE, {**VISIBLE, **SECOND}]
+        sign_in = {**NAV, "location_id": "sign-in", "navigation_id": "expired"}
+        observed = {**VISIBLE, "location_id": "sign-in", "navigation_id": "expired"}
+        expected_locations = run(complete)["locations"]
+        for failure in ({"identity_verified": False}, {"role_id": "wrong"}):
+            lost = {**observed, **failure}
+            with self.subTest(failure=failure):
+                report = run([*complete, sign_in, lost])
+                self.assertEqual(report["status"], "incomplete")
+                self.assertEqual(report["reasons"], ["final_identity_unverified"])
+                self.assertEqual(report["states"]["visible"], 2)
+                self.assertEqual(report["locations"], expected_locations)
+                for control in (
+                    [{**sign_in, "in_scope": False}, lost],
+                    [sign_in, {**lost, "navigation_id": "stale"}],
+                    [sign_in, {**lost, "tab_id": "other"}],
+                    [sign_in, {**lost, "location_id": "different"}],
+                ):
+                    self.assertEqual(run([*complete, *control])["status"], "complete")
+                first_only = [IDENTITY, NAV, VISIBLE, sign_in, lost, IDENTITY]
+                renewed = {**NAV, "navigation_id": "renewed"}
+                second_visible = {**VISIBLE, **SECOND, "navigation_id": "renewed"}
+                self.assertEqual(run([*first_only, second_visible])["states"]["visible"], 1)
+                self.assertEqual(run([*first_only, renewed, second_visible])["status"], "complete")
+
     def test_capture_completion_and_inventory_reliability(self):
         events = [IDENTITY, NAV, VISIBLE, {**VISIBLE, **SECOND}]
         for stop in ("time_limit", "cancelled", "error", "observer_lost"):

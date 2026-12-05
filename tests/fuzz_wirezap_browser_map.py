@@ -51,6 +51,17 @@ def fuzz(data):
             if all((target_tab, current, document, element, viewport, identity)):
                 seen.add(slot)
     event("identity", role_id="private-role", verified=True)
+    final_identity = True
+    if source.ConsumeBool():
+        scope, same_tab, same_nav, same_place, same_role, verified = (source.ConsumeBool() for _ in range(6))
+        event("navigation", in_scope=scope, location_id="unlisted", navigation_id="redirect")
+        event("visible", tab_id="private-tab" if same_tab else "other-tab",
+              navigation_id="redirect" if same_nav else "previous",
+              location_id="unlisted" if same_place else "elsewhere", condition_id="private-heading",
+              document_visible=True, element_visible=True, in_viewport=True,
+              role_id="private-role" if same_role else "guest", identity_verified=verified)
+        if scope and same_tab and same_nav and same_place:
+            final_identity = same_role and verified
     raw_count = len(events)
     digest = hashlib.sha256(inventory).hexdigest()
     if mutation == 1:
@@ -58,7 +69,7 @@ def fuzz(data):
     elif mutation == 2:
         events.pop()
     elif mutation == 3:
-        events.append({**events[-1], "verified": False})
+        events.append({**events[-1], "tab_id": "conflicting-replay"})
     elif mutation == 4:
         digest = "0" * 64
     elif mutation == 5:
@@ -81,7 +92,8 @@ def fuzz(data):
         "expected": 3, "referenced": len(referenced), "with_http_response": len(responded),
         "navigated": len(navigated),
     }
-    assert (report["status"] == "complete") == (len(seen) == 3 and stop == "exhausted")
+    assert ("final_identity_unverified" in report["reasons"]) == (not final_identity)
+    assert (report["status"] == "complete") == (len(seen) == 3 and stop == "exhausted" and final_identity)
     assert "private-" not in json.dumps(report)
 
 

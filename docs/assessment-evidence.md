@@ -6,6 +6,7 @@ WireZap reads a private assessment record and turns the evidence into a summary,
 
 - [Export alert counts from the desktop](#export-alert-counts-from-the-desktop)
 - [Review a report and redact text](#review-a-report-and-redact-text)
+- [Save, copy or email a reviewed PDF](#save-copy-or-email-a-reviewed-pdf)
 - [Recover a protected original](#recover-a-protected-original)
 - [Share a redacted archive](#share-a-redacted-archive)
 - [Run the evidence check](#run-the-evidence-check)
@@ -39,6 +40,29 @@ WireZap counts the whole Alerts tree after you select the directory, including e
 4. Read the edited preview, then choose **Save Shareable Copy...**. Send `wirezap-reviewed-report.txt`. The exported UTF-8 text contains the visible replacements. A selected part of a multi-code-point character expands to the complete visible character. Editing a JSON report also produces a text file. Review all remaining text for information that could identify the subject indirectly.
 
 The session summary is a snapshot. The file you originally opened, earlier exports, backups and clipboard copies each keep their own contents. Handle those as private material.
+
+## Save, copy or email a reviewed PDF
+
+Open **Report > Review and Redact Report...** and check the final text in the preview. Each action below uses that version. Choose a recipient folder you control, separate from the protected original.
+
+| Action in the review window | Result |
+| --- | --- |
+| **Save PDF...** | Saves `wirezap-reviewed-report.pdf` in your chosen folder. |
+| **Copy PDF...** | Saves the same PDF and puts the file on the desktop clipboard. Paste it into a file manager, message or ticket field that accepts files. Keep the file in place until you paste it. |
+| **Email PDF...** | Saves `wirezap-report-draft.eml` with one PDF attachment and asks the desktop to open it. Review the attachment, choose the recipients and send from your mail client. If the draft opens read-only or has no registered mail app, use **Save PDF...** and attach the file to a new message. |
+
+The PDF is generated from the reviewed text. The original report, private recovery data and input file metadata are excluded. The email draft has a fixed subject and an empty recipient list. Once you paste a file or open the draft, the receiving application controls its copies, metadata and account activity. A desktop clipboard manager can see the local file path.
+
+Text covered by the embedded typeface and its supported scripts produces a searchable PDF. For supported mixed or complex scripts, WireZap shapes the reviewed text with fonts installed on the desktop and saves the pages as images. You can still copy or email the PDF file. Choose the UTF-8 text export for text selection or screen-reader use with those reports. The searchable layout accepts up to 512 A4 pages. The image layout accepts up to 12 pages, 32,768 UTF-16 units in total and 4,096 per paragraph. Both have an 8 MiB output limit. WireZap refuses the export if the available fonts cannot display a character or the report exceeds a layout limit.
+
+WireZap can reuse an identical PDF or draft in your chosen folder. If the file has different contents, a changed modification time or user-defined attributes visible to the filesystem provider, choose a different folder. WireZap leaves that file in place. Use **Save Shareable Copy...** for UTF-8 text when the PDF renderer reports an unsupported character or layout limit. [Desktop privacy settings](desktop-privacy.md)
+
+For a repeatable recipient check, export the same reviewed, short-line fixture as text, PDF and email draft. With Python and `pypdf` installed, run the following command from the repository root. It checks the PDF objects and metadata, compares the nonblank text rows and verifies that the single draft attachment matches the PDF byte for byte. Image-based PDFs need a visual comparison.
+
+```sh
+python3 tests/check_wirezap_pdf_delivery.py outgoing/wirezap-reviewed-report.txt \
+    outgoing/wirezap-reviewed-report.pdf outgoing/wirezap-report-draft.eml
+```
 
 ## Recover a protected original
 

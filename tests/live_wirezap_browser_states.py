@@ -11,6 +11,7 @@ from threading import Thread
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.wirezap.browser_map import summarize
+from fixture_wirezap_browser_roles import check_roles
 
 
 SHELL = b"""<!doctype html>
@@ -151,6 +152,7 @@ def main():
                 base = f"http://127.0.0.1:{server.server_port}"
                 check_views(browser, base + "/healthy", details_expected=True)
                 check_views(browser, base + "/missing", details_expected=False)
+                check_roles(browser)
                 version = browser.version
         finally:
             server.shutdown()

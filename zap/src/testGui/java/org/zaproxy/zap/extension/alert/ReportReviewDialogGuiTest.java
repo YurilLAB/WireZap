@@ -20,7 +20,9 @@
 package org.zaproxy.zap.extension.alert;
 
 import static org.assertj.swing.core.matcher.JButtonMatcher.withText;
+import static org.assertj.swing.finder.JFileChooserFinder.findFileChooser;
 import static org.assertj.swing.finder.JOptionPaneFinder.findOptionPane;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -29,7 +31,13 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import java.awt.Toolkit;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Base64;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import javax.swing.JTextArea;
 import org.assertj.swing.fixture.DialogFixture;
 import org.assertj.swing.fixture.JTextComponentFixture;
@@ -38,6 +46,7 @@ import org.assertj.swing.timing.Pause;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.parosproxy.paros.Constant;
 import org.zaproxy.testutils.AbstractGuiTest;
 import org.zaproxy.zap.utils.I18N;
@@ -58,17 +67,22 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
     }
 
     private void showReport(String source) {
+        showReport(source, path -> false);
+    }
+
+    private void showReport(String source, Predicate<Path> openDraft) {
         review =
                 new DialogFixture(
                         robot(),
                         executeInEdt(
                                 () -> {
-                                    var dialog = new ReportReviewDialog(null, source);
+                                    var dialog = new ReportReviewDialog(null, source, openDraft);
                                     dialog.setModal(false);
                                     dialog.setVisible(true);
                                     return dialog;
                                 }));
         text = review.textBox("wirezap.reportreview.text");
+        text.focus().requireFocused();
     }
 
     @AfterEach
@@ -136,6 +150,117 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
         showReport(longLine);
         assertFalse(executeInEdt(() -> ((JTextArea) text.target()).getLineWrap()));
         text.requireText(longLine);
+    }
+
+    @Test
+    void pdfActionsRequireAnOpenReport() {
+        executeInEdt(() -> review.target().dispose());
+        showReport(null);
+        for (String action : List.of("Save PDF...", "Copy PDF...", "Email PDF...")) {
+            review.button(withText(action)).requireDisabled();
+        }
+        review.button(withText("Open Report...")).requireEnabled();
+    }
+
+    @Test
+    void saveAndCopyDeliverTheSameReviewedPdfFile(@TempDir Path directory) throws Exception {
+        int start = SOURCE.indexOf(MARKER);
+        executeInEdt(() -> text.target().select(start, start + MARKER.length()));
+        review.button(withText("Redact All Matches")).click();
+        findOptionPane().using(robot()).yesButton().click();
+        awaitReviewedText("First [REDACTED]\nSecond [REDACTED]\n");
+        var clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
+        clipboard.setContents(new StringSelection("existing clipboard"), null);
+
+        Path saved = Files.createDirectory(directory.resolve("save"));
+        exportTo("Save PDF...", saved);
+        var pdf = saved.resolve("wirezap-reviewed-report.pdf");
+        awaitFile(pdf);
+        assertEquals("existing clipboard", clipboard.getData(DataFlavor.stringFlavor));
+
+        Path copied = Files.createDirectory(directory.resolve("copy with spaces"));
+        exportTo("Copy PDF...", copied);
+        var copy = copied.resolve("wirezap-reviewed-report.pdf");
+        Pause.pause(
+                new Condition("the clipboard contains a file the recipient can paste") {
+                    @Override
+                    public boolean test() {
+                        return clipboard.isDataFlavorAvailable(DataFlavor.javaFileListFlavor);
+                    }
+                },
+                10000);
+        assertEquals(List.of(copy.toFile()), clipboard.getData(DataFlavor.javaFileListFlavor));
+        assertArrayEquals(Files.readAllBytes(pdf), Files.readAllBytes(copy));
+    }
+
+    private void exportTo(String action, Path directory) {
+        var export = review.button(withText(action));
+        Pause.pause(
+                new Condition("the review accepts the next export") {
+                    @Override
+                    public boolean test() {
+                        return executeInEdt(() -> export.target().isEnabled());
+                    }
+                },
+                10000);
+        export.click();
+        var chooser = findFileChooser().using(robot()).target();
+        executeInEdt(
+                () -> {
+                    chooser.setSelectedFile(directory.toFile());
+                    chooser.approveSelection();
+                });
+    }
+
+    private static void awaitFile(Path file) {
+        Pause.pause(
+                new Condition("the published PDF is readable") {
+                    @Override
+                    public boolean test() {
+                        return Files.isRegularFile(file);
+                    }
+                },
+                10000);
+    }
+
+    @Test
+    void emailPresentsTheReviewedAttachmentAndKeepsTheDraftWhenNoAppOpens(@TempDir Path directory)
+            throws Exception {
+        executeInEdt(() -> review.target().dispose());
+        var opened = new AtomicReference<Path>();
+        showReport(
+                SOURCE,
+                draft -> {
+                    opened.set(draft);
+                    return false;
+                });
+        int start = SOURCE.indexOf(MARKER);
+        executeInEdt(() -> text.target().select(start, start + MARKER.length()));
+        review.button(withText("Redact All Matches")).click();
+        findOptionPane().using(robot()).yesButton().click();
+        awaitReviewedText("First [REDACTED]\nSecond [REDACTED]\n");
+
+        exportTo("Save PDF...", directory);
+        Path pdf = directory.resolve("wirezap-reviewed-report.pdf");
+        awaitFile(pdf);
+        exportTo("Email PDF...", directory);
+        var status = review.label("wirezap.reportreview.status").target();
+        Pause.pause(
+                new Condition("the operator sees the saved draft after the mail handoff fails") {
+                    @Override
+                    public boolean test() {
+                        return executeInEdt(() -> status.getText().contains("Draft saved."));
+                    }
+                },
+                10000);
+        var draft = directory.resolve("wirezap-report-draft.eml");
+        assertEquals(draft, opened.get());
+        String message = Files.readString(draft);
+        assertTrue(message.contains("X-Unsent: 1\r\n"));
+        assertTrue(message.contains("Content-Type: application/pdf\r\n"));
+        assertTrue(
+                message.contains(Base64.getMimeEncoder().encodeToString(Files.readAllBytes(pdf))));
+        assertFalse(message.contains(MARKER));
     }
 
     @Test

@@ -91,7 +91,7 @@ class ConstantUnitTest {
     }
 
     @Test
-    void shouldInitialiseHomeDirFromBundledFiles() throws IOException {
+    void shouldInitialiseHomeDirFromBundledFiles() throws IOException, ConfigurationException {
         // Given
         Constant.setZapInstall(zapInstallDir.toString());
         Constant.setZapHome(zapHomeDir.toString());
@@ -99,11 +99,33 @@ class ConstantUnitTest {
         new Constant();
         // Then
         assertHomeFile("config.xml", defaultConfigContents());
+        assertThat(
+                new ZapXmlConfiguration(zapHomeDir.resolve("config.xml").toFile())
+                        .getBoolean("callhome.tel.enabled"),
+                is(false));
         assertHomeFile("log4j2.properties", defaultContents("log4j2-home.properties"));
         assertHomeFile("zap.log", is(not(emptyString())));
         assertHomeFile(".homelock", "");
         assertHomeDirs();
         assertThat(Files.walk(zapHomeDir).count(), is(equalTo(9L)));
+    }
+
+    @Test
+    void shouldKeepExistingTelemetryChoice() throws ConfigurationException {
+        var config = new ZapXmlConfiguration();
+        config.setRootElementName("config");
+        config.setProperty("version", Constant.VERSION_TAG);
+        config.setProperty("callhome.tel.enabled", true);
+        Path configFile = zapHomeDir.resolve("config.xml");
+        config.save(configFile.toFile());
+        Constant.setZapInstall(zapInstallDir.toString());
+        Constant.setZapHome(zapHomeDir.toString());
+
+        new Constant();
+
+        assertThat(
+                new ZapXmlConfiguration(configFile.toFile()).getBoolean("callhome.tel.enabled"),
+                is(true));
     }
 
     @Test
