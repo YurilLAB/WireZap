@@ -116,12 +116,16 @@ def exchange_error(entries, base, receipts):
         status_code = response.get("status")
         if type(status_code) is not int:
             return "status_mismatch"
+        if any(response.get(field) not in (None, "") for field in ("_error", "_failureText")):
+            return "transfer_failed"
+        if response.get("redirectURL", "") != "":
+            return "response_headers_mismatch"
         if status_code == 0 and not markers:
             # The two packaged add-ons can export an empty seed placeholder.
             content = response.get("content")
             if (request["method"] == "GET" and request["url"] in (base, base + "/") and not headers
-                    and response.get("bodySize") == 0 and isinstance(content, dict)
-                    and content.get("size") == 0 and not content.get("text")):
+                    and isinstance(content, dict) and content.get("text", "") == ""
+                    and all(type(n) in (int, float) and n == 0 for n in (response.get("bodySize"), content.get("size")))):
                 continue
             return "unexpected_placeholder"
         if len(markers) != 1 or markers[0] not in receipts:
@@ -138,20 +142,19 @@ def exchange_error(entries, base, receipts):
             return "request_mismatch"
         if status_code != status:
             return "status_mismatch"
-        if any(response.get(field) not in (None, "") for field in ("_error", "_failureText")):
-            return "transfer_failed"
-        if response.get("redirectURL", "") != "":
-            return "response_headers_mismatch"
         content = response.get("content")
         if not isinstance(content, dict):
             return "body_mismatch"
         size = len(text.encode())
         lengths = [value.strip(" \t") for name, value in headers if name == "content-length"]
         types = [value.strip(" \t").lower() for name, value in headers if name == "content-type"]
-        if (lengths != [str(size)] or types != ["text/html"]
+        # This fixed origin sends full, uncompressed, length-delimited responses, including its 404s.
+        if (any(name in ("content-encoding", "transfer-encoding", "content-range") for name, _ in headers)
+                or lengths != [str(size)] or types != ["text/html"]
                 or str(content.get("mimeType")).lower() != "text/html"):
             return "response_headers_mismatch"
-        if any(n not in (-1, size) for n in (response.get("bodySize", -1), content.get("size", -1))):
+        if any(type(n) not in (int, float) or n not in (-1, size)
+               for n in (response.get("bodySize", -1), content.get("size", -1))):
             return "body_mismatch"
         encoding = content.get("encoding", "")
         expected = base64.b64encode(text.encode()).decode("ascii") if encoding == "base64" else text
@@ -166,16 +169,19 @@ def compare_export(path, base, visits, receipts):
         with path.open("rb") as capture:
             raw = read_bytes(capture, MAX_HAR_BYTES)
         digest = hashlib.sha256(raw).hexdigest()
+        # HAR exporters use both spellings for GET /. Keep the raw capture and all other URLs exact.
+        routes = {base + route: route for route in PAGES}
+        routes[base] = "/"
         pages = {}
         for kind, require_document in (("http_pages", False), ("document_pages", True)):
             rules = [
-                {"route_id": route, "method": "GET", "url": base + route,
-                 "body_sha256": hashlib.sha256(body.encode()).hexdigest(),
+                {"route_id": url, "method": "GET", "url": url,
+                 "body_sha256": hashlib.sha256(PAGES[route].encode()).hexdigest(),
                  "expected_status": 200, "require_document_request": require_document}
-                for route, body in PAGES.items()
+                for url, route in routes.items()
             ]
-            observations, _ = evaluate_har(raw, {"sha256": digest, "routes": rules}, list(PAGES))
-            pages[kind] = sorted(row["route_id"] for row in observations)
+            observations, _ = evaluate_har(raw, {"sha256": digest, "routes": rules}, list(routes))
+            pages[kind] = sorted({routes[row["route_id"]] for row in observations})
         entries = decode_json(raw, allow_bom=True)["log"]["entries"]
         error = exchange_error(entries, base, receipts)
     except FileNotFoundError:

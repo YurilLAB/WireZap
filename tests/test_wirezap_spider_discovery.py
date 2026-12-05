@@ -157,3 +157,67 @@ class DiscoveryCountsTest(unittest.TestCase):
                     self.assertEqual(actual["status"], "mismatch" if error else "matched")
                     if error is None:
                         self.assertEqual(actual["seed_placeholders"], 2)
+
+    def test_only_the_empty_origin_path_is_an_alias_for_root(self):
+        base = "http://fixture.invalid"
+        visits = [("/", "document"), ("/", "empty")]
+        entries, receipts = self.export_rows(base, visits)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "capture.har"
+            for first, second, matched in (("", "", True), ("", "/", True), ("/", "", True),
+                                           ("?", "/", False), ("//", "/", False), ("/#part", "/", False)):
+                with self.subTest(first=first, second=second):
+                    entries[0]["request"]["url"] = base + first
+                    entries[1]["request"]["url"] = base + second
+                    path.write_text(json.dumps({"log": {"version": "1.2", "entries": entries}}))
+                    result = compare_export(path, base, visits, receipts)
+                    self.assertEqual(result["status"], "matched" if matched else "mismatch")
+                    if matched:
+                        self.assertEqual(result["http_pages"], ["/"])
+                        self.assertEqual(result["document_pages"], ["/"])
+
+    def test_empty_seed_must_be_well_formed_and_have_no_failure_or_redirect(self):
+        base = "http://fixture.invalid"
+        visits = [("/", "document")]
+        entries, receipts = self.export_rows(base, visits)
+        seed = {"status": 0, "bodySize": 0, "content": {"size": 0}, "headers": []}
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "capture.har"
+            for changes, error in (
+                ({"content": {"size": 0, "text": ""}}, None),
+                ({"bodySize": 0.0, "content": {"size": 0.0}}, None),
+                ({"_error": "net::ERR_FAILED"}, "transfer_failed"),
+                ({"_failureText": "NS_BINDING_ABORTED"}, "transfer_failed"),
+                ({"redirectURL": base + "/chapter"}, "response_headers_mismatch"),
+                ({"bodySize": False}, "unexpected_placeholder"),
+                ({"content": {"size": False}}, "unexpected_placeholder"),
+                ({"content": {"size": 0, "text": False}}, "unexpected_placeholder"),
+                ({"content": {"size": 0, "text": []}}, "unexpected_placeholder"),
+                ({"content": {"size": 0, "text": {}}}, "unexpected_placeholder"),
+            ):
+                with self.subTest(changes=changes):
+                    placeholder = {"request": {"method": "GET", "url": base}, "response": {**seed, **changes}}
+                    path.write_text(json.dumps({"log": {"version": "1.2", "entries": [placeholder, *entries]}}))
+                    result = compare_export(path, base, visits, receipts)
+                    self.assertEqual(result["status"], "mismatch" if error else "matched")
+                    self.assertEqual(result.get("exchange_error"), error)
+
+    def test_auxiliary_404_keeps_the_known_representation_and_size_types(self):
+        base = "http://fixture.invalid"
+        visits = [("/", "document"), ("/favicon.ico", "image")]
+        entries, receipts = self.export_rows(base, visits)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "capture.har"
+            for header in ((None, None), ("Content-Encoding", "gzip"), ("Transfer-Encoding", "chunked"),
+                           ("Content-Range", "bytes 0-38/100")):
+                for size in (-1, len(NOT_FOUND), float(len(NOT_FOUND)), len(NOT_FOUND) + 0.5):
+                    with self.subTest(header=header, size=size):
+                        rows = deepcopy(entries)
+                        response = rows[1]["response"]
+                        response["bodySize"] = size
+                        if header[0]:
+                            response["headers"].append({"name": header[0], "value": header[1]})
+                        path.write_text(json.dumps({"log": {"version": "1.2", "entries": rows}}))
+                        result = compare_export(path, base, visits, receipts)
+                        expected = "matched" if header[0] is None and size in (-1, len(NOT_FOUND)) else "mismatch"
+                        self.assertEqual(result["status"], expected)
