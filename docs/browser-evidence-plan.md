@@ -37,7 +37,7 @@ Burp Suite Professional's crawl paths view shows the first path discovered to a 
 
 ### Five-page discovery check
 
-Three runs used fresh profiles, an isolated loopback HTTP server and the Spider 0.20.0 and Client Side Integration 0.35.0 add-ons in the upstream ZAP 2.17.1 Linux distribution. Those versions match the WireZap manifest. The server recorded each request independently. A page counts once when the server receives its GET. Repeat requests and requests for auxiliary files stay in the request totals.
+Three runs used fresh profiles, an isolated loopback HTTP server and the Spider 0.20.0 and Client Side Integration 0.35.0 add-ons in the upstream ZAP 2.17.1 Linux distribution. Those versions match the WireZap manifest. The server recorded each request independently. The fixture credits the HTTP spider for a GET to an inventory page. For Firefox it requires a GET to that page with a `Sec-Fetch-Dest` of `document`. Duplicates, background fetches, frames and auxiliary files remain in the request totals. The header is a measurement from the controlled browser in this fixture. A document request alone cannot verify what a user saw. [Fetch Metadata](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Dest)
 
 | Engine | Seed and two HTML-linked pages | Link inserted by JavaScript | Page opened by a button | Distinct fixture pages per run |
 |---|---|---|---|---|
@@ -45,6 +45,8 @@ Three runs used fresh profiles, an isolated loopback HTTP server and the Spider 
 | Client Spider with Firefox 153 | 3 of 3 | 1 of 1 | 1 of 1 | 5 of 5 |
 
 The chapter link appears twice and leads to the same appendix. The Traditional Spider also requested `robots.txt` and `sitemap.xml`. The browser requested a favicon. The fixture returned 404 for those files. The table measures arrivals at these five known pages. It gives no estimate of recall on other applications or of finding accuracy.
+
+Three additional runs of the merged WireZap core (`2d58533`) with its full Linux add-on set also reached 3 of 5 and 5 of 5. The server recorded 7 GETs for the Traditional Spider and 15 for the Client Spider in each run. For the browser, eight GETs requested documents, one fetched a favicon and six had an empty fetch destination. A fresh-profile comparison with only the PTK 0.11.0 add-on omitted reached the same five pages with nine GETs. These measurements describe this fixture and bundle. They do not establish the add-on's impact on other sites.
 
 To repeat on Linux, supply the extracted distribution and an installed Firefox binary. The fixture creates its own site and fresh profile for each engine, then prints both the reached pages and the request counts. [Fixture source](../tests/live_wirezap_spider_discovery.py)
 
