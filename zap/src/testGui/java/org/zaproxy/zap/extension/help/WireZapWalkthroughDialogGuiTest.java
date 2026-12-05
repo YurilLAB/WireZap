@@ -161,6 +161,30 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
     }
 
     @Test
+    void pickerCanRevisitStepsWithoutDiscardingTheCurrentResultOnReselection() {
+        var steps = WalkthroughStep.steps();
+        var picker = guide.comboBox(ID + "picker");
+        picker.focus().pressAndReleaseKeys(KeyEvent.VK_2);
+        robot().waitForIdle();
+        picker.requireFocused();
+        guide.label(ID + "progress").requireText("Step 2 of 16");
+        picker.selectItem(9);
+        guide.label(ID + "progress").requireText("Step 10 of 16");
+        guide.textBox(ID + "preview").requireText(steps.get(9).preview());
+        click("action");
+        executeInEdt(() -> picker.target().setSelectedIndex(9));
+        guide.textBox(ID + "preview").requireText(steps.get(9).result());
+        picker.selectItem(steps.size() - 1);
+        guide.button(ID + "next").requireText("Finish");
+        assertNull(nextDescription());
+        click("back");
+        assertEquals(steps.size() - 2, executeInEdt(() -> picker.target().getSelectedIndex()));
+        picker.selectItem(0);
+        guide.button(ID + "back").requireDisabled();
+        guide.textBox(ID + "preview").requireText(steps.get(0).preview());
+    }
+
+    @Test
     void longControlNameMovesToTheMenuPathWhenTheButtonCannotFit() {
         var step = WalkthroughStep.steps().get(5);
         for (int i = 0; i < 5; i++) {
@@ -178,7 +202,7 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
         guide.button(ID + "action").requireText("Try");
         guide.textBox(ID + "location").requireText(step.location() + " > " + step.control());
         assertEquals(
-                step.control(),
+                "Try (" + step.control() + ")",
                 executeInEdt(() -> control.getAccessibleContext().getAccessibleName()));
         click("action");
         guide.textBox(ID + "preview").requireText(step.result());
@@ -191,6 +215,9 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
         robot().waitForIdle();
         guide.button(ID + "action").requireText(step.control());
         guide.textBox(ID + "location").requireText(step.location());
+        assertEquals(
+                step.control(),
+                executeInEdt(() -> control.getAccessibleContext().getAccessibleName()));
     }
 
     @Test

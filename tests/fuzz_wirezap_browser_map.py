@@ -7,7 +7,7 @@ import sys
 import atheris
 
 with atheris.instrument_imports():
-    from tools.wirezap.browser_map import summarize
+    from tools.wirezap.browser_map import evaluate_browser_map
 
 
 def fuzz(data):
@@ -82,11 +82,21 @@ def fuzz(data):
         "stop_reason": stop, "event_count": raw_count, "events": events,
     }
     try:
-        report = summarize(inventory, json.dumps(capture).encode())
+        report, diagnostics = evaluate_browser_map(inventory, json.dumps(capture).encode(), include_diagnostics=True)
     except ValueError:
         assert mutation >= 2
         return
     assert mutation in (0, 1)
+    assert len(diagnostics["states"]) == len(expected)
+    for i, row in enumerate(diagnostics["states"]):
+        assert row["location_id"] == expected[i]["location_id"]
+        assert row["condition_id"] == expected[i]["condition_id"]
+        assert row["referenced"] == (i in referenced)
+        assert row["with_http_response"] == (i in responded)
+        assert row["navigated"] == (i in navigated)
+        assert row["visible"] == (i in seen)
+        if row["visible"]:
+            assert not row["visibility_gaps"]
     assert report["states"] == {"expected": 3, "visible": len(seen), "unverified": 3-len(seen)}
     assert report["locations"] == {
         "expected": 3, "referenced": len(referenced), "with_http_response": len(responded),

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from test_wirezap_cli import assessment, cli
-from tools.wirezap.har import MAX_HAR_BYTES, observations_from_har
+from tools.wirezap.har import MAX_HAR_BYTES, evaluate_har, observations_from_har
 
 
 URL = "https://fixture.invalid/a%2Fb?marker=private-url-canary"
@@ -95,6 +95,26 @@ class HarCoverageTest(unittest.TestCase):
             with self.subTest(entry=bad):
                 self.assertEqual(self.observe(archive(bad)), [])
         self.assertEqual(len(self.observe(archive(*bad_entries, entry()))), 1)
+
+    def test_recorder_transfer_errors_override_matching_status_and_body(self):
+        for field in ("_failureText", "_error"):
+            for value, reason in (("private-error-canary", "transfer_failed"),
+                                  (False, "transfer_status_invalid"), ([], "transfer_status_invalid"),
+                                  ("", None), (None, None)):
+                with self.subTest(field=field, value=value):
+                    recorded = entry()
+                    recorded["response"][field] = value
+                    raw = archive(recorded)
+                    observed, diagnostics = evaluate_har(raw, specification(raw), [ROUTE])
+                    self.assertEqual(len(observed), int(reason is None))
+                    self.assertEqual(diagnostics[0]["reasons"], [reason] if reason else [])
+                    self.assertNotIn("private-error-canary", str(diagnostics))
+                    for entries in ((recorded, entry()), (entry(), recorded)):
+                        retry = archive(*entries)
+                        observed, diagnostics = evaluate_har(retry, specification(retry), [ROUTE])
+                        self.assertEqual(len(observed), 1)
+                        self.assertEqual(diagnostics[0]["observations"], 2)
+                        self.assertEqual(diagnostics[0]["reasons"], [])
 
     def test_inventory_and_route_keys_must_match(self):
         raw = archive(entry())

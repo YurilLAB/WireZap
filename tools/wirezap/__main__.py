@@ -6,13 +6,8 @@ import sys
 from .arguments import ReportArgumentParser
 from .assessment import assessment_reports, read_har, read_input, read_record
 from .assessment import report_from_record as report_from_record
-from .output import json_text, new_output, write_stdout
+from .output import json_text, write_private_diagnostics, write_stdout
 from .sharing import add_share_option, assessment_document, json_document, publish_share
-
-
-def write_private_diagnostics(destination, diagnostics):
-    with new_output(destination) as file:
-        file.write((json_text(diagnostics) + "\n").encode("utf-8"))
 
 
 def main(argv=None):

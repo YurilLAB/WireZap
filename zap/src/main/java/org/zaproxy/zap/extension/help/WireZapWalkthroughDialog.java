@@ -38,6 +38,7 @@ import java.awt.event.WindowEvent;
 import java.util.List;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
@@ -60,6 +61,7 @@ final class WireZapWalkthroughDialog extends JDialog {
 
     private final List<WalkthroughStep> steps = WalkthroughStep.steps();
     private final JLabel progress = new JLabel();
+    private final JComboBox<String> stepPicker = new JComboBox<>();
     private final JTextArea location = text("location");
     private final JTextArea instruction = text("instruction");
     private final JTextArea preview = text("preview");
@@ -81,7 +83,29 @@ final class WireZapWalkthroughDialog extends JDialog {
         setContentPane(content);
 
         progress.setName("wirezap.walkthrough.progress");
-        content.add(progress, BorderLayout.PAGE_START);
+        stepPicker.setName("wirezap.walkthrough.picker");
+        stepPicker.getAccessibleContext().setAccessibleName(msg("picker"));
+        stepPicker.setToolTipText(msg("picker"));
+        stepPicker.setMaximumRowCount(6);
+        for (var step : steps) {
+            stepPicker.addItem(
+                    Constant.messages.getString(
+                            "wirezap.walkthrough.choice",
+                            stepPicker.getItemCount() + 1,
+                            step.control()));
+        }
+        stepPicker.addActionListener(
+                event -> {
+                    int selected = stepPicker.getSelectedIndex();
+                    if (selected >= 0 && selected != index) {
+                        showStep(selected);
+                    }
+                });
+        var header = new JPanel(new BorderLayout(8, 0));
+        progress.setLabelFor(stepPicker);
+        header.add(progress, BorderLayout.LINE_START);
+        header.add(stepPicker, BorderLayout.CENTER);
+        content.add(header, BorderLayout.PAGE_START);
 
         var body = new JXPanel(new GridBagLayout());
         body.setScrollableWidthHint(ScrollableSizeHint.FIT);
@@ -200,6 +224,7 @@ final class WireZapWalkthroughDialog extends JDialog {
 
     private void showStep(int position) {
         index = position;
+        stepPicker.setSelectedIndex(index);
         var step = steps.get(index);
         progress.setText(
                 Constant.messages.getString(
@@ -233,7 +258,6 @@ final class WireZapWalkthroughDialog extends JDialog {
         previewLabel.setText(caption);
         preview.getAccessibleContext().setAccessibleName(caption);
         updateControlLabel();
-        action.getAccessibleContext().setAccessibleName(step.control());
         action.setToolTipText(step.control());
         action.getAccessibleContext()
                 .setAccessibleDescription(
@@ -245,7 +269,9 @@ final class WireZapWalkthroughDialog extends JDialog {
         next.setText(msg(last ? "finish" : "next"));
         next.getAccessibleContext().setAccessibleDescription(null);
         scroll.getVerticalScrollBar().setValue(0);
-        action.requestFocusInWindow();
+        if (!stepPicker.isFocusOwner()) {
+            action.requestFocusInWindow();
+        }
     }
 
     private void updateControlLabel() {
@@ -259,6 +285,14 @@ final class WireZapWalkthroughDialog extends JDialog {
         if (compact) {
             action.setText(msg("try"));
         }
+        action.getAccessibleContext()
+                .setAccessibleName(
+                        compact
+                                ? Constant.messages.getString(
+                                        "wirezap.walkthrough.compactName",
+                                        action.getText(),
+                                        step.control())
+                                : step.control());
         String path = compact ? step.location() + " > " + step.control() : step.location();
         if (!path.equals(location.getText())) {
             location.setText(path);

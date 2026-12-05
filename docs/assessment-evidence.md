@@ -263,9 +263,12 @@ If none of the matching responses verifies the route, the file lists each distin
 | --- | --- |
 | Response | `response_missing` |
 | HTTP status | `status_invalid`, `status_unsuccessful`, `status_partial`, `status_delta`, `status_mismatch` |
+| Recorder transfer status | `transfer_failed`, `transfer_status_invalid` |
 | Captured headers | `headers_invalid`, `status_inconsistent`, `range_unexpected` |
 | Redirect | `redirect_invalid`, `redirect_present` |
 | Body | `body_missing`, `body_encoding_invalid`, `body_digest_mismatch`, `body_inconsistent` |
+
+A Chrome DevTools response can record a transfer failure in `_error`, and Playwright uses `_failureText`. A nonempty error string prevents that entry from verifying a route even when its HTTP status and body digest match. An unexpected field type also prevents verification. A successful later exchange can still verify the route. Raw error text stays out of the diagnostics. [Chrome DevTools HAR exporter](https://github.com/ChromeDevTools/devtools-frontend/blob/main/front_end/models/har/Log.ts), [Playwright HAR recorder](https://github.com/microsoft/playwright/blob/main/packages/playwright-core/src/server/har/harTracer.ts)
 
 These reasons describe the supplied capture. Keep the file with the private inputs because it retains caller-assigned route IDs.
 

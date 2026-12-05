@@ -203,6 +203,14 @@ def _response_failure(method, response, body_sha256, expected_status):
         return "status_delta"
     if expected_status is not None and status != expected_status:
         return "status_mismatch"
+    # Playwright and Chromium HAR exporters can record a transport failure
+    # after receiving successful response headers.
+    for field in ("_failureText", "_error"):
+        error = response.get(field)
+        if error is not None and not isinstance(error, str):
+            return "transfer_status_invalid"
+        if error:
+            return "transfer_failed"
     redirect = response.get("redirectURL", "")
     if not isinstance(redirect, str):
         return "redirect_invalid"

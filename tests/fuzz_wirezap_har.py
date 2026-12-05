@@ -19,6 +19,7 @@ FAILURES = {
     "status_delta", "redirect_present", "redirect_invalid", "body_missing",
     "body_encoding_invalid", "body_digest_mismatch", "body_inconsistent",
     "headers_invalid", "status_inconsistent", "range_unexpected", "status_mismatch",
+    "transfer_failed", "transfer_status_invalid",
 }
 
 
@@ -68,6 +69,8 @@ def corroborates(entry, status):
     request = entry["request"]
     try:
         response = entry["response"]
+        if any(response.get(field) not in (None, "") for field in ("_failureText", "_error")):
+            return False
         content = response["content"]
         text = content["text"]
         encoding = content.get("encoding", "")
@@ -112,6 +115,8 @@ def fuzz_structured_har(data):
             ({"status": 200, "content": {"text": BODY.decode()}}, None),
             ({"status": 201, "content": {"text": BODY.decode()}}, None),
             (created, None),
+            ({"status": 200, "_failureText": "aborted", "content": {"text": BODY.decode()}}, "transfer_failed"),
+            ({"status": 200, "_error": [], "content": {"text": BODY.decode()}}, "transfer_status_invalid"),
             ({"status": 202, "headers": [{"name": ":status", "value": "202"}],
               "content": {"text": BODY.decode()}}, None),
             ({"status": 200, "headers": [{"name": ":status", "value": "503"}],

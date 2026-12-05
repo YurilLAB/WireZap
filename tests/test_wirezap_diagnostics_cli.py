@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from test_wirezap_cli import cli
 from test_wirezap_har import URL, archive, entry, record_for
-from tools.wirezap.__main__ import write_private_diagnostics
+from tools.wirezap.output import write_private_diagnostics
 
 
 class DiagnosticsCommandTest(unittest.TestCase):
@@ -111,7 +111,7 @@ class DiagnosticsCommandTest(unittest.TestCase):
     def test_permissive_filesystem_refuses_private_data_before_it_is_written(self):
         with (
             patch("tools.wirezap.output.os.fstat", return_value=SimpleNamespace(st_mode=0o644)),
-            patch("tools.wirezap.__main__.json_text") as serialize,
+            patch("tools.wirezap.output.json_text") as serialize,
             self.assertRaises(PermissionError),
         ):
             write_private_diagnostics(self.destination, {"schema_version": 1})
