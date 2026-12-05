@@ -155,6 +155,15 @@ def fuzz_structured_har(data):
     if source.ConsumeBool():
         options.reverse()
     page_status = source.PickValueInList([None, 200, 201, 202])
+    require_document = source.ConsumeBool()
+    document = {"name": "Sec-Fetch-Dest", "value": "document"}
+    metadata = [
+        ([document], None), ([], "document_metadata_missing"),
+        ([{"name": "Sec-Fetch-Dest", "value": "iframe"}], "request_not_document"),
+        ([document, document], "document_metadata_invalid"),
+        ([document, {"name": "Sec-Purpose", "value": "prefetch;prerender"}], "request_speculative"),
+    ]
+    qualified = set()
     entries = []
     first_verified = {}
     counts = {route: 0 for route, *_ in options}
@@ -163,10 +172,15 @@ def fuzz_structured_har(data):
         route, method, url, _, variants = source.PickValueInList(options)
         response, reason = source.PickValueInList(variants)
         exact = source.ConsumeBool()
-        entries.append({"request": {"method": method, "url": url if exact else url + "?other"},
-                        "response": response})
+        headers, request_reason = source.PickValueInList(metadata)
+        request = {"method": method, "url": url if exact else url + "?other", "headers": headers}
+        entries.append({"request": request, "response": response})
         if exact:
             counts[route] += 1
+            if route == "page" and require_document and request_reason:
+                failures[route].add(request_reason)
+                continue
+            qualified.add(route)
             if (route == "page" and page_status is not None and response["status"] != page_status
                     and reason not in ("status_partial", "status_delta", "status_unsuccessful")):
                 reason = "status_mismatch"
@@ -180,8 +194,10 @@ def fuzz_structured_har(data):
         {"route_id": route, "method": method, "url": url, "body_sha256": hashlib.sha256(body).hexdigest()}
         for route, method, url, body, _ in options
     ]}
+    page_rule = next(rule for rule in rules["routes"] if rule["route_id"] == "page")
+    page_rule["require_document_request"] = require_document
     if page_status is not None:
-        next(rule for rule in rules["routes"] if rule["route_id"] == "page")["expected_status"] = page_status
+        page_rule["expected_status"] = page_status
     observations, diagnostics = evaluate_har(raw, rules, list(counts))
     assert observations == [
         {"route_id": route, "response_status": status, "in_scope": True, "response_verified": True}
@@ -192,7 +208,8 @@ def fuzz_structured_har(data):
         if route in first_verified:
             status, reasons = "verified", []
         elif count:
-            status, reasons = "response_not_verified", sorted(failures[route])
+            status = "response_not_verified" if route in qualified else "document_request_not_verified"
+            reasons = sorted(failures[route])
         else:
             status, reasons = "request_not_seen", []
         expected.append({"route_id": route, "status": status, "observations": count, "reasons": reasons})

@@ -35,6 +35,7 @@ def _har_rules(record):
     return {
         rule["route_id"]: (
             rule["method"], rule["url"], rule["body_sha256"].lower(), rule.get("expected_status"),
+            rule.get("require_document_request", False),
         )
         for rule in record["har"]["routes"]
     }

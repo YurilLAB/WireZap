@@ -36,6 +36,7 @@ class TestZapCommon(unittest.TestCase):
         scan_id = 1
         zap = Mock()
         zap.spider.scan.return_value = scan_id
+        zap.spider.option_max_duration = "0"
         zap.spider.status.side_effect = ["0", "50", "100"]
         target = "http://target.example.com"
 
