@@ -51,13 +51,7 @@ launch4j {
 }
 
 val installerDataDir = layout.buildDirectory.dir("installerData").get().asFile
-val bundledAddOns: Any = provider {
-    if (version.toString().endsWith("SNAPSHOT")) {
-        file("src/main/dist/plugin")
-    } else {
-        tasks.named("downloadMainAddOns")
-    }
-}
+val bundledAddOns = tasks.named("prepareBundledAddOns")
 
 val prepareCommonInstallerData by tasks.registering(Sync::class) {
     destinationDir = File(installerDataDir, "common")

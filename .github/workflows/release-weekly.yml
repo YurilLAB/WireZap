@@ -7,6 +7,7 @@ on:
 
 jobs:
   release:
+    if: github.repository == 'zaproxy/zaproxy'
     name: Build and Release
     runs-on: ubuntu-latest
     steps:

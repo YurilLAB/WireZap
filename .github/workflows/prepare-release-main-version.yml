@@ -5,6 +5,7 @@ on:
 
 jobs:
   prepare-release:
+    if: github.repository == 'zaproxy/zaproxy'
     name: Prepare Release
     runs-on: ubuntu-latest
     steps:

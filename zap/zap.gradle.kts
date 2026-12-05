@@ -144,11 +144,14 @@ dependencies {
 
 tasks.register<JavaExec>("run") {
     group = ApplicationPlugin.APPLICATION_GROUP
-    description = "Runs ZAP from source, using the default dev home."
+    description = "Runs ZAP from source with the default add-ons, using the default dev home."
+
+    val prepareRun = tasks.named<Copy>("prepareRun")
+    dependsOn(prepareRun)
 
     mainClass.set("org.zaproxy.zap.ZAP")
     classpath = sourceSets["main"].runtimeClasspath
-    workingDir = distDir
+    workingDir(prepareRun.map { it.destinationDir })
 }
 
 tasks.register<JavaExec>("runAddOnTests") {

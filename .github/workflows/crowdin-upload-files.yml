@@ -5,6 +5,7 @@ on:
 
 jobs:
   upload:
+    if: github.repository == 'zaproxy/zaproxy'
     name: Upload Files
     runs-on: ubuntu-latest
     steps:

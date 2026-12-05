@@ -1,0 +1,138 @@
+# Default add-ons
+
+This fork includes a curated, version-pinned add-on set in standard distributions and source launches.
+It is intended as a general-purpose web and API security testing platform.
+
+## What is bundled
+
+The complete source of truth is [`zap/src/main/main-add-ons.yml`](../zap/src/main/main-add-ons.yml).
+The initial selection contains **55 add-ons**, including required libraries, platform drivers, and supporting components.
+These are not 55 independent vulnerability detectors. The minimal `distCore` package selects the **22** entries marked `core: true`.
+
+Many useful features already existed in upstream's release selection. The fork retains and updates those components,
+then adds the following defaults:
+
+| Add-on | ID | Initial pinned version | Upstream maturity | Purpose |
+| --- | --- | --- | --- | --- |
+| Access Control Testing | `accessControl` | 13 | Alpha | Test explicitly configured user/resource access expectations. |
+| Active scanner rules, beta | `ascanrulesBeta` | 68 | Beta | Extend the released active rule set with separately identified beta rules. |
+| Custom Payloads | `custompayloads` | 0.16.0 | Release | Supply reusable payloads to supported rules. |
+| HTTPS Info | `httpsInfo` | 17 | Alpha | Inspect TLS configuration and supported HTTPS checks. |
+| Params | `params` | 0.1.0 | Release | Track observed parameters; preserve functionality moved out of core. |
+| Passive scanner rules, beta | `pscanrulesBeta` | 50 | Beta | Extend passive analysis with separately identified beta rules. |
+| OWASP PTK | `ptk` | 0.11.0 | Beta | Add browser-side security analysis through the PTK integration. |
+
+Upstream maturity labels are retained. Inclusion does not promote an alpha or beta add-on to release status.
+The selection does not enable every experimental scan pack or make every add-on action run automatically.
+Authentication methods, access rules, scan scope, active scanning, and external service configuration still require the relevant setup.
+
+The retained set covers:
+
+| Area | Representative add-ons |
+| --- | --- |
+| Crawling and browser integration | `spider`, `client`, `selenium`, platform WebDrivers |
+| Authentication and stateful flows | `authhelper`, `formhandler`, `sequence`, `zest` |
+| API import and testing | `openapi`, `graphql`, `postman`, `soap` |
+| Core scanning and transport | `ascanrules`, `pscan`, `pscanrules`, `network`, `websocket`, `oast` |
+| Repeatable testing and evidence | `automation`, `reports`, `exim`, `retest`, `insights`, `alertFilters` |
+| Manual testing and customization | `requester`, `fuzz`, `replacer`, `encoder`, `scripts`, `graaljs` |
+| Client dependency detection | `retire` |
+
+`spiderAjax` and `domxss` are removed from the default manifest, following upstream's move toward Client Spider and PTK.
+See the [September 2026 upstream update](https://www.zaproxy.org/blog/2026-10-01-zap-updates-september-2026/).
+These add-ons remain available separately upstream. LLM/MCP integrations, broad alpha rule packs, and gRPC are optional choices for now.
+
+## How installation works
+
+The build uses this sequence:
+
+1. `downloadMainAddOns` reads fixed release URLs and expected SHA-256 values from the manifest.
+2. Existing downloads are reused only when their digest matches. Missing or mismatched artifacts must be fetched and verified.
+3. `prepareBundledAddOns` stages the selected artifacts under `zap/build/bundledAddOns/` and rejects duplicate add-on IDs.
+4. `prepareRun` copies application resources into `zap/build/run/`, and its `prepareRunAddOns` dependency synchronizes only the managed `plugin/` directory.
+5. Standard distribution and installer tasks include the same prepared artifacts, with the normal platform filters where applicable.
+
+A download or checksum failure fails the build. The process does not silently replace a missing pin with the latest Marketplace version.
+After a successful build, the bundled add-ons are present in the installation; initial launch does not need to download them from the Marketplace.
+Normal user-driven Marketplace updates remain available after installation.
+
+Downloaded `.zap` binaries and generated installations are not checked into Git. The build prepares its own output directories;
+it does not populate or clean the user's ZAP home. Existing user-home add-ons and preferences remain a separate runtime input,
+so use a fresh `-dir` when validating a reproducible installation.
+
+## Build and validation commands
+
+From the repository root, using the Gradle wrapper and JDK 17 or later:
+
+```sh
+# Prepare the installation without starting the desktop.
+./gradlew :zap:prepareRun
+
+# Launch from source with the pinned add-ons.
+./gradlew :zap:run
+
+# Check the real add-on bundle, including required dependency closure.
+./gradlew :zap:testAddOnBundle
+
+# Run ordinary build checks, including the add-on bundle tests.
+./gradlew assemble check
+
+# Build the full and minimal cross-platform distributions.
+./gradlew :zap:distCrossplatform :zap:distCore
+```
+
+The tests use ZAP's own artifact parser and dependency resolver. They check required capabilities, exact selected files,
+manifest identity, SHA-256 preservation, Java 17 requirements, ZAP version requirements, and the full/minimal dependency sets.
+They inspect add-on metadata without executing add-on code. A headless launch and controlled application smoke test are additional runtime checks;
+passing metadata tests alone does not establish detection accuracy or browser compatibility.
+
+The Linux GUI-test command used by CI is:
+
+```sh
+xvfb-run -a ./gradlew :zap:testGui
+```
+
+## Local add-on development
+
+Developers can select the add-ons they build themselves:
+
+```sh
+./gradlew :zap:run -PuseLocalAddOns=true
+```
+
+This selects `zap/src/main/dist/plugin/` instead of merging local files into the pinned bundle.
+Populate it with the mandatory add-ons and the add-ons being developed. The source directory is not overwritten.
+Duplicate versions of an add-on cause a build failure. The pinned-bundle tests are skipped in this explicit local mode;
+run them without the property before changing or releasing the default bundle.
+
+An empty local add-on directory fails explicitly. Source-run report and session files outside the managed `plugin/` directory
+are preserved when preparing the installation again.
+
+The existing `runAddOnTests` task continues to use the local add-on development layout.
+The explicit `distWeekly` task continues to build the separate source-based selection in `weekly-add-ons.json`.
+Use daily, cross-platform, Linux, macOS, or installer tasks when the locked default bundle is required.
+
+## Bundled component licenses
+
+Add-ons retain their own licenses and embedded dependency notices. The PTK ZAP wrapper is Apache-2.0, while its embedded
+PTK browser runtime is AGPL-3.0-only. The distribution includes the full AGPL license, component attribution, and links to
+the exact corresponding source in [`third-party-addons`](../zap/src/main/dist/third-party-addons/README.md).
+The complete bundle must not be described as Apache-only. Changes to embedded components require a review of the affected
+licenses, notices, and matching source along with the technical compatibility checks.
+
+## Updating the pins
+
+The initial manifest records the exact upstream `zap-admin` commit used for its metadata:
+[`f47390d2693a183539dfe818e9765d3b66bd70eb`](https://github.com/zaproxy/zap-admin/blob/f47390d2693a183539dfe818e9765d3b66bd70eb/ZapVersions-2.17.xml).
+
+For an intentional update:
+
+1. Obtain an appropriate `ZapVersions` XML from the official `zaproxy/zap-admin` repository at a reviewed commit.
+2. Add or remove IDs in `main-add-ons.yml` deliberately, then run `:zap:updateMainAddOns --zap-versions=<path>` against that file.
+3. Review every URL, version, hash, maturity label, minimum runtime, required dependency, and redistribution notice affected by the update.
+4. Update the provenance comment and this document where the default capabilities change.
+5. Run bundle tests, standard checks, packaging checks, and a launch using a fresh ZAP home.
+
+Optional extensions can legitimately require an add-on that is not installed. The bundle tests require complete dependencies for each selected
+add-on itself; they do not require every optional integration to be enabled. Installer signing, release credentials, and publishing destinations
+must be configured for this fork separately.

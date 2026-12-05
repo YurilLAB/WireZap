@@ -6,6 +6,7 @@ on:
 
 jobs:
   handle-release:
+    if: github.repository == 'zaproxy/zaproxy'
     runs-on: ubuntu-latest
     steps:
     - name: Checkout

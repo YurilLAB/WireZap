@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   CLAAssistant:
+    if: github.repository == 'zaproxy/zaproxy'
     runs-on: ubuntu-latest
     steps:
       - name: "CLA Assistant"

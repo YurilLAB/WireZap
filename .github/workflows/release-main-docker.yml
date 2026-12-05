@@ -7,6 +7,7 @@ on:
 
 jobs:
   publish:
+    if: github.repository == 'zaproxy/zaproxy'
     name: Build and Push Docker Images
     runs-on: ubuntu-latest
     steps:

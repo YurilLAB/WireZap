@@ -7,22 +7,41 @@ The following page provides in depth guides on how to import, build, and run ZAP
 https://www.zaproxy.org/docs/developer/
 
 ## Run ZAP
-To run ZAP directly from the source run the task `:zap:run`. It will use any add-ons available in the [zap/src/main/dist/plugin/] directory.
+To run this fork directly from source, use `./gradlew :zap:run` with a JDK 17 or later.
+The build downloads the [pinned default add-ons], verifies their SHA-256 hashes, and stages an installation in
+`zap/build/run/`. The add-ons are already present when ZAP starts. Downloaded binaries are build outputs and are not committed to Git.
 
-**NOTE:** No add-on is included in the repository, they need to be built/copied separately into the `plugin` directory.
+For local add-on development, use `./gradlew :zap:run -PuseLocalAddOns=true`. This explicitly selects the add-ons in
+[zap/src/main/dist/plugin/] instead of the pinned default bundle. Populate that directory with the mandatory add-ons and
+the add-ons being developed before using this option. Multiple versions of the same add-on are rejected.
+The staging tasks do not write to the source plugin directory or the user's ZAP home.
+
+See [Default add-ons](docs/default-addons.md) for the selection, update procedure, and build-channel differences.
 
 ### Tests
 To execute the tests run the task `:zap:test`.
 
+`./gradlew check` also runs `:zap:testAddOnBundle`. The bundle tests inspect the real artifacts with ZAP's add-on parser,
+check the staged file set and hashes, and verify required dependencies and Java/ZAP compatibility for both full and minimal bundles.
+They are skipped when the explicit local add-on mode is selected. GUI tests are separate:
+`xvfb-run -a ./gradlew :zap:testGui` on Linux.
+
+Java CI checks the fork on Java 17 and 21 and runs the GUI tests under Xvfb. Java CI and CodeQL support manual runs through
+GitHub Actions as well as their normal code-change triggers. The Python packaged-scan tests remain available for changes under `docker/`.
+Inherited upstream publishing, service uploads, scheduled external-target checks, and bot jobs are guarded to run only in `zaproxy/zaproxy`.
+Configure release destinations and integration targets for this project before adapting those jobs.
+
 ## Distributions
-The distributions bundle ZAP and its dependencies, all necessary to run ZAP standalone. By default the distributions of development
-versions (SNAPSHOT) bundle the add-ons present in the dist `plugin` directory, main versions (non-SNAPSHOT) bundle a [predefined
-list of add-ons] (downloaded automatically when the distribution is built).
+The distributions bundle ZAP and its dependencies. Standard snapshot and release distributions use the same
+[pinned default add-ons], downloaded and verified at build time. This applies to daily, cross-platform, Linux, macOS,
+and installer inputs. `-PuseLocalAddOns=true` selects locally built add-ons instead.
+The explicit weekly source-build channel is described separately below.
 
 The distributions are built into `zap/build/distributions/`.
 
 ### Daily
-A zip package with a day stamped version, does not target any specific OS, it bundles all add-ons present in the `plugin` directory always.
+A ZIP package with a date-stamped version, which does not target a specific OS. It includes the pinned default bundle
+unless local add-on mode is explicitly selected.
 
 To build it run the task `:zap:distDaily`.
 
@@ -74,7 +93,7 @@ Once the build is finished the installers will be located in the directory `zap/
 [Gradle]: https://gradle.org/
 [Gradle Wrapper]: https://docs.gradle.org/current/userguide/gradle_wrapper.html
 [zap/src/main/dist/plugin/]: zap/src/main/dist/plugin/
-[predefined list of add-ons]: zap/src/main/add-ons.txt
+[pinned default add-ons]: zap/src/main/main-add-ons.yml
 [weekly add-ons]: zap/src/main/weekly-add-ons.json
 [install4j]: https://www.ej-technologies.com/products/install4j/overview.html
 [launch4j]: http://launch4j.sourceforge.net/

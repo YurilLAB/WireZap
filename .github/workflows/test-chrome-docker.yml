@@ -7,6 +7,7 @@ on:
 
 jobs:
   publish:
+    if: github.repository == 'zaproxy/zaproxy'
     name: Build Test Chrome Docker Image
     runs-on: ubuntu-latest
     steps:

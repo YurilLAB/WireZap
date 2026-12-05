@@ -1,4 +1,20 @@
-# [![](https://raw.githubusercontent.com/wiki/zaproxy/zaproxy/images/zap-by-checkmarx.png)](https://www.zaproxy.org)
+# YurilLAB ZAP fork
+
+An independent fork of ZAP for developing and improving web and API security testing.
+Standard builds and source launches include a pinned default add-on bundle, with artifact verification and compatibility tests.
+
+- [Default add-ons and development options](docs/default-addons.md)
+- [Project research and development priorities](docs/fork-research.md)
+- [Build and test instructions](BUILDING.md)
+- [Initial validation results](docs/validation.md)
+
+The first milestone establishes a reproducible starting point. Comparative detection and performance improvements will need measured results.
+
+## Upstream ZAP
+
+The badges, downloads, and project information below describe the upstream project.
+
+[![](https://raw.githubusercontent.com/wiki/zaproxy/zaproxy/images/zap-by-checkmarx.png)](https://www.zaproxy.org)
 [![License](https://img.shields.io/badge/license-Apache%202-4EB1BA.svg)](https://www.apache.org/licenses/LICENSE-2.0.html)
 [![GitHub release](https://img.shields.io/github/release/zaproxy/zaproxy.svg)](https://www.zaproxy.org/download/)
 [![Java CI](https://github.com/zaproxy/zaproxy/actions/workflows/ci.yml/badge.svg)](https://github.com/zaproxy/zaproxy/actions/workflows/ci.yml)
