@@ -18,6 +18,7 @@ FAILURES = {
     "response_missing", "status_invalid", "status_unsuccessful", "status_partial",
     "status_delta", "redirect_present", "redirect_invalid", "body_missing",
     "body_encoding_invalid", "body_digest_mismatch", "body_inconsistent",
+    "headers_invalid", "status_inconsistent", "range_unexpected", "status_mismatch",
 }
 
 
@@ -74,8 +75,15 @@ def corroborates(entry, status):
         if encoding == "base64":
             has_body = base64.b64decode(text, validate=True) == BODY
         redirect = response.get("redirectURL", "")
+        headers = response.get("headers", [])
+        if not isinstance(headers, list):
+            return False
+        pseudo = [h["value"] for h in headers if h["name"].lower() == ":status"]
+        if (pseudo and pseudo != [str(status)]) or any(
+            h["name"].lower() == "content-range" for h in headers
+        ):
+            return False
         if redirect:
-            headers = response.get("headers", [])
             locations = [
                 header.get("value") for header in headers if isinstance(header, dict)
                 and isinstance(header.get("name"), str) and header["name"].lower() == "location"
@@ -104,6 +112,13 @@ def fuzz_structured_har(data):
             ({"status": 200, "content": {"text": BODY.decode()}}, None),
             ({"status": 201, "content": {"text": BODY.decode()}}, None),
             (created, None),
+            ({"status": 202, "headers": [{"name": ":status", "value": "202"}],
+              "content": {"text": BODY.decode()}}, None),
+            ({"status": 200, "headers": [{"name": ":status", "value": "503"}],
+              "content": {"text": BODY.decode()}}, "status_inconsistent"),
+            ({"status": 200, "headers": [None], "content": {"text": BODY.decode()}}, "headers_invalid"),
+            ({"status": 200, "headers": [{"name": "Content-Range", "value": "bytes 0-5/12"}],
+              "content": {"text": BODY.decode()}}, "range_unexpected"),
             ({**created, "headers": [{"name": "Location", "value": "/items/two"}]}, "redirect_present"),
             ({**created, "headers": created["headers"] * 2}, "redirect_present"),
             ({**created, "status": 200}, "redirect_present"),
@@ -134,6 +149,7 @@ def fuzz_structured_har(data):
     ]
     if source.ConsumeBool():
         options.reverse()
+    page_status = source.PickValueInList([None, 200, 201, 202])
     entries = []
     first_verified = {}
     counts = {route: 0 for route, *_ in options}
@@ -146,6 +162,9 @@ def fuzz_structured_har(data):
                         "response": response})
         if exact:
             counts[route] += 1
+            if (route == "page" and page_status is not None and response["status"] != page_status
+                    and reason not in ("status_partial", "status_delta", "status_unsuccessful")):
+                reason = "status_mismatch"
             if reason is None:
                 first_verified.setdefault(route, response["status"])
             else:
@@ -156,6 +175,8 @@ def fuzz_structured_har(data):
         {"route_id": route, "method": method, "url": url, "body_sha256": hashlib.sha256(body).hexdigest()}
         for route, method, url, body, _ in options
     ]}
+    if page_status is not None:
+        next(rule for rule in rules["routes"] if rule["route_id"] == "page")["expected_status"] = page_status
     observations, diagnostics = evaluate_har(raw, rules, list(counts))
     assert observations == [
         {"route_id": route, "response_status": status, "in_scope": True, "response_verified": True}

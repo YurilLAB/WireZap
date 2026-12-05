@@ -190,6 +190,23 @@ class AssessmentComparisonTest(unittest.TestCase):
                     "after_coverage_incomplete", "har_route_rules_changed", "har_capture_reused",
                 ])
 
+    def test_comparison_accounts_for_explicit_and_omitted_status_proofs(self):
+        raw = archive(entry(status=202))
+        for old, new, changed in ((None, 202, True), (202, None, True), (202, 202, False),
+                                  (200, 202, True)):
+            with self.subTest(old=old, new=new):
+                before = record_for(raw)
+                after = bind(record_for(raw), run_id="other")
+                for record, status in ((before, old), (after, new)):
+                    if status is not None:
+                        record["schema_version"] = 2
+                        record["har"]["routes"][0]["expected_status"] = status
+                report = compare_assessments(before, after, before_har=raw, after_har=raw)
+                self.assertEqual("har_route_rules_changed" in report["comparison_limits"], changed)
+                self.assertEqual(report["before"]["coverage"]["reached"], int(old != 200))
+                self.assertEqual(report["after"]["coverage"]["reached"], 1)
+                self.assertNotIn("expected_status", json.dumps(report))
+
     def test_har_inventory_change_alone_does_not_imply_a_changed_shared_route_rule(self):
         raw = archive(entry())
         before = record_for(raw)

@@ -1,0 +1,483 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.alert;
+
+import java.awt.BorderLayout;
+import java.awt.FlowLayout;
+import java.awt.GridLayout;
+import java.awt.Toolkit;
+import java.awt.Window;
+import java.awt.datatransfer.StringSelection;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
+import javax.swing.BorderFactory;
+import javax.swing.JButton;
+import javax.swing.JDialog;
+import javax.swing.JFileChooser;
+import javax.swing.JLabel;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JPasswordField;
+import javax.swing.JScrollPane;
+import javax.swing.JTextArea;
+import javax.swing.SwingWorker;
+import javax.swing.text.BadLocationException;
+import javax.swing.text.DefaultEditorKit;
+import javax.swing.text.PlainDocument;
+import org.parosproxy.paros.Constant;
+
+/** Review a frozen report as plain text. The share writer can see only the current document. */
+@SuppressWarnings("serial")
+final class ReportReviewDialog extends JDialog {
+
+    private final JTextArea text = new ReviewArea();
+    private final JLabel source = new JLabel();
+    private final JLabel status = new JLabel();
+    private final JButton open = button("open", () -> openReport(false));
+    private final JButton recover = button("recover", () -> openReport(true));
+    private final JButton protect = button("protect", this::protectOriginal);
+    private final JButton redact = button("redact", () -> redact(false));
+    private final JButton redactAll = button("redactall", () -> redact(true));
+    private final JButton save = button("save", this::saveShare);
+    private final JButton close = button("close", this::closeReview);
+    private final Set<Path> sharedFolders = new HashSet<>();
+    private final Set<Path> recoveryFolders = new HashSet<>();
+    private boolean originalProtected;
+    private boolean hasReport;
+    private boolean imported;
+    private boolean edited;
+    private boolean dirty;
+    private boolean busy;
+
+    ReportReviewDialog(Window owner, String snapshot) {
+        super(owner, msg("title"), ModalityType.DOCUMENT_MODAL);
+        setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
+        addWindowListener(
+                new WindowAdapter() {
+                    @Override
+                    public void windowClosing(WindowEvent event) {
+                        closeReview();
+                    }
+                });
+
+        var fileActions = new JPanel(new FlowLayout(FlowLayout.LEADING));
+        fileActions.add(open);
+        fileActions.add(protect);
+        fileActions.add(recover);
+        var top = new JPanel(new BorderLayout());
+        top.add(fileActions, BorderLayout.PAGE_START);
+        top.add(source, BorderLayout.PAGE_END);
+
+        text.setName("wirezap.reportreview.text");
+        source.setLabelFor(text);
+        text.addCaretListener(event -> refreshActions());
+        var editActions = new JPanel(new FlowLayout(FlowLayout.TRAILING));
+        editActions.add(redact);
+        editActions.add(redactAll);
+        editActions.add(save);
+        editActions.add(close);
+        var bottom = new JPanel(new BorderLayout());
+        bottom.add(status, BorderLayout.PAGE_START);
+        bottom.add(editActions, BorderLayout.PAGE_END);
+        status.setName("wirezap.reportreview.status");
+
+        var content = new JPanel(new BorderLayout(0, 8));
+        content.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        content.add(top, BorderLayout.PAGE_START);
+        content.add(new JScrollPane(text), BorderLayout.CENTER);
+        content.add(bottom, BorderLayout.PAGE_END);
+        setContentPane(content);
+        if (snapshot == null) {
+            source.setText(msg("choosefirst"));
+            status.setText(msg("hint"));
+            refreshActions();
+        } else {
+            load(snapshot, "snapshot");
+        }
+        pack();
+        setLocationRelativeTo(owner);
+    }
+
+    private static String msg(String key) {
+        return Constant.messages.getString("wirezap.reportreview." + key);
+    }
+
+    private static JButton button(String key, Runnable action) {
+        var button = new JButton(msg(key));
+        button.addActionListener(event -> action.run());
+        return button;
+    }
+
+    // A fresh document also drops undo listeners or cached edits installed by a look and feel.
+    private static void replaceText(JTextArea area, String value) {
+        var document = new PlainDocument();
+        try {
+            document.insertString(0, value, null);
+        } catch (BadLocationException e) {
+            throw new IllegalStateException(e);
+        }
+        // Swing's word-wrapped view can spend seconds laying out a large unbroken JSON line.
+        // Switch to scrolling before installing large inputs, and re-enable wrapping for short
+        // ones.
+        boolean wrap = value.length() <= 16_384;
+        if (!wrap) {
+            area.setLineWrap(false);
+        }
+        area.setDocument(document);
+        if (wrap) {
+            area.setLineWrap(true);
+        }
+        area.setCaretPosition(0);
+    }
+
+    private void load(String value, String label) {
+        originalProtected = false;
+        hasReport = true;
+        edited = false;
+        dirty = false;
+        replaceText(text, value);
+        source.setText(msg(label));
+        status.setText(msg("hint"));
+        refreshActions();
+    }
+
+    private void refreshActions() {
+        boolean selected = text.getSelectionStart() < text.getSelectionEnd();
+        open.setEnabled(!busy);
+        protect.setEnabled(!busy && hasReport && !edited && !originalProtected);
+        recover.setEnabled(!busy);
+        redact.setEnabled(!busy && selected);
+        redactAll.setEnabled(!busy && selected);
+        save.setEnabled(!busy && hasReport);
+        close.setEnabled(!busy);
+    }
+
+    private boolean confirm(String message, String title) {
+        return JOptionPane.showConfirmDialog(
+                        this,
+                        msg(message),
+                        msg(title),
+                        JOptionPane.YES_NO_OPTION,
+                        JOptionPane.QUESTION_MESSAGE)
+                == JOptionPane.YES_OPTION;
+    }
+
+    private void closeReview() {
+        if (!busy && (!dirty || confirm("discard", "title"))) {
+            replaceText(text, "");
+            dispose();
+        }
+    }
+
+    private Path choose(String title, boolean directory) {
+        var chooser = new JFileChooser();
+        chooser.setDialogTitle(msg(title));
+        chooser.setFileSelectionMode(
+                directory ? JFileChooser.DIRECTORIES_ONLY : JFileChooser.FILES_ONLY);
+        if (chooser.showDialog(this, msg(directory ? "choosefolder" : "choosefile"))
+                != JFileChooser.APPROVE_OPTION) {
+            return null;
+        }
+        return chooser.getSelectedFile().toPath();
+    }
+
+    private void openReport(boolean recovery) {
+        Path file = choose(recovery ? "openrecovery" : "openfile", false);
+        if (file == null) {
+            return;
+        }
+        if (recovery) {
+            char[] secret = password(false);
+            if (secret != null) {
+                runTask(
+                        () -> {
+                            try {
+                                return ReportReviewFiles.readRecovery(file, secret);
+                            } finally {
+                                Arrays.fill(secret, '\0');
+                            }
+                        },
+                        original -> {
+                            recoveryFolders.add(file.toAbsolutePath().getParent());
+                            showRecovered(original);
+                        },
+                        "unlockfailed");
+            }
+        } else if (!dirty || confirm("discard", "open")) {
+            runTask(
+                    () -> ReportReviewFiles.readText(file),
+                    value -> {
+                        load(value, "opened");
+                        imported = true;
+                    },
+                    "readfailed");
+        }
+    }
+
+    private void showRecovered(String original) {
+        var dialog = new JDialog(this, msg("recovered"), ModalityType.DOCUMENT_MODAL);
+        var privateText = new ReviewArea();
+        privateText.setName("wirezap.reportreview.recovered");
+        replaceText(privateText, original);
+        var label = new JLabel(msg("privateview"));
+        label.setLabelFor(privateText);
+        var content = new JPanel(new BorderLayout(0, 8));
+        content.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        content.add(label, BorderLayout.PAGE_START);
+        content.add(new JScrollPane(privateText), BorderLayout.CENTER);
+        var actions = new JPanel(new FlowLayout(FlowLayout.TRAILING));
+        actions.add(button("close", dialog::dispose));
+        content.add(actions, BorderLayout.PAGE_END);
+        dialog.setContentPane(content);
+        dialog.setDefaultCloseOperation(DISPOSE_ON_CLOSE);
+        dialog.pack();
+        dialog.setLocationRelativeTo(this);
+        try {
+            dialog.setVisible(true);
+        } finally {
+            replaceText(privateText, "");
+            dialog.dispose();
+        }
+    }
+
+    private void redact(boolean allMatches) {
+        int start = text.getSelectionStart();
+        int end = text.getSelectionEnd();
+        if (start >= end
+                || !confirm(
+                        allMatches ? "confirmall" : "confirmone",
+                        allMatches ? "redactall" : "redact")) {
+            return;
+        }
+        String before = text.getText();
+        runTask(
+                () -> {
+                    String after = ReportTextRedaction.apply(before, start, end, allMatches);
+                    return after.getBytes(StandardCharsets.UTF_8).length
+                                    > ReportReviewFiles.MAX_TEXT_BYTES
+                            ? null
+                            : after;
+                },
+                after -> {
+                    if (after == null) {
+                        status.setText(msg("toolarge"));
+                        return;
+                    }
+                    replaceText(text, after);
+                    text.setCaretPosition(Math.min(start, after.length()));
+                    edited = true;
+                    dirty = true;
+                    status.setText(msg("removed"));
+                    refreshActions();
+                },
+                "editfailed");
+    }
+
+    private void saveShare() {
+        if (imported && !edited && !confirm("unmarked", "save")) {
+            return;
+        }
+        Path directory = choose("sharedir", true);
+        if (directory == null) {
+            return;
+        }
+        String visible = text.getText();
+        runTask(
+                () -> {
+                    checkSeparate(directory, recoveryFolders);
+                    ReportReviewFiles.writeShare(directory, visible);
+                    return directory;
+                },
+                saved -> {
+                    sharedFolders.add(saved);
+                    dirty = false;
+                    status.setText(msg("saved"));
+                },
+                "writefailed");
+    }
+
+    private void protectOriginal() {
+        Path directory = choose("privatedir", true);
+        if (directory == null) {
+            return;
+        }
+        char[] secret = password(true);
+        if (secret == null) {
+            return;
+        }
+        String original = text.getText();
+        runTask(
+                () -> {
+                    try {
+                        checkSeparate(directory, sharedFolders);
+                        ReportReviewFiles.writeRecovery(directory, original, secret);
+                        return directory;
+                    } finally {
+                        Arrays.fill(secret, '\0');
+                    }
+                },
+                saved -> {
+                    recoveryFolders.add(saved);
+                    originalProtected = true;
+                    status.setText(msg("protected"));
+                    refreshActions();
+                },
+                "writefailed");
+    }
+
+    private static void checkSeparate(Path chosen, Set<Path> previousFolders) throws IOException {
+        for (Path previous : previousFolders) {
+            try {
+                if (Files.isSameFile(previous, chosen)) {
+                    throw new MixedFoldersException();
+                }
+            } catch (NoSuchFileException ignored) {
+                // A previously used directory may have been removed.
+            }
+        }
+    }
+
+    private char[] password(boolean creating) {
+        var first = new JPasswordField(24);
+        var second = new JPasswordField(24);
+        var fields = new JPanel(new GridLayout(0, 1, 0, 4));
+        var label = new JLabel(msg(creating ? "newpassword" : "password"));
+        label.setLabelFor(first);
+        fields.add(label);
+        fields.add(first);
+        if (creating) {
+            label = new JLabel(msg("confirm"));
+            label.setLabelFor(second);
+            fields.add(label);
+            fields.add(second);
+        }
+        try {
+            if (JOptionPane.showConfirmDialog(
+                            this,
+                            fields,
+                            msg(creating ? "protect" : "openrecovery"),
+                            JOptionPane.OK_CANCEL_OPTION,
+                            JOptionPane.PLAIN_MESSAGE)
+                    != JOptionPane.OK_OPTION) {
+                return null;
+            }
+            char[] secret = first.getPassword();
+            if (creating) {
+                char[] repeated = second.getPassword();
+                boolean valid =
+                        ReportRecovery.validPassword(secret) && Arrays.equals(secret, repeated);
+                Arrays.fill(repeated, '\0');
+                if (!valid) {
+                    Arrays.fill(secret, '\0');
+                    status.setText(msg("passwordfailed"));
+                    return null;
+                }
+            }
+            return secret;
+        } finally {
+            first.setText("");
+            second.setText("");
+        }
+    }
+
+    private <T> void runTask(Callable<T> operation, Consumer<T> success, String failure) {
+        busy = true;
+        status.setText(msg("working"));
+        refreshActions();
+        new SwingWorker<T, Void>() {
+            @Override
+            protected T doInBackground() throws Exception {
+                return operation.call();
+            }
+
+            @Override
+            protected void done() {
+                busy = false;
+                refreshActions();
+                try {
+                    T value = get();
+                    status.setText(" ");
+                    success.accept(value);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    status.setText(msg(failure));
+                } catch (ExecutionException e) {
+                    Throwable cause = e.getCause();
+                    String message = failure;
+                    if (cause instanceof MixedFoldersException) {
+                        message = "separate";
+                    } else if (cause instanceof FileAlreadyExistsException) {
+                        message = "exists";
+                    }
+                    status.setText(msg(message));
+                }
+            }
+        }.execute();
+    }
+
+    private static final class MixedFoldersException extends IOException {}
+
+    private static final class ReviewArea extends JTextArea {
+        ReviewArea() {
+            super(20, 66);
+            setEditable(false);
+            setLineWrap(true);
+            setWrapStyleWord(true);
+            setTransferHandler(null);
+            // Preserve the platform copy shortcut without Swing's unrestricted transfer handler.
+            getActionMap().put(DefaultEditorKit.copyAction, new DefaultEditorKit.CopyAction());
+            getActionMap().put("copy", new DefaultEditorKit.CopyAction());
+        }
+
+        @Override
+        public String getSelectedText() {
+            // Swing's caret otherwise publishes every highlight to the X11 primary selection.
+            return "";
+        }
+
+        @Override
+        public void copy() {
+            if (getSelectionEnd() <= getSelectionStart()) {
+                return;
+            }
+            try {
+                String visible =
+                        getText(getSelectionStart(), getSelectionEnd() - getSelectionStart());
+                Toolkit.getDefaultToolkit()
+                        .getSystemClipboard()
+                        .setContents(new StringSelection(visible), null);
+            } catch (BadLocationException | IllegalStateException e) {
+                Toolkit.getDefaultToolkit().beep();
+            }
+        }
+    }
+}

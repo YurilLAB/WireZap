@@ -54,7 +54,8 @@ def evidence_for_finding(finding):
 def assessment_reports(record, *, har=None):
     if not isinstance(record, dict):
         raise ValueError("Assessment must be an object")
-    if type(record.get("schema_version")) is not int or record["schema_version"] != 1:
+    version = record.get("schema_version")
+    if type(version) is not int or version not in (1, 2):
         raise ValueError("Unsupported assessment schema")
     project_id = record.get("project_id")
     run_id = record.get("run_id")
@@ -73,7 +74,7 @@ def assessment_reports(record, *, har=None):
         if coverage.get("observations", []) != []:
             raise ValueError("HAR coverage cannot be combined with supplied observations")
         observations, route_diagnostics = evaluate_har(
-            har, record["har"], coverage.get("expected_routes")
+            har, record["har"], coverage.get("expected_routes"), allow_status_constraint=version == 2
         )
         coverage = {**coverage, "observations": observations}
 

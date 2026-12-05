@@ -1,10 +1,11 @@
 # Browser coverage evidence
 
-A team reviewing a modern application needs to know which screens a particular user actually saw. A request for the application shell can succeed even if a protected screen never finishes rendering. WireZap should report the HTTP response and the visible state separately. This plan covers evaluation of recorded evidence. The browser collector, role-specific results, and the new report fields are pending.
+WireZap can now summarize a private recording of which screens a particular browser and role saw. It counts references, HTTP responses and top-level navigations separately from expected visible states. A browser capture adapter for the packaged spiders and a combined run comparison remain in progress.
 
 ## Table of contents
 
 - [What the tools show](#what-the-tools-show)
+- [Review a recorded browser map](#review-a-recorded-browser-map)
 - [What WireZap can verify today](#what-wirezap-can-verify-today)
 - [Proposed evidence record](#proposed-evidence-record)
 - [What the team would see](#what-the-team-would-see)
@@ -15,17 +16,76 @@ A team reviewing a modern application needs to know which screens a particular u
 
 The upstream references were checked on 5 December 2026.
 
-ZAP recommends Client Spider for modern applications. It receives browser information through the ZAP extension. Its Client Map distinguishes a reference found in the DOM, a fragment location, a redirect, and a resource loaded as content. Client History also records events such as page loads and DOM mutations. An analyst needs the type of observation to interpret a map entry. [ZAP Client Spider](https://www.zaproxy.org/docs/desktop/addons/client-side-integration/spider/), [ZAP Client Map and History](https://www.zaproxy.org/docs/desktop/addons/client-side-integration/)
+| Engine | WireZap Linux preview | What to use as evidence |
+| --- | --- | --- |
+| Traditional Spider | Spider 0.20.0 is installed. | It parses HTTP responses for references. Use the HTTP capture to check a declared method, URL and expected body. Use a browser observer if the question concerns a rendered screen. |
+| Client Spider | Client Side Integration 0.35.0 is installed. | Browser extension events and the Client Map can describe DOM links and fragment changes. A separate visible-condition check can establish which expected screen rendered for the recorded role. |
+| AJAX Spider | The default bundle omits the separate spiderAjax add-on. | Upstream’s older browser crawler uses Crawljax. Record the actual engine when importing older assessments. |
+
+The package inventory and distribution manifest agree on the two installed engines. ZAP recommends Client Spider for modern applications. The upstream guidance gives a reason to evaluate it on a representative site. We have yet to measure comparative recall or request volume for the two packaged engines on a real application. [Traditional Spider](https://www.zaproxy.org/docs/desktop/addons/spider/), [Client Spider](https://www.zaproxy.org/docs/desktop/addons/client-side-integration/spider/), [AJAX Spider](https://www.zaproxy.org/docs/desktop/addons/ajax-spider/), [WireZap pinned add-ons](../zap/src/main/main-add-ons.yml)
+
+
+Client Spider receives browser information through the ZAP extension. Its Client Map distinguishes a reference found in the DOM, a fragment location, a redirect, and a resource loaded as content. Client History also records events such as page loads and DOM mutations. An analyst needs the type of observation to interpret a map entry. [ZAP Client Spider](https://www.zaproxy.org/docs/desktop/addons/client-side-integration/spider/), [ZAP Client Map and History](https://www.zaproxy.org/docs/desktop/addons/client-side-integration/)
 
 ZAP's older AJAX Spider uses Crawljax. An automation plan labeled `spiderAjax` can run Client Spider when the AJAX add-on is absent. The manual and automated Client Map YAML exports also differ. For example, the automated export omits components. WireZap should record the engine that actually ran and which exporter produced an input. The automation help in WireZap's pinned Client 0.35.0 package confirms both differences. [AJAX Spider](https://www.zaproxy.org/docs/desktop/addons/ajax-spider/), [Client Side Integration automation](https://www.zaproxy.org/docs/desktop/addons/client-side-integration/automation/), [fork add-on manifest](../zap/src/main/main-add-ons.yml)
+
+We gave the unmodified Traditional Spider 0.20.0 HTML parser two in-memory HTTP 200 responses on Java 17. One relative link produced one resolved reference pointing back to the supplied source message. Replacing the link with the same plain text produced zero references. A Java connection guard counted zero connection attempts in both cases. The Firefox fixture below demonstrates the next distinction. Both test runs reached the same two fragment locations, but only one displayed both expected screens. A map can count a reference, a navigation and a visible screen separately. [Traditional Spider](https://www.zaproxy.org/docs/desktop/addons/spider/)
 
 We exercised the context-filtered YAML writer in that package on Java 17. A fixture with two eligible URLs produced four nodes. The export included the root and an out-of-context parent's name to preserve the tree, plus one visited and one unvisited child. Only the unvisited child had a `visited` field. Across 256 combinations of scope and visit flags on four ordinary nodes, the output matched the expected names, URLs, counts, and visit fields. An additional storage node was omitted in all cases. Raw map labels can therefore disclose information outside the intended context, and the node total includes more than visited pages. [Pinned Client Map writer](https://github.com/zaproxy/zap-extensions/blob/client-v0.35.0/addOns/client/src/main/java/org/zaproxy/addon/client/internal/ClientMapWriter.java#L70-L149)
 
 Burp Suite Professional's crawl paths view shows the first path discovered to a location, its actions and associated HTTP messages. It can show a browser screenshot. Its regular project view combines runs, while an isolated scan has its own view. Burp documents that a fragment can change an application's screen without another server request. These are useful distinctions for a WireZap review. An isolated capture identifies which run supplied the evidence, and a browser observation can explain a screen change absent from HTTP history. This is a comparison of documented behavior. We have no head-to-head measurement of coverage or speed. [Burp Professional crawl paths](https://portswigger.net/burp/documentation/desktop/tools/target/crawl-paths), [Burp crawl settings](https://portswigger.net/burp/documentation/scanner/scan-configurations/crawl-settings)
 
+## Review a recorded browser map
+
+From the repository root, supply an independently prepared inventory and a recording from a trusted observer. Both use UTF-8 JSON. Existing Client Map YAML and HAR files lack the observation fields required here. The Firefox fixture implements the first adapter for a known application. The reader makes no browser or network requests.
+
+```sh
+python3 -m tools.wirezap.browser_map inventory.json recording.json
+mkdir outgoing
+python3 -m tools.wirezap.browser_map inventory.json recording.json --share-to outgoing
+```
+
+The **browser state report** gives the number of distinct expected states observed in the foreground and the number still unverified. Its location counts give distinct inventory locations with a reference, any HTTP response, or a top-level navigation recorded in the intended tab and identity interval. A 404 or a prefetch may contribute a response. Locations may appear in several columns. Multiple expected screens can also share one location. The report contains only totals, fixed status labels and completion reasons. For external recipients, the ZIP contains a fresh `report.json` with neutral archive metadata. [Sharing guide](assessment-evidence.md#share-a-redacted-archive)
+
+The command returns 0 for complete evidence, 3 for a valid incomplete report, 1 for an invalid input or output failure, and 2 for argument errors. An interrupted run stays incomplete even when it already witnessed every expected state. A missing event or contradictory replay prevents publication.
+
+### Inventory and recording format
+
+Use opaque, case-sensitive IDs containing up to 128 ASCII letters, digits, hyphens or underscores, beginning with a letter or digit. Supply a new run ID for each recording, one isolated browser context and the intended top-level tab. The following inventory expects two different visible conditions at the same location.
+
+```json
+{
+  "schema_version": 1,
+  "run_id": "example_run",
+  "context_id": "isolated_context",
+  "tab_id": "primary",
+  "role_id": "reader",
+  "states": [
+    {"location_id": "settings", "condition_id": "overview_visible"},
+    {"location_id": "settings", "condition_id": "preferences_visible"}
+  ]
+}
+```
+
+The capture includes `schema_version: 1`, matching `run_id` and `context_id`, the lowercase SHA-256 of the exact inventory file bytes in `inventory_sha256`, an `events` array, the count of distinct sequence numbers in `event_count`, and a `stop_reason`. Allowed stop reasons are `exhausted`, `time_limit`, `cancelled`, `observer_lost` and `error`. The trusted observer binds the events to the recording. A matching inventory digest detects a changed inventory. It cannot authenticate a recorder or prove the truth of its assertions.
+
+Every event has a one-based `seq`, `kind` and `tab_id`. First deliveries must follow sequence order. Repeating the same sequence with the same typed observation is idempotent. An explicit event `run_id` or `context_id` must match the capture. A capture may hold events on other tabs within that context. Only the declared tab can supply coverage.
+
+| Event kind | Additional required fields | Meaning |
+| --- | --- | --- |
+| `identity` | `role_id`, `verified` | Starts a new identity interval and clears the current navigation. Record a fresh navigation observation after confirming the intended role. |
+| `reference` | `location_id`, `in_scope` | Records a reference to a location. |
+| `response` | `location_id`, `in_scope`, `status` from 100 to 599 | Records an HTTP response associated with a location. Response-body verification remains a separate HAR check. |
+| `navigation` | `navigation_id`, `location_id`, `in_scope` | Records the current top-level location, including same-document fragment transitions. Use a fresh navigation ID for each transition in the intended tab. |
+| `visible` | `navigation_id`, `location_id`, `condition_id`, `role_id`, `identity_verified`, `document_visible`, `element_visible`, `in_viewport` | Credits an expected condition only when the current in-scope navigation, intended role and all four observation flags agree. Observed identity loss on the current navigation ends that identity interval. |
+
+Use JSON booleans for every flag. Each input is bounded to 8 MiB, with at most 10,000 distinct declared states and 50,000 event entries including repeat deliveries. The report keeps state names, role, run IDs, URLs, selectors, raw observations and hashes private. A distinctive combination of counts can still be recognizable.
+
+For a low-impact comparison on a fixture you control, keep the site build, role, declared inventory and request budget fixed. Count arrivals at the server separately from unique HTTP locations in the report. Re-reading a saved capture adds no requests to the site. Repeated network visits and repeated event deliveries have different costs, even when both lead to the same state count.
+
 ## What WireZap can verify today
 
-Version 1 accepts private assertions about the run and can check exact recorded HAR requests against expected response bodies. The public report contains an expected route count, reached count, and coverage status. It does not have fields for a browser state, a role on each observation, or the capture producer. The existing loopback test verifies ordinary proxy traffic through a packaged daemon. [Evidence guide](assessment-evidence.md), [assessment reader](../tools/wirezap/assessment.py), [coverage evaluator](../tools/wirezap/coverage.py), [live fixture](../tests/live_wirezap_har.py)
+The original assessment format accepts private assertions about the run and can check exact recorded HAR requests against expected response bodies. Its public report contains an expected route count, reached count, and coverage status. It does not have fields for a browser state, a role on each observation, or the capture producer. The existing loopback test verifies ordinary proxy traffic through a packaged daemon. [Evidence guide](assessment-evidence.md), [assessment reader](../tools/wirezap/assessment.py), [coverage evaluator](../tools/wirezap/coverage.py), [live fixture](../tests/live_wirezap_har.py)
 
 Nine offline checks against the published `4d158f4` baseline confirmed these boundaries. Repeated visits counted once. A time limit kept a run incomplete even after its expected route was reached. An empty inventory gave zero expected, zero reached, and incomplete. A matching HAR shell verified its HTTP response, and a fragment in a HAR route rule was rejected. Supplied positive assertions passed. Additional role fields on conflicting observations did not change a verdict or flag a role change between runs. An extra field containing a private sentinel stayed out of the report. Version 1 input must therefore come from someone who can vouch for the run and identity. [HAR evaluator](../tools/wirezap/har.py), [run comparison](../tools/wirezap/comparison.py), [report exporter](../tools/wirezap/report.py)
 
@@ -62,7 +122,7 @@ Keep capture files, role names, URLs, fragments, screenshots, DOM text, selector
 
 ## Delivery and validation
 
-The optional Firefox fixture now exercises the first acceptance case against a local HTTP server. It checks the actual visible headings, waits for the final render, verifies that the document survived the fragment change, and counts requests at the server. Each fresh browser context received one identical HTTP 200 shell. The healthy case displayed both expected screens. The negative control displayed the first screen and an unavailable message in place of the second. This establishes the fixture's expected counts. Wiring them into a WireZap recorder is still pending. [Fixture source](../tests/live_wirezap_browser_states.py)
+The optional Firefox fixture now exercises the first acceptance case against a local HTTP server. It checks the actual visible headings, waits for the final render, verifies that the document survived the fragment change, and counts requests at the server. Each fresh browser context received one identical HTTP 200 shell. The healthy case displayed both expected screens. The negative control displayed the first screen and an unavailable message in place of the second. This establishes the fixture's expected counts. The fixture now supplies the same observations through the offline browser map reader. In each run the report counted one referenced location, one location with an HTTP response and two navigated locations. Visible-state totals agreed with the independent heading assertions in both runs. No second request was required for a fragment transition. Integration with a packaged spider recorder remains pending. [Fixture source](../tests/live_wirezap_browser_states.py)
 
 With Python Playwright 1.62.0 and its Firefox browser installed, run the fixture from the repository root on Linux. The validation used Firefox 153.0. Install the optional browser before entering the isolated namespace.
 
@@ -75,8 +135,14 @@ python3 tests/with_loopback_only.py python3 tests/live_wirezap_browser_states.py
 | --- | --- | --- |
 | Upstream comparison and version 1 review | Tested and validated | Checked the documented behavior, nine baseline cases and 256 pinned exporter combinations. Recheck the guidance and exported fixture after an upgrade. |
 | Firefox fragment fixture | Tested and validated | One shell per run, with two of two and one of two expected views. Compare a future recorder's independent output against this fixture. |
-| Offline input, evaluator and report format | Pending | Start with saved synthetic records covering every row above. Mutate capture identity, event ordering, role and payload lengths. Include both valid cached states and unrelated but valid HTTP responses. |
+| Offline browser evidence and report format | In progress | The standalone reader passed recorded Firefox and synthetic checks, including hidden conditions, 404s, other tabs, wrong roles, stale navigations, duplicate deliveries, missing events and contradictory inputs. Capture authentication, per-engine adapters and linking to the HTTP report remain pending. |
 | Packaged browser collection | Pending | Independently compare fixture arrival logs, expected visible states and the exported record in fresh profiles. Test each supported browser, and fail the run if the browser or its extension did not start. |
 | Team review and comparison | Pending | Have a reviewer identify the missed screen, explain its cause from the private record, and share only the public summary. Confirm an earlier record and changed role cannot imply improved coverage. |
+
+With Atheris installed, fuzz the offline report using a writable scratch corpus. The target exercises valid, incomplete, replayed, misbound and malformed captures with independent expected totals.
+
+```sh
+PYTHONPATH=. python3 tests/fuzz_wirezap_browser_map.py -seed=501782 -runs=100000 -max_len=128 /path/to/synthetic-browser-corpus
+```
 
 Run the proposed checks against the same versioned fixture before changing measurement thresholds. Record the browser and add-on versions, time budget, each attempted run, and disagreements between the fixture and the evaluator. A conflicting observation or unavailable browser leaves that acceptance check open.

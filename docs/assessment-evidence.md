@@ -5,12 +5,16 @@ WireZap reads a private assessment record and turns the evidence into a summary,
 ## Table of contents
 
 - [Export alert counts from the desktop](#export-alert-counts-from-the-desktop)
+- [Review a report and redact text](#review-a-report-and-redact-text)
+- [Recover a protected original](#recover-a-protected-original)
 - [Share a redacted archive](#share-a-redacted-archive)
 - [Run the evidence check](#run-the-evidence-check)
 - [Prepare the assessment record](#prepare-the-assessment-record)
   - [Example assessment record](#example-assessment-record)
   - [Coverage and finding prerequisites](#coverage-and-finding-prerequisites)
 - [Route evidence from a recorded HAR](#route-evidence-from-a-recorded-har)
+- [Check HTTP route accuracy](#check-http-route-accuracy)
+- [Read a recorded browser-state map](#read-a-recorded-browser-state-map)
 - [Private route diagnostics](#private-route-diagnostics)
 - [Team reports and stable IDs](#team-reports-and-stable-ids)
 - [Compare two assessment runs](#compare-two-assessment-runs)
@@ -27,6 +31,21 @@ Choose **Report > Export Redacted Alert Summary...**, select an existing directo
 
 WireZap counts the whole Alerts tree after you select the directory, including entries hidden by its scope filter. If the session changed while the chooser was open, reopen the export in the intended session. The command requires the Alerts tree and is unavailable in low-memory mode. Repeated instances that the tree deduplicated or suppressed under its configured limits are outside this count. The file excludes alert names, IDs, locations, timestamps, HTTP messages and analyst notes. If the file already exists, choose a different directory or move the earlier file. Canceling leaves the directory alone. WireZap sets the new file’s access and modification times to a fixed value. Copying or sending the file can create new metadata.
 
+## Review a report and redact text
+
+1. Open **Report > Review and Redact Report...** to preview the current session’s alert-count summary. Choose **Open Report...** to review a different report or to start in low-memory mode. The viewer displays UTF-8 `.txt` files, `.json` files and the contents of WireZap recipient ZIPs as plain text. A recipient ZIP must contain exactly one `report.json` or `finding.txt` entry. The text limit is 1 MiB.
+2. If someone will need the original later, use **Protect Original...** before the first redaction. Choose a private recovery directory and confirm a strong, unique password. Keep that directory separate from the folder used to share the edited copy.
+3. Highlight the text to remove. **Redact Selection** replaces that occurrence with `[REDACTED]`. **Redact All Matches** applies to every exact, case-sensitive occurrence of the selected text. Review other spellings, line breaks, and alternate representations such as escaped JSON strings separately.
+4. Read the edited preview, then choose **Save Shareable Copy...**. Send `wirezap-reviewed-report.txt`. The exported UTF-8 text contains the visible replacements. A selected part of a multi-code-point character expands to the complete visible character. Editing a JSON report also produces a text file. Review all remaining text for information that could identify the subject indirectly.
+
+The session summary is a snapshot. The file you originally opened, earlier exports, backups and clipboard copies each keep their own contents. Handle those as private material.
+
+## Recover a protected original
+
+**Protect Original...** creates `wirezap-private-recovery.wzr` containing an encrypted copy of the full text displayed before the first edit. When opening a file, WireZap removes a leading UTF-8 byte-order mark and normalizes line endings. Recovery preserves that displayed text. Keep a private source copy separately if you need the original file bytes or ZIP container. A recipient who only receives `wirezap-reviewed-report.txt` has no embedded recovery data. Keep the recovery file private and arrange authorization and password delivery through your team's existing process.
+
+After approval, select **Open Recovery...**, choose the private recovery file and enter its password. The password must contain 12 to 1,024 Unicode characters. WireZap authenticates the encrypted contents before displaying any text. The original opens in its own read-only view. During this review, WireZap keeps the folder used for recovery separate from folders used for shareable copies. A wrong password or damaged recovery file produces an error and leaves the edited report as it was. Recovery requires both the file and password. Keep an independently protected backup if losing either would prevent a required review.
+
 ## Share a redacted archive
 
 Create a directory you control on a filesystem that supports hard links. Run the command for the document you want to send. Add the usual HAR options when an assessment declares a capture. For the single-finding draft, take the full `finding_id` from your local team report.
@@ -36,6 +55,7 @@ mkdir outgoing
 python3 -m tools.wirezap assessment.json --share-to outgoing
 python3 -m tools.wirezap.compare baseline.json followup.json --share-to outgoing
 python3 -m tools.wirezap.draft assessment.json --finding "$finding_id" --share-to outgoing
+python3 -m tools.wirezap.browser_map inventory.json capture.json --share-to outgoing
 ```
 
 | File to send | What the recipient can read |
@@ -43,10 +63,11 @@ python3 -m tools.wirezap.draft assessment.json --finding "$finding_id" --share-t
 | `wirezap-assessment.zip` | `report.json` contains coverage status and route totals. Each group gives the rule, severity, verification result and number of findings with those values. |
 | `wirezap-comparison.zip` | `report.json` contains coverage for each run, comparison limits and counts of findings with the same rule and before/after states. An absent finding on either side remains `null`. |
 | `wirezap-finding.zip` | `finding.txt` contains the selected rule, severity, evidence verdict, run coverage and a suggested review step. |
+| `wirezap-browser-states.zip` | `report.json` contains counts for references, responses, navigations and visible conditions. Private route and role identifiers stay with the inputs. |
 
 The command builds a new document from the permitted results. It omits stable finding and assessment IDs, input paths, URLs, HTTP messages, notes and capture metadata. Each ZIP contains one fixed-name file with a fixed date of 1 January 1980. It carries no source filename, author, ZIP comment, or extra fields. A recipient can still recognize distinctive findings, counts or changes between runs.
 
-To preview the assessment exactly as a recipient will read it, run `unzip -p outgoing/wirezap-assessment.zip report.json`. Send the generated ZIP itself. The archive is unencrypted. At publication WireZap sets the ZIP file’s access and modification times to a fixed value. Reading or copying a file can give it new timestamps. The filesystem supplies the owner, access controls and creation or change time. Email, ticketing and file-sharing services can record the sender, recipient and transfer time. Renaming the archive after a client or packaging its parent directory can disclose identifying details.
+To read the recipient document in the desktop, open the ZIP in **Review and Redact Report...**. To inspect it in a terminal, run `unzip -p outgoing/wirezap-assessment.zip report.json`. Send the generated ZIP itself. The archive is unencrypted. At publication WireZap sets the ZIP file’s access and modification times to a fixed value. Reading or copying a file can give it new timestamps. The filesystem supplies the owner, access controls and creation or change time. Email, ticketing and file-sharing services can record the sender, recipient and transfer time. Renaming the archive after a client or packaging its parent directory can disclose identifying details.
 
 WireZap requires a new destination filename. If the archive already exists, use another directory for the next export. Earlier reports and backups retain their original contents. Generate private route diagnostics separately and keep them with the assessment and HAR. Exit code 3 still produces an archive and indicates limits in the evidence.
 
@@ -167,11 +188,34 @@ Omit `coverage.observations` and add a top-level `har` object to the record. Rep
 }
 ```
 
+When the status helps distinguish outcomes, set the private record’s top-level `schema_version` to `2` and add an integer `expected_status` to the relevant HAR route rule. For example, use `"expected_status": 201` when a creation response must be distinguished from a `202 Accepted` response with the same body. A later matching response can still verify the route. Use a status from 200 to 299 except 206 and 226. Rules that omit the field keep the existing successful-response policy. Version 1 remains supported for older records. Using the new field with version 1 fails validation. The public report format retains schema version 1.
+
 - The HAR file is limited to 16 MiB. Its digest covers the exact exported bytes. Record the digest when you capture the evidence and keep both inputs private. The digest links the report input to those bytes. The recorder still establishes which run produced them.
 - Supply one rule per expected route using the exact captured method and URL, including the query when present. Use unique route IDs and unique method and URL pairs. Get expected body digests from a known-good response for the intended fixture and identity. For HAR text, hash the text encoded as UTF-8. For base64, hash the decoded bytes. HAR text may already represent a decoded HTTP body. [HAR 1.2 specification](https://w3c.github.io/web-performance/specs/HAR/Overview.html)
 - A route counts once when a matching request carries a qualifying successful response and the expected body. A partial (206) or delta (226) response is insufficient. A HEAD, 204 or 205 response can match the empty-body digest when the capture shows an empty body. If ZAP omits the text, both the recorded content size and transfer body size must be zero. Contradictory sizes disqualify the entry. The Content-Length header on HEAD can describe the corresponding GET representation. For an ordinary GET returning 200 with omitted text, the body stays unknown even when both sizes are zero. [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#name-head), [ZAP HAR exporter](../zap/src/main/java/org/zaproxy/zap/utils/HarUtils.java)
+- If present, the HAR header list must contain valid fields. A captured HTTP/2 `:status` must appear once and agree with the numeric status. A `Content-Range` field on an otherwise qualifying response leaves a full-route visit unverified. Existing captures can omit the headers array unless a populated 201 `redirectURL` needs corroboration. [Content-Range semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.4)
 - A successful 201 Created can include a Location identifying the new resource. ZAP copies this into the HAR `redirectURL` field. For a populated field on 201, WireZap checks for one matching Location header and a relative or HTTP(S) reference, then checks the response body for the original request. Ambiguous values, including a literal comma that could join two headers, remain unverified. No visit is credited to the created resource. [HTTP Location semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.2)
 - Browser readiness, required authentication, normal termination, and finding evidence still need their own observations. HAR input only establishes qualifying route visits. The command reads the export locally without replaying its requests.
+
+## Check HTTP route accuracy
+
+Run this check from the repository root with Python 3. It uses the repository’s HAR and assessment fixtures and enumerates every combination. It needs no random seed, saved traffic or earlier checkout.
+
+```sh
+PYTHONPATH=. python3 tests/test_wirezap_har_accuracy.py
+```
+
+The matrix covers 12 response statuses, six route rules, eight header profiles, two bodies and five arrangements of captured requests. It checks 964 expected visits and 4,796 negatives against private diagnostics and a recipient report. The baseline comparison in the roadmap used the earlier commit separately. These cases measure recorded HTTP coverage. Browser visibility and vulnerability verdicts need separate evidence.
+
+## Read a recorded browser-state map
+
+When a single-page application reuses one HTTP document for several screens, review the browser observations alongside route coverage. Prepare a private inventory of expected locations and visible conditions, plus an ordered recording for the same run and browser context. The recorder must establish role, tab, visibility and navigation identity. [Browser evidence format and limitations](browser-evidence-plan.md)
+
+```sh
+python3 -m tools.wirezap.browser_map inventory.json capture.json --share-to outgoing
+```
+
+Open `wirezap-browser-states.zip` in the desktop review or read its `report.json`. The location counts distinguish references, responses and navigations. The separate visible-state count requires an expected condition visible in the viewport during the matching navigation and verified role. A valid HTTP response can be an error page. A recorded reference can point to a screen the user never opened. Exit code 3 means the report was written with incomplete evidence. Treat these counts separately from verified HTTP route totals and vulnerability verdicts.
 
 ## Private route diagnostics
 
@@ -194,7 +238,8 @@ If none of the matching responses verifies the route, the file lists each distin
 | Check | Reason codes |
 | --- | --- |
 | Response | `response_missing` |
-| HTTP status | `status_invalid`, `status_unsuccessful`, `status_partial`, `status_delta` |
+| HTTP status | `status_invalid`, `status_unsuccessful`, `status_partial`, `status_delta`, `status_mismatch` |
+| Captured headers | `headers_invalid`, `status_inconsistent`, `range_unexpected` |
 | Redirect | `redirect_invalid`, `redirect_present` |
 | Body | `body_missing`, `body_encoding_invalid`, `body_digest_mismatch`, `body_inconsistent` |
 
@@ -240,7 +285,7 @@ The JSON comparison has schema version 1, a `before` and `after` assessment iden
 | `route_inventory_changed` | The runs declared different sets of expected routes. |
 | `authentication_requirement_unknown`, `authentication_requirement_changed` | A run omitted its authentication requirement, or the requirements differ. |
 | `evidence_source_changed` | One run uses a recorded HAR and the other uses supplied observations. |
-| `har_route_rules_changed` | At least one route present in both HAR inventories changed its expected request method, URL, or body digest. |
+| `har_route_rules_changed` | At least one route present in both HAR inventories changed its expected request method, URL, body digest or status constraint. |
 | `har_capture_reused` | The validated HAR inputs have the same SHA-256 digest. Confirm which run produced the capture. |
 | `finding_set_changed` | At least one finding identity appears in only one run. |
 | `comparison_context_missing` | Only one run declares its comparison context, or context was required and neither run declares it. |

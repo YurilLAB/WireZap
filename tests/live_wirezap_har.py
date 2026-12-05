@@ -281,6 +281,20 @@ def run_report(work, base, har):
     )
     assert diagnostics.read_bytes() == diagnostic_bytes
     diagnostics.unlink()
+    # Re-evaluate the exact same recorded 201 and body under two private proofs.
+    assessment["schema_version"] = 2
+    created_rule = next(rule for rule in assessment["har"]["routes"] if rule["route_id"] == "created")
+    for expected_status, reached in ((201, 6), (200, 5)):
+        created_rule["expected_status"] = expected_status
+        record.write_text(json.dumps(assessment), encoding="utf-8")
+        checked = subprocess.run(diagnostic_command, cwd=REPO, capture_output=True, timeout=10)
+        assert checked.returncode == 3 and not checked.stderr
+        checked_report = json.loads(checked.stdout)
+        assert checked_report == {**report, "coverage": {**report["coverage"], "reached": reached}}
+        rows = json.loads(diagnostics.read_bytes())["routes"]
+        row = next(item for item in rows if item["route_id"] == "created")
+        assert row["reasons"] == ([] if expected_status == 201 else ["status_mismatch"])
+        diagnostics.unlink()
     capture.write_bytes(har + b"\n")
     tampered = subprocess.run(diagnostic_command, cwd=REPO, capture_output=True, timeout=10)
     assert (tampered.returncode, tampered.stdout, tampered.stderr) == (

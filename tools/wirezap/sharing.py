@@ -8,7 +8,10 @@ from zipfile import ZipFile, ZipInfo
 from .output import json_text, new_output
 from .report import coverage_counts, validate_rule_id, validate_severity, validate_verdict
 
-_MEMBERS = {"assessment": "report.json", "comparison": "report.json", "finding": "finding.txt"}
+_MEMBERS = {
+    "assessment": "report.json", "comparison": "report.json",
+    "finding": "finding.txt", "browser-states": "report.json",
+}
 _ARCHIVE_TIME = (1980, 1, 1, 0, 0, 0)
 _FILE_TIME = 315532800
 # An unrecognised future reason must be reviewed before it can be shared externally.

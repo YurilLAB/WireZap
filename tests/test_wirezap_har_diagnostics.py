@@ -236,6 +236,58 @@ class HarDiagnosticsTest(unittest.TestCase):
                     redirectURL=value, headers=[{"name": "Location", "value": value}],
                 )
 
+    def test_status_proof_distinguishes_identical_bodies_and_preserves_retries(self):
+        for expected, observed in ((200, 202), (202, 200), (201, 200), (200, 201)):
+            for statuses in ((observed,), (observed, expected), (expected, observed)):
+                raw = archive(*(entry(status=status) for status in statuses))
+                spec = specification(raw)
+                spec["routes"][0]["expected_status"] = expected
+                with self.subTest(expected=expected, statuses=statuses):
+                    visits, reasons = evaluate_har(raw, spec, [ROUTE])
+                    if expected in statuses:
+                        self.assertEqual(visits, [verified_observation(ROUTE, expected)])
+                        self.assertEqual(reasons, [diagnostic(ROUTE, "verified", len(statuses))])
+                    else:
+                        self.assertEqual(visits, [])
+                        self.assertEqual(reasons, [diagnostic(
+                            ROUTE, "response_not_verified", 1, ["status_mismatch"]
+                        )])
+                    legacy, _ = evaluate_har(raw, specification(raw), [ROUTE])
+                    self.assertEqual(legacy, [verified_observation(ROUTE, statuses[0])])
+
+    def test_invalid_expected_status_is_rejected_without_echoing_its_value(self):
+        raw = archive(entry())
+        for status in (None, True, 199, 206, 226, 300, 404, 200.0, "private-status", [], {}):
+            spec = specification(raw)
+            spec["routes"][0]["expected_status"] = status
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, "^Expected HAR status"):
+                evaluate_har(raw, spec, [ROUTE])
+
+    def test_full_response_requires_consistent_captured_headers(self):
+        good = {"name": ":status", "value": "200"}
+        for headers, reason in (
+            ([], None), ([good], None),
+            ([good, {"name": "Content-Type", "value": "text/plain"}], None),
+            ([{"name": ":status", "value": "302"}], "status_inconsistent"),
+            ([good, good], "status_inconsistent"),
+            ([{"name": ":STATUS", "value": "200"}], "status_inconsistent"),
+            ([{"name": ":status", "value": "0200"}], "status_inconsistent"),
+            ([{"name": "cOnTent-RaNge", "value": "bytes 0-3/42"}], "range_unexpected"),
+            ([{"name": "Accept-Ranges", "value": "bytes"}], None),
+            ([{"name": "X-Note", "value": "Content-Range: bytes 0-3/42"}], None),
+            (None, "headers_invalid"), ({}, "headers_invalid"), ([None], "headers_invalid"),
+            ([{"name": "invalid field", "value": ""}], "headers_invalid"),
+            ([{"name": "X-Note", "value": "bad\n:status: 302"}], "headers_invalid"),
+            ([{"name": "X-Note", "value": "a\tb"}], None),
+            ([{"name": "X-Note", "value": "café"}], None),
+            ([{"name": "X-Note", "value": "a\tb\x7f"}], "headers_invalid"),
+        ):
+            with self.subTest(headers=headers):
+                self.assert_body_evidence("GET", 200, {"text": BODY}, BODY.encode(), reason,
+                                          headers=headers)
+        self.assert_body_evidence("GET", 206, {"text": BODY}, BODY.encode(), "status_partial",
+                                  headers=[{"name": "Content-Range", "value": "bytes 0-3/42"}])
+
     def test_first_verified_response_wins_and_diagnostics_keep_inventory_order(self):
         other_url = "https://fixture.invalid/body"
         binary = {"encoding": "base64", "text": base64.b64encode(BODY.encode()).decode()}
