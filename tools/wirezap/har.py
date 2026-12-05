@@ -12,6 +12,7 @@ from .report import HTTP_METHOD
 
 MAX_HAR_BYTES = 16 * 1024 * 1024
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}")
+_BAD_ROUTE_CHAR = re.compile(r"[^\x21-\x7e]|[\\#]")
 _BAD_LOCATION = re.compile(r"[^A-Za-z0-9._~!$&'()*+;=:@/%?#\[\]-]|%(?![0-9A-Fa-f]{2})")
 _HTTP_AUTHORITY = re.compile(r"(?:[A-Za-z0-9._~-]+|\[[A-Fa-f0-9:.]+\])(?::[0-9]+)?")
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
@@ -25,9 +26,7 @@ def _digest(value):
 
 
 def _route_url(value):
-    if not isinstance(value, str) or any(
-        not 33 <= ord(char) <= 126 or char in "\\#" for char in value
-    ):
+    if not isinstance(value, str) or _BAD_ROUTE_CHAR.search(value):
         raise ValueError("Expected an absolute HTTP(S) route URL")
     try:
         parsed = urlsplit(value)
@@ -45,7 +44,7 @@ def _route_url(value):
     return value
 
 
-def _expected_requests(routes, expected_routes):
+def _expected_requests(routes, expected_routes, *, allow_status_constraint):
     if (
         not isinstance(routes, list)
         or not isinstance(expected_routes, list)
@@ -70,7 +69,13 @@ def _expected_requests(routes, expected_routes):
         key = (method, _route_url(rule.get("url")))
         if key in expected or route_id in route_ids:
             raise ValueError("Duplicate HAR route rule")
-        expected[key] = (route_id, _digest(rule.get("body_sha256")))
+        status = rule.get("expected_status")
+        if "expected_status" in rule:
+            if not allow_status_constraint:
+                raise ValueError("An expected HAR status requires assessment schema version 2")
+            if type(status) is not int or not 200 <= status <= 299 or status in (206, 226):
+                raise ValueError("Expected HAR status must be a full-response success status")
+        expected[key] = (route_id, _digest(rule.get("body_sha256")), status)
         route_ids.add(route_id)
 
     if len(expected_routes) != len(route_ids) or set(expected_routes) != route_ids:
@@ -142,35 +147,49 @@ def _is_location_reference(value):
     )
 
 
-def _created_location(response, location):
-    # HAR copies Location to redirectURL even on 201. RFC 9110 section 10.2.2
-    # permits one URI-reference identifying the primary resource created.
-    headers = response.get("headers")
-    if not isinstance(headers, list) or not _is_location_reference(location):
-        return False
-    found = False
+def _header_failure(response, status, location):
+    # A 201 Location identifies a created resource. ZAP can copy this field into
+    # redirectURL; require one matching header before accepting that exception.
+    if location and (status != 201 or not _is_location_reference(location)):
+        return "redirect_present"
+    invalid = "redirect_present" if location else "headers_invalid"
+    headers = response.get("headers", [])
+    if not isinstance(headers, list):
+        return invalid
+
     seen_status = False
+    seen_location = False
+    seen_range = False
     for field in headers:
         if not isinstance(field, dict):
-            return False
+            return invalid
         name, value = field.get("name"), field.get("value")
-        if not isinstance(name, str) or not isinstance(value, str) or _HEADER_CONTROL.search(value):
-            return False
-        if name == ":status":
-            if seen_status or value != "201":
-                return False
+        if not isinstance(name, str) or not isinstance(value, str):
+            return invalid
+        # Printable text has no forbidden controls. HTAB may exist in other values.
+        if not value.isprintable() and _HEADER_CONTROL.search(value):
+            return invalid
+        normalized = name.lower()
+        if normalized == ":status":
+            if name != ":status" or seen_status or value != str(status):
+                return "redirect_present" if location else "status_inconsistent"
             seen_status = True
             continue
         if not _HEADER_NAME.fullmatch(name):
-            return False
-        if name.lower() == "location":
-            if found or value != location:
-                return False
-            found = True
-    return found
+            return invalid
+        if normalized == "content-range":
+            seen_range = True
+        if location and normalized == "location":
+            if seen_location or value != location:
+                return "redirect_present"
+            seen_location = True
+    if location and not seen_location:
+        return "redirect_present"
+    # RFC 9110 defines Content-Range on 206 and 416, already excluded above.
+    return "range_unexpected" if seen_range else None
 
 
-def _response_failure(method, response, body_sha256):
+def _response_failure(method, response, body_sha256, expected_status):
     if not isinstance(response, dict):
         return "response_missing"
     status = response.get("status")
@@ -182,18 +201,21 @@ def _response_failure(method, response, body_sha256):
         return "status_partial"
     if status == 226:
         return "status_delta"
+    if expected_status is not None and status != expected_status:
+        return "status_mismatch"
     redirect = response.get("redirectURL", "")
     if not isinstance(redirect, str):
         return "redirect_invalid"
-    if redirect and (status != 201 or not _created_location(response, redirect)):
-        return "redirect_present"
+    failure = _header_failure(response, status, redirect)
+    if failure:
+        return failure
     # RFC 9110 prohibits response content in these cases.
     return _body_failure(
         response, body_sha256, body_forbidden=method == "HEAD" or status in (204, 205),
     )
 
 
-def evaluate_har(raw, specification, expected_routes):
+def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint=True):
     """Return verified observations and private diagnostics for the declared routes.
 
     Count exact request matches, retaining the first verified response in capture
@@ -204,7 +226,9 @@ def evaluate_har(raw, specification, expected_routes):
         raise ValueError("Invalid HAR input")
     if hashlib.sha256(raw).hexdigest() != _digest(specification.get("sha256")):
         raise ValueError("HAR digest differs from the recorded digest")
-    expected = _expected_requests(specification.get("routes"), expected_routes)
+    expected = _expected_requests(
+        specification.get("routes"), expected_routes, allow_status_constraint=allow_status_constraint
+    )
 
     document = decode_json(raw, allow_bom=True)
     log = document.get("log") if isinstance(document, dict) else None
@@ -227,12 +251,12 @@ def evaluate_har(raw, specification, expected_routes):
         match = expected.get((method, url))
         if match is None:
             continue
-        route_id, body_sha256 = match
+        route_id, body_sha256, expected_status = match
         matched[route_id] += 1
         if route_id in verified:
             continue
         response = entry.get("response")
-        failure = _response_failure(method, response, body_sha256)
+        failure = _response_failure(method, response, body_sha256, expected_status)
         if failure:
             failures[route_id].add(failure)
             continue

@@ -133,6 +133,31 @@ class HarCoverageTest(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 self.observe(raw)
 
+    def test_versioned_status_proof_fails_closed_and_stays_private_in_the_report(self):
+        raw = archive(entry(status=202))
+        record = record_for(raw)
+        rule = record["har"]["routes"][0]
+        rule["expected_status"] = 200
+        self.assert_redacted_error(self.run_archive(raw, record))
+        record["schema_version"] = 2
+        for expected_status, reached in ((200, 0), (202, 1)):
+            rule["expected_status"] = expected_status
+            result = self.run_archive(raw, record)
+            self.assertEqual(result.returncode, 0 if reached else 3, result.stderr)
+            self.assertEqual(result.stderr, b"")
+            report = json.loads(result.stdout)
+            self.assertEqual(report["schema_version"], 1)
+            self.assertEqual(report["coverage"]["reached"], reached)
+            self.assertEqual(report["findings"][0]["verification"], "reproduced")
+            self.assertNotIn(b"expected_status", result.stdout)
+            self.assertNotIn(b"private", result.stdout)
+        del rule["expected_status"]
+        v2 = self.run_archive(raw, record)
+        record["schema_version"] = 1
+        v1 = self.run_archive(raw, record)
+        self.assertEqual((v1.returncode, v2.returncode), (0, 0))
+        self.assertEqual(v1.stdout, v2.stdout)
+
     def test_cli_checks_digest_and_size_before_using_route_observations(self):
         raw = archive(entry())
         record = record_for(raw)

@@ -1,10 +1,16 @@
 """Check two fragment views in a real Firefox browser against an isolated HTTP fixture."""
 
+import hashlib
+import json
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+import sys
 from threading import Thread
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.wirezap.browser_map import summarize
 
 
 SHELL = b"""<!doctype html>
@@ -53,9 +59,38 @@ def check_views(browser, url, *, details_expected):
     with browser.new_context() as context:
         page = context.new_page()
         page.set_default_timeout(5000)
+        # This fixture serves the same public shell to every fresh, cookieless context.
+        if context.cookies():
+            raise AssertionError("The fixture requires an empty browser context.")
+        inventory = {
+            "schema_version": 1, "run_id": "fixture", "context_id": "fresh",
+            "tab_id": "fixture-tab", "role_id": "public",
+            "states": [{"location_id": name, "condition_id": name} for name in ("overview", "details")],
+        }
+        raw_inventory = json.dumps(inventory).encode()
+        events = []
+
+        def record(kind, **fields):
+            events.append({"seq": len(events) + 1, "tab_id": "fixture-tab", "kind": kind, **fields})
+
+        def record_view(name):
+            locator = page.locator("#" + name)
+            record("navigation", navigation_id=name, location_id=name, in_scope=True)
+            record("visible", navigation_id=name, location_id=name, condition_id=name,
+                   role_id="public", identity_verified=not context.cookies(),
+                   document_visible=page.evaluate("document.visibilityState === 'visible'"),
+                   element_visible=locator.is_visible(),
+                   in_viewport=locator.evaluate("""e => {
+                       const r = e.getBoundingClientRect();
+                       return Math.min(r.right, innerWidth) > Math.max(r.left, 0)
+                           && Math.min(r.bottom, innerHeight) > Math.max(r.top, 0);
+                   }"""))
+
+        record("identity", role_id="public", verified=True)
         response = page.goto(url + "#overview")
         if response is None or response.status != 200 or response.body() != SHELL:
             raise AssertionError("The fixture did not return the expected shell.")
+        record("response", location_id="overview", in_scope=True, status=response.status)
         original_document = page.evaluate_handle("document")
         overview = page.get_by_role("heading", name="Overview", exact=True)
         details = page.get_by_role("heading", name="Details", exact=True)
@@ -64,7 +99,12 @@ def check_views(browser, url, *, details_expected):
         expect(overview).to_be_in_viewport()
         expect(details).to_be_hidden()
 
-        page.get_by_role("link", name="Show details").click()
+        record_view("overview")
+        details_link = page.get_by_role("link", name="Show details")
+        if details_link.get_attribute("href") != "#details":
+            raise AssertionError("The expected details reference was missing.")
+        record("reference", location_id="details", in_scope=True)
+        details_link.click()
         expect(page).to_have_url(url + "#details")
         # Wait for the final render in both fixtures before checking any absence.
         expect(page.locator("html")).to_have_attribute("data-settled", "details")
@@ -79,6 +119,21 @@ def check_views(browser, url, *, details_expected):
             expect(unavailable).to_be_in_viewport()
         if not page.evaluate("original => document === original", original_document):
             raise AssertionError("Changing the fragment replaced the original document.")
+
+        record_view("details")
+        capture = {
+            "schema_version": 1, "run_id": "fixture", "context_id": "fresh",
+            "inventory_sha256": hashlib.sha256(raw_inventory).hexdigest(),
+            "event_count": len(events), "stop_reason": "exhausted", "events": events,
+        }
+        report = summarize(raw_inventory, json.dumps(capture).encode())
+        expected_states = {"expected": 2, "visible": 2 if details_expected else 1,
+                           "unverified": 0 if details_expected else 1}
+        expected_status = "complete" if details_expected else "incomplete"
+        if report["states"] != expected_states or report["status"] != expected_status:
+            raise AssertionError("Recorded coverage disagrees with the visible fixture headings.")
+        if report["locations"] != {"expected": 2, "referenced": 1, "with_http_response": 1, "navigated": 2}:
+            raise AssertionError("The evidence map confused a fragment change with another response.")
 
 
 def main():
@@ -102,7 +157,7 @@ def main():
             thread.join()
         if Counter(server.arrivals) != {"/healthy": 1, "/missing": 1}:
             raise AssertionError(f"Unexpected fixture requests: {server.arrivals}")
-    print(f"Firefox {version}: one HTTP 200 shell per run; observed 2/2 and 1/2 expected views.")
+    print(f"Firefox {version}: one HTTP 200 shell per run; recorded map matched 2/2 and 1/2 visible states.")
 
 
 if __name__ == "__main__":

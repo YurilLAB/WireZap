@@ -1,0 +1,275 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.alert;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.GeneralSecurityException;
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+/** File boundary between inert review text, recipient copies, and private encrypted originals. */
+final class ReportReviewFiles {
+    static final int MAX_TEXT_BYTES = ReportRecovery.MAX_TEXT_BYTES;
+    static final String SHARE_NAME = "wirezap-reviewed-report.txt";
+    static final String RECOVERY_NAME = "wirezap-private-recovery.wzr";
+    private static final String STAGING_NAME = ".wirezap-review.pending";
+    private static final FileTime NEUTRAL_TIME = FileTime.fromMillis(315532800000L);
+
+    private ReportReviewFiles() {}
+
+    static String readText(Path file) throws IOException {
+        String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+        byte[] bytes;
+        if (name.endsWith(".zip")) {
+            bytes = readReportMember(file);
+        } else if (name.endsWith(".txt") || name.endsWith(".json")) {
+            bytes = readFile(file, ReportRecovery.MAX_TEXT_BYTES);
+        } else {
+            throw new IOException("Choose a text report, JSON report or WireZap recipient ZIP.");
+        }
+        try {
+            String text =
+                    StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+            if (text.startsWith("\uFEFF")) {
+                text = text.substring(1);
+            }
+            text = text.replace("\r\n", "\n").replace('\r', '\n');
+            if (text.codePoints().anyMatch(ReportReviewFiles::unsupportedControl)) {
+                throw new IOException("Report contains unsupported display controls.");
+            }
+            return text;
+        } finally {
+            Arrays.fill(bytes, (byte) 0);
+        }
+    }
+
+    private static boolean unsupportedControl(int c) {
+        return (Character.isISOControl(c) && c != '\n' && c != '\t')
+                || c == 0x061C
+                || c == 0x200E
+                || c == 0x200F
+                || (c >= 0x202A && c <= 0x202E)
+                || (c >= 0x2066 && c <= 0x206F)
+                || c == 0xFEFF;
+    }
+
+    private static byte[] readReportMember(Path file) throws IOException {
+        byte[] raw = readFile(file, ReportRecovery.MAX_TEXT_BYTES + 8192);
+        // Decode one bounded snapshot. Opening a second time by pathname would allow substitution.
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(raw), StandardCharsets.UTF_8)) {
+            ZipEntry entry = zip.getNextEntry();
+            if (entry == null
+                    || !("report.json".equals(entry.getName())
+                            || "finding.txt".equals(entry.getName()))
+                    || entry.getMethod() != ZipEntry.STORED
+                    || entry.getSize() < 0
+                    || entry.getSize() > ReportRecovery.MAX_TEXT_BYTES
+                    || !hasRecipientDirectory(raw, entry)) {
+                throw new IOException("Unsupported or damaged WireZap recipient archive.");
+            }
+            // ZipInputStream checks the actual data against the local header's length and CRC.
+            byte[] bytes = boundedRead(zip, ReportRecovery.MAX_TEXT_BYTES);
+            if (bytes.length != entry.getSize() || zip.getNextEntry() != null) {
+                Arrays.fill(bytes, (byte) 0);
+                throw new IOException("Damaged report archive.");
+            }
+            return bytes;
+        } catch (IllegalArgumentException e) {
+            // ZipInputStream reports a malformed UTF-8 member name as an unchecked exception.
+            throw new IOException("Invalid report archive.");
+        } finally {
+            Arrays.fill(raw, (byte) 0);
+        }
+    }
+
+    /**
+     * WireZap writes one stored entry and no ZIP extras or comments. ZipInputStream by itself also
+     * accepts a local member from a truncated archive with no central directory.
+     */
+    private static boolean hasRecipientDirectory(byte[] raw, ZipEntry entry) {
+        byte[] name = entry.getName().getBytes(StandardCharsets.US_ASCII);
+        int centralSize = ZipEntry.CENHDR + name.length;
+        int end = raw.length - ZipEntry.ENDHDR;
+        int central = end - centralSize;
+        if (central != ZipEntry.LOCHDR + name.length + entry.getSize()) {
+            return false;
+        }
+        ByteBuffer fields = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        return fields.getInt(end) == ZipEntry.ENDSIG
+                && fields.getInt(end + 4) == 0 // single disk
+                && fields.getShort(end + ZipEntry.ENDSUB) == 1
+                && fields.getShort(end + ZipEntry.ENDTOT) == 1
+                && fields.getInt(end + ZipEntry.ENDSIZ) == centralSize
+                && fields.getInt(end + ZipEntry.ENDOFF) == central
+                && fields.getShort(end + ZipEntry.ENDCOM) == 0
+                && fields.getInt(central) == ZipEntry.CENSIG
+                && fields.getShort(central + ZipEntry.CENHOW) == ZipEntry.STORED
+                && fields.getInt(central + ZipEntry.CENSIZ) == entry.getSize()
+                && fields.getInt(central + ZipEntry.CENLEN) == entry.getSize()
+                && Integer.toUnsignedLong(fields.getInt(central + ZipEntry.CENCRC))
+                        == entry.getCrc()
+                && fields.getShort(central + ZipEntry.CENNAM) == name.length
+                && fields.getShort(central + ZipEntry.CENEXT) == 0
+                && fields.getShort(central + ZipEntry.CENCOM) == 0
+                && fields.getInt(central + ZipEntry.CENOFF) == 0
+                && Arrays.equals(raw, central + ZipEntry.CENHDR, end, name, 0, name.length);
+    }
+
+    private static void checkFile(Path file, int limit) throws IOException {
+        BasicFileAttributes attrs =
+                Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attrs.isRegularFile() || attrs.size() > limit) {
+            throw new IOException("Unsupported report file or size.");
+        }
+    }
+
+    private static byte[] readFile(Path file, int limit) throws IOException {
+        checkFile(file, limit);
+        try (InputStream stream = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            return boundedRead(stream, limit);
+        }
+    }
+
+    private static byte[] boundedRead(InputStream stream, int limit) throws IOException {
+        byte[] bytes = stream.readNBytes(limit + 1);
+        if (bytes.length > limit) {
+            Arrays.fill(bytes, (byte) 0);
+            throw new IOException("Report exceeds the size limit.");
+        }
+        return bytes;
+    }
+
+    static String readRecovery(Path file, char[] password)
+            throws IOException, GeneralSecurityException {
+        byte[] envelope = readFile(file, ReportRecovery.MAX_FILE_BYTES);
+        try {
+            return ReportRecovery.open(envelope, password);
+        } finally {
+            Arrays.fill(envelope, (byte) 0);
+        }
+    }
+
+    static void writeRecovery(Path directory, String original, char[] password)
+            throws IOException, GeneralSecurityException {
+        byte[] envelope = ReportRecovery.seal(original, password);
+        try {
+            publish(directory, RECOVERY_NAME, envelope, SHARE_NAME);
+        } finally {
+            Arrays.fill(envelope, (byte) 0);
+        }
+    }
+
+    static void writeShare(Path directory, String visibleText) throws IOException {
+        byte[] bytes = visibleText.getBytes(StandardCharsets.UTF_8);
+        try {
+            if (bytes.length > ReportRecovery.MAX_TEXT_BYTES) {
+                throw new IOException("Report exceeds the size limit.");
+            }
+            publish(directory, SHARE_NAME, bytes, RECOVERY_NAME);
+        } finally {
+            Arrays.fill(bytes, (byte) 0);
+        }
+    }
+
+    static void writeSummary(Path directory, String text) throws IOException {
+        publish(
+                directory,
+                RedactedAlertSummary.FILE_NAME,
+                text.getBytes(StandardCharsets.UTF_8),
+                null);
+    }
+
+    private static void publish(Path directory, String name, byte[] bytes, String incompatible)
+            throws IOException {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Choose an existing directory.");
+        }
+        FileAttribute<?>[] attributes =
+                Files.getFileStore(directory)
+                                .supportsFileAttributeView(PosixFileAttributeView.class)
+                        ? new FileAttribute<?>[] {
+                            PosixFilePermissions.asFileAttribute(
+                                    PosixFilePermissions.fromString("rw-------"))
+                        }
+                        : new FileAttribute<?>[0];
+        // Public and recovery exports contend for the same staging name so concurrent processes
+        // cannot both pass the directory separation check. Only its creator may clean it up.
+        Path temporary =
+                directory.resolve(
+                        incompatible == null
+                                ? ".wirezap-" + UUID.randomUUID() + ".tmp"
+                                : STAGING_NAME);
+        var channel =
+                FileChannel.open(
+                        temporary,
+                        EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
+                        attributes);
+        try {
+            try (channel) {
+                if (incompatible != null) {
+                    requireAbsent(directory.resolve(incompatible));
+                }
+                ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                while (buffer.hasRemaining()) {
+                    channel.write(buffer);
+                }
+                channel.force(true);
+            }
+            Files.getFileAttributeView(
+                            temporary, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+                    .setTimes(NEUTRAL_TIME, NEUTRAL_TIME, null);
+            Files.createLink(directory.resolve(name), temporary);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    private static void requireAbsent(Path path) throws IOException {
+        try {
+            Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (NoSuchFileException e) {
+            return;
+        }
+        throw new FileAlreadyExistsException(
+                "Choose separate folders for public and private copies.");
+    }
+}

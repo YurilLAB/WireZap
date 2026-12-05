@@ -125,6 +125,17 @@ public class ExtensionAlert extends ExtensionAdaptor
             extensionHook.getHookMenu().addPopupMenuItem(getPopupMenuShowAlerts());
 
             extensionHook.getHookMenu().addReportMenuItem(createRedactedSummaryItem());
+            var reviewReport = new ZapMenuItem("wirezap.reportreview.menu");
+            reviewReport.addActionListener(
+                    event ->
+                            new ReportReviewDialog(
+                                            getView().getMainFrame(),
+                                            Constant.isLowMemoryOptionSet()
+                                                    ? null
+                                                    : RedactedAlertSummary.from(getTreeModel())
+                                                            .text())
+                                    .setVisible(true));
+            extensionHook.getHookMenu().addReportMenuItem(reviewReport);
             extensionHook.getHookView().addStatusPanel(getAlertPanel());
 
             ExtensionHelp.enableHelpKey(getAlertPanel(), "ui.tabs.alerts");

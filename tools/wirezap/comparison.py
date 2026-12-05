@@ -33,7 +33,9 @@ def _context_limits(before, after, required):
 
 def _har_rules(record):
     return {
-        rule["route_id"]: (rule["method"], rule["url"], rule["body_sha256"].lower())
+        rule["route_id"]: (
+            rule["method"], rule["url"], rule["body_sha256"].lower(), rule.get("expected_status"),
+        )
         for rule in record["har"]["routes"]
     }
 

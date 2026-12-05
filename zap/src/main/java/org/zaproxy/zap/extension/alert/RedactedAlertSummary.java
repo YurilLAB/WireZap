@@ -20,21 +20,8 @@
 package org.zaproxy.zap.extension.alert;
 
 import java.io.IOException;
-import java.nio.channels.Channels;
-import java.nio.channels.FileChannel;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.BasicFileAttributeView;
-import java.nio.file.attribute.FileAttribute;
-import java.nio.file.attribute.FileTime;
-import java.nio.file.attribute.PosixFileAttributeView;
-import java.nio.file.attribute.PosixFilePermissions;
-import java.util.EnumSet;
 import java.util.Locale;
-import java.util.UUID;
 import org.parosproxy.paros.core.scanner.Alert;
 
 /** A snapshot of the instance rows retained in the unfiltered desktop Alerts tree. */
@@ -108,36 +95,6 @@ record RedactedAlertSummary(
     }
 
     void write(Path directory) throws IOException {
-        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Choose an existing directory.");
-        }
-        FileAttribute<?>[] attributes =
-                Files.getFileStore(directory)
-                                .supportsFileAttributeView(PosixFileAttributeView.class)
-                        ? new FileAttribute<?>[] {
-                            PosixFilePermissions.asFileAttribute(
-                                    PosixFilePermissions.fromString("rw-------"))
-                        }
-                        : new FileAttribute<?>[0];
-        var temporary = directory.resolve(".wirezap-" + UUID.randomUUID() + ".tmp");
-        var channel =
-                FileChannel.open(
-                        temporary,
-                        EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
-                        attributes);
-        try {
-            try (var writer = Channels.newWriter(channel, StandardCharsets.UTF_8)) {
-                writer.write(text());
-            }
-            // The destination links to this new file, with no source file attributes or embedded
-            // metadata.
-            var neutralTime = FileTime.fromMillis(315532800000L);
-            Files.getFileAttributeView(
-                            temporary, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
-                    .setTimes(neutralTime, neutralTime, null);
-            Files.createLink(directory.resolve(FILE_NAME), temporary);
-        } finally {
-            Files.deleteIfExists(temporary);
-        }
+        ReportReviewFiles.writeSummary(directory, text());
     }
 }
