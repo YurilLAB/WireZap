@@ -1,0 +1,126 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.help;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import java.util.ListResourceBundle;
+import java.util.Locale;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.parosproxy.paros.Constant;
+import org.zaproxy.zap.utils.I18N;
+
+class WalkthroughStepUnitTest {
+    private I18N previousMessages;
+
+    @BeforeEach
+    void setUp() {
+        previousMessages = Constant.messages;
+        Constant.messages = new I18N(Locale.ENGLISH);
+    }
+
+    @AfterEach
+    void tearDown() {
+        Constant.messages = previousMessages;
+    }
+
+    @Test
+    void followsTheDesktopControlsInOrderWithAnInstructionAndDistinctResult() {
+        var steps = WalkthroughStep.steps();
+        assertEquals(
+                List.of(
+                        "Options...",
+                        "Look and Feel:",
+                        "Telemetry Enabled",
+                        "Filter",
+                        "Report",
+                        "Export Redacted Alert Summary...",
+                        "Review and Redact Report...",
+                        "Open Report...",
+                        "Protect Original...",
+                        "Redact Selection",
+                        "Redact All Matches",
+                        "Save Shareable Copy...",
+                        "Save PDF...",
+                        "Copy PDF...",
+                        "Email PDF...",
+                        "Open Recovery..."),
+                steps.stream().map(WalkthroughStep::control).toList());
+        for (var step : steps) {
+            for (String field :
+                    List.of(step.location(), step.instruction(), step.preview(), step.result())) {
+                assertFalse(field.isBlank(), step.control());
+            }
+            assertFalse(step.preview().equals(step.result()), step.control());
+        }
+    }
+
+    @Test
+    void demonstratesExactSelectionAndPreservesTheRedactedRecipientPreview() {
+        var examples = WalkthroughStep.steps();
+        var open = examples.get(7);
+        var one = examples.get(9);
+        var all = examples.get(10);
+        var save = examples.get(11);
+        assertEquals(open.result(), one.preview());
+        assertEquals("Rowan", one.selection());
+        assertEquals(one.preview().replaceFirst("Rowan", "[REDACTED]"), one.result());
+        assertEquals(one.result(), all.preview());
+        assertEquals("Rowan", all.selection());
+        assertEquals(all.preview().replace("Rowan", "[REDACTED]"), all.result());
+        assertEquals(
+                List.of("Owner: [REDACTED]", "Reviewer: [REDACTED]", "Backup: [REDACTED]"),
+                save.preview().lines().toList());
+        assertEquals(all.result(), save.preview());
+        assertEquals(
+                List.of(one, all),
+                examples.stream().filter(s -> !s.selection().isEmpty()).toList());
+        for (var sharing : examples.subList(11, 15)) {
+            assertFalse(sharing.result().contains("Rowan"), sharing.control());
+        }
+    }
+
+    @Test
+    void followsTheInstalledAddOnLabelsAndFallsBackAfterRemoval() {
+        Constant.messages.addMessageBundle(
+                "callhome",
+                new ListResourceBundle() {
+                    @Override
+                    protected Object[][] getContents() {
+                        return new Object[][] {
+                            {"callhome.optionspanel.name", "Privacy section"},
+                            {"callhome.optionspanel.label.telenabled", "Usage statistics"}
+                        };
+                    }
+                });
+        var privacy = WalkthroughStep.steps().get(2);
+        assertTrue(privacy.location().endsWith(" > Privacy section"));
+        assertEquals("Usage statistics", privacy.control());
+        Constant.messages.removeMessageBundle("callhome");
+        var bundledExample = WalkthroughStep.steps().get(2);
+        assertTrue(bundledExample.location().endsWith(" > Call Home"));
+        assertEquals("Telemetry Enabled", bundledExample.control());
+    }
+}
