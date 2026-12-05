@@ -30,7 +30,7 @@ class Site(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
-        self.server.visits.append(path)
+        self.server.visits.append((path, self.headers.get("Sec-Fetch-Dest")))
         if path not in PAGES:
             self.send_error(404)
             return
@@ -40,6 +40,19 @@ class Site(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+def discovery_counts(engine, visits):
+    """Grade browser document visits independently of background resource requests."""
+    requests = Counter(path for path, _ in visits)
+    candidates = requests.keys()
+    result = {"engine": engine, "expected": len(PAGES), "requests": dict(sorted(requests.items()))}
+    if engine == "spiderClient":
+        documents = Counter(path for path, destination in visits if destination == "document")
+        result["document_requests"] = dict(sorted(documents.items()))
+        candidates = documents.keys()
+    result["reached"] = sorted(PAGES.keys() & candidates)
+    return result
 
 
 def measure(engine, installation, firefox):
@@ -70,13 +83,12 @@ def measure(engine, installation, firefox):
         finally:
             site.shutdown()
             worker.join()
-    visits = Counter(site.visits)
-    reached = sorted(PAGES.keys() & visits.keys())
-    print(json.dumps({"engine": engine, "expected": len(PAGES), "reached": reached,
-                      "requests": dict(sorted(visits.items()))}), flush=True)
+    result = discovery_counts(engine, site.visits)
+    print(json.dumps(result), flush=True)
     required = PAGES.keys() if engine == "spiderClient" else {"/", "/chapter", "/appendix"}
-    if not set(required).issubset(reached):
-        raise AssertionError(f"{engine} missed expected fixture pages: {sorted(set(required) - set(reached))}")
+    missing = set(required).difference(result["reached"])
+    if missing:
+        raise AssertionError(f"{engine} missed expected fixture pages: {sorted(missing)}")
 
 
 def main():
