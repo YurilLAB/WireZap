@@ -36,7 +36,6 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -173,65 +172,119 @@ class ReportPlatformHandoffUnitTest {
                     + ").";
         }
 
-        assertEquals(CONTROL, readNativeClipboard(root, false));
-        ReportPdfHandoff.copy(pdf);
-        String path = readNativeClipboard(root, true);
-        assertFalse(path.isEmpty());
         assertTrue(
-                Files.isSameFile(pdf, Path.of(path)),
-                "The native clipboard returned a different file.");
+                CONTROL.equals(readNativeClipboard(root, false, "read the text control")),
+                "The native clipboard did not return the synthetic control text.");
+        Path controlFile = Files.writeString(root.resolve("Clipboard control ü.txt"), CONTROL);
+        writeNativeControl(controlFile);
+        assertClipboardFile(root, controlFile, "read the independently published control file");
+
+        ReportPdfHandoff.copy(pdf);
+        assertClipboardFile(root, pdf, "read the WireZap PDF");
         return "Native clipboard passed. A separate OS process read exactly the saved PDF file.";
     }
 
-    private static String readNativeClipboard(Path root, boolean file) throws Exception {
-        String os = System.getProperty("os.name").toLowerCase(Locale.ROOT);
+    private static void writeNativeControl(Path controlFile) throws Exception {
         List<String> command;
-        if (os.startsWith("windows")) {
-            String read =
-                    file
-                            ? "$items = [Windows.Forms.Clipboard]::GetFileDropList(); "
-                                    + "if ($items.Count -ne 1) { exit 2 }; [Console]::Write($items[0])"
-                            : "[Console]::Write([Windows.Forms.Clipboard]::GetText())";
+        if (OS.current() == OS.MAC) {
             command =
                     List.of(
-                            "powershell.exe",
-                            "-NoLogo",
-                            "-NoProfile",
-                            "-NonInteractive",
-                            "-STA",
-                            "-Command",
-                            "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Windows.Forms; "
-                                    + "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
-                                    + read);
-        } else if (os.startsWith("mac")) {
+                            "/usr/bin/swift",
+                            "-e",
+                            """
+                            import AppKit
+                            let path = ProcessInfo.processInfo.environment["WIREZAP_CLIPBOARD_CONTROL_FILE"]!
+                            NSPasteboard.general.clearContents()
+                            guard NSPasteboard.general.writeObjects([NSURL(fileURLWithPath: path)])
+                                else { exit(20) }
+                            """);
+        } else if (OS.current() == OS.WINDOWS) {
+            command =
+                    windowsClipboardCommand(
+                            "$files = [Collections.Specialized.StringCollection]::new(); "
+                                    + "[void] $files.Add($env:WIREZAP_CLIPBOARD_CONTROL_FILE); "
+                                    + "[Windows.Forms.Clipboard]::SetFileDropList($files)");
+        } else {
+            throw new IOException("No native file clipboard writer for this operating system.");
+        }
+        ProcessBuilder writer = new ProcessBuilder(command);
+        writer.environment().put("WIREZAP_CLIPBOARD_CONTROL_FILE", controlFile.toString());
+        runClipboardCommand(
+                writer.redirectOutput(ProcessBuilder.Redirect.DISCARD),
+                "publish the native control file");
+    }
+
+    private static void assertClipboardFile(Path root, Path expected, String phase)
+            throws Exception {
+        String path = readNativeClipboard(root, true, phase);
+        assertFalse(path.isEmpty(), "Empty native path while attempting to " + phase);
+        assertTrue(
+                Files.isSameFile(expected, Path.of(path)),
+                "Incorrect file while attempting to " + phase);
+    }
+
+    private static List<String> windowsClipboardCommand(String script) {
+        return List.of(
+                "powershell.exe",
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-STA",
+                "-Command",
+                "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Windows.Forms; "
+                        + "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+                        + script);
+    }
+
+    private static String readNativeClipboard(Path root, boolean file, String phase)
+            throws Exception {
+        List<String> command;
+        if (OS.current() == OS.WINDOWS) {
             String read =
                     file
-                            ? "guard let files = NSPasteboard.general.readObjects(forClasses: [NSURL.self], "
-                                    + "options: [.urlReadingFileURLsOnly: true]) as? [URL], files.count == 1 "
-                                    + "else { exit(2) }; print(files[0].path)"
+                            ? "$items = [Windows.Forms.Clipboard]::GetFileDropList(); if"
+                                    + " ($items.Count -ne 1) { exit 22 }; [Console]::Write($items[0])"
+                            : "[Console]::Write([Windows.Forms.Clipboard]::GetText())";
+            command = windowsClipboardCommand(read);
+        } else if (OS.current() == OS.MAC) {
+            String read =
+                    file
+                            ? "guard let files = NSPasteboard.general.readObjects(forClasses:"
+                                    + " [NSURL.self], options: [.urlReadingFileURLsOnly: true]) else"
+                                    + " { exit(21) }; guard files.count == 1 else { exit(22) }; guard"
+                                    + " let url = files[0] as? NSURL, url.isFileURL, let path ="
+                                    + " url.path else { exit(23) }; print(path)"
                             : "print(NSPasteboard.general.string(forType: .string) ?? String())";
             command = List.of("/usr/bin/swift", "-e", "import AppKit\n" + read);
         } else {
             // The fixture is opt-in. An unsupported interactive OS must not count as a pass.
             throw new IOException("No native clipboard reader for this operating system.");
         }
-        Path output = root.resolve(file ? "native-file.txt" : "native-control.txt");
-        Process reader =
-                new ProcessBuilder(command)
-                        .redirectOutput(output.toFile())
-                        .redirectError(ProcessBuilder.Redirect.INHERIT)
-                        .start();
+        Path output = Files.createTempFile(root, "clipboard-read-", ".txt");
         try {
-            assertTrue(
-                    reader.waitFor(60, TimeUnit.SECONDS), "The native clipboard reader timed out.");
-            assertEquals(
-                    0,
-                    reader.exitValue(),
-                    "The native process could not read the requested clipboard format.");
+            runClipboardCommand(new ProcessBuilder(command).redirectOutput(output.toFile()), phase);
             return Files.readString(output, StandardCharsets.UTF_8).stripTrailing();
         } finally {
-            if (reader.isAlive()) {
-                reader.destroyForcibly();
+            Files.deleteIfExists(output);
+        }
+    }
+
+    private static void runClipboardCommand(ProcessBuilder command, String phase) throws Exception {
+        Process process = command.redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        try {
+            assertTrue(
+                    process.waitFor(60, TimeUnit.SECONDS),
+                    "Native clipboard timeout trying to " + phase);
+            assertEquals(
+                    0,
+                    process.exitValue(),
+                    "Native clipboard failed to "
+                            + phase
+                            + " (20: write rejected, 21: file URL unavailable, 22: unexpected file"
+                            + " count, 23: invalid file URL).");
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
             }
         }
     }
