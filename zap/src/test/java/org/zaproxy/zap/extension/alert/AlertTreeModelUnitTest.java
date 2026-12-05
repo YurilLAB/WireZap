@@ -827,6 +827,65 @@ public class AlertTreeModelUnitTest extends WithConfigsTest {
         }
     }
 
+    @Test
+    void redactedSummaryCountsInstanceRowsAndSeparatesFalsePositives() {
+        String secret = "https://private.invalid/tenant-A?q=hidden";
+        Alert first =
+                newAlert(
+                        1,
+                        1,
+                        "Secret advisory",
+                        secret,
+                        secret,
+                        Alert.RISK_HIGH,
+                        Alert.CONFIDENCE_MEDIUM);
+        Alert second =
+                newAlert(
+                        1,
+                        2,
+                        "Secret advisory",
+                        secret + "2",
+                        secret + "2",
+                        Alert.RISK_HIGH,
+                        Alert.CONFIDENCE_MEDIUM);
+        Alert marked =
+                newAlert(
+                        1,
+                        3,
+                        "Secret advisory",
+                        secret + "3",
+                        secret + "3",
+                        Alert.RISK_HIGH,
+                        Alert.CONFIDENCE_FALSE_POSITIVE);
+        Alert unknown =
+                newAlert(
+                        1,
+                        4,
+                        "Secret advisory",
+                        secret + "4",
+                        secret + "4",
+                        -1,
+                        Alert.CONFIDENCE_MEDIUM);
+        Alert other =
+                newAlert(
+                        2,
+                        5,
+                        "Private rule",
+                        secret + "5",
+                        secret + "5",
+                        99,
+                        Alert.CONFIDENCE_MEDIUM);
+        for (Alert alert : new Alert[] {first, first, second, marked, unknown, other}) {
+            atModel.addPath(alert);
+        }
+
+        var snapshot = RedactedAlertSummary.from(atModel);
+        assertEquals(new RedactedAlertSummary(2, 0, 0, 0, 1, 2), snapshot);
+        atModel.deletePath(first);
+        assertEquals(1, RedactedAlertSummary.from(atModel).high());
+        assertEquals(2, snapshot.high());
+    }
+
     private static Alert newAlert(
             int pluginId,
             int id,

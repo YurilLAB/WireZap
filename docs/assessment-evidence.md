@@ -1,29 +1,63 @@
 # Offline assessment evidence
 
-WireZap reads a private record of an assessment and writes a JSON summary for sharing. It uses evidence you already collected. An analyst or trusted recorder must establish browser readiness, identity, and rule execution.
+WireZap reads a private assessment record and turns the evidence into a summary, a comparison of two runs, or a draft about one finding. Use a redacted archive for an external recipient. Use the standard output when teammates need stable finding IDs to track a case. An analyst or trusted recorder establishes browser readiness, identity and rule execution.
 
 ## Table of contents
 
+- [Export alert counts from the desktop](#export-alert-counts-from-the-desktop)
+- [Share a redacted archive](#share-a-redacted-archive)
 - [Run the evidence check](#run-the-evidence-check)
 - [Prepare the assessment record](#prepare-the-assessment-record)
   - [Example assessment record](#example-assessment-record)
   - [Coverage and finding prerequisites](#coverage-and-finding-prerequisites)
 - [Route evidence from a recorded HAR](#route-evidence-from-a-recorded-har)
 - [Private route diagnostics](#private-route-diagnostics)
-- [Shareable output](#shareable-output)
+- [Team reports and stable IDs](#team-reports-and-stable-ids)
 - [Compare two assessment runs](#compare-two-assessment-runs)
 - [Draft a finding for a teammate](#draft-a-finding-for-a-teammate)
 - [Live loopback check](#live-loopback-check)
 - [Optional HAR fuzz check](#optional-har-fuzz-check)
 - [Optional comparison fuzz check](#optional-comparison-fuzz-check)
 - [Optional issue draft fuzz check](#optional-issue-draft-fuzz-check)
+- [Optional redacted archive fuzz check](#optional-redacted-archive-fuzz-check)
+
+## Export alert counts from the desktop
+
+Choose **Report > Export Redacted Alert Summary...**, select an existing directory on a filesystem that supports hard links, and send `wirezap-alert-summary.txt`. The UTF-8 file groups retained alert instances by High, Medium, Low and Informational. Alerts marked false positive have their own count and are excluded from those four groups. Imported alerts with an unrecognized risk appear under Unclassified.
+
+WireZap counts the whole Alerts tree after you select the directory, including entries hidden by its scope filter. If the session changed while the chooser was open, reopen the export in the intended session. The command requires the Alerts tree and is unavailable in low-memory mode. Repeated instances that the tree deduplicated or suppressed under its configured limits are outside this count. The file excludes alert names, IDs, locations, timestamps, HTTP messages and analyst notes. If the file already exists, choose a different directory or move the earlier file. Canceling leaves the directory alone. WireZap sets the new file’s access and modification times to a fixed value. Copying or sending the file can create new metadata.
+
+## Share a redacted archive
+
+Create a directory you control on a filesystem that supports hard links. Run the command for the document you want to send. Add the usual HAR options when an assessment declares a capture. For the single-finding draft, take the full `finding_id` from your local team report.
+
+```sh
+mkdir outgoing
+python3 -m tools.wirezap assessment.json --share-to outgoing
+python3 -m tools.wirezap.compare baseline.json followup.json --share-to outgoing
+python3 -m tools.wirezap.draft assessment.json --finding "$finding_id" --share-to outgoing
+```
+
+| File to send | What the recipient can read |
+| --- | --- |
+| `wirezap-assessment.zip` | `report.json` contains coverage status and route totals. Each group gives the rule, severity, verification result and number of findings with those values. |
+| `wirezap-comparison.zip` | `report.json` contains coverage for each run, comparison limits and counts of findings with the same rule and before/after states. An absent finding on either side remains `null`. |
+| `wirezap-finding.zip` | `finding.txt` contains the selected rule, severity, evidence verdict, run coverage and a suggested review step. |
+
+The command builds a new document from the permitted results. It omits stable finding and assessment IDs, input paths, URLs, HTTP messages, notes and capture metadata. Each ZIP contains one fixed-name file with a fixed date of 1 January 1980. It carries no source filename, author, ZIP comment, or extra fields. A recipient can still recognize distinctive findings, counts or changes between runs.
+
+To preview the assessment exactly as a recipient will read it, run `unzip -p outgoing/wirezap-assessment.zip report.json`. Send the generated ZIP itself. The archive is unencrypted. At publication WireZap sets the ZIP file’s access and modification times to a fixed value. Reading or copying a file can give it new timestamps. The filesystem supplies the owner, access controls and creation or change time. Email, ticketing and file-sharing services can record the sender, recipient and transfer time. Renaming the archive after a client or packaging its parent directory can disclose identifying details.
+
+WireZap requires a new destination filename. If the archive already exists, use another directory for the next export. Earlier reports and backups retain their original contents. Generate private route diagnostics separately and keep them with the assessment and HAR. Exit code 3 still produces an archive and indicates limits in the evidence.
+
+The desktop **Generate Report** command uses separate add-on templates. Its traditional JSON template includes the generation time, request URIs and alert evidence. Treat existing desktop reports, PDFs and office documents as separate artifacts that require their own review. [Pinned report template](https://github.com/zaproxy/zap-extensions/blob/reports-v0.46.0/addOns/reports/src/main/zapHomeFiles/reports/traditional-json/report.json)
 
 ## Run the evidence check
 
 Run from the repository root with Python 3.12.
 
 ```sh
-python3 -m tools.wirezap assessment.json > shareable.json
+python3 -m tools.wirezap assessment.json > team-summary.json
 ```
 
 Use [recorded HAR evidence](#route-evidence-from-a-recorded-har) when you have the capture and know the expected responses. See [roadmap status](roadmap-status.md) for browser collection and desktop integration.
@@ -31,7 +65,7 @@ Use [recorded HAR evidence](#route-evidence-from-a-recorded-har) when you have t
 | Exit code | Result |
 | --- | --- |
 | 0 | The summary was written. Coverage and every supplied finding had enough evidence for a determinate result. |
-| 1 | Input, validation, or private output failed. The command produced no report. |
+| 1 | Input, validation or output failed. A failed archive write leaves no new archive. Discard any partial output from shell redirection. |
 | 2 | The command arguments were invalid, such as requesting private route diagnostics without a HAR. |
 | 3 | The summary was written with incomplete coverage or an inconclusive finding. |
 
@@ -112,7 +146,7 @@ A finding becomes `reproduced` or `did_not_reproduce` when all prerequisites pas
 Use `--har` with a private HTTP Archive (HAR) 1.2 export from the assessment session. ZAP can export recorded messages through its Import/Export add-on or through the Core API's `messagesHar` operation. Keep the export with the associated private assessment record. [ZAP Import/Export documentation](https://www.zaproxy.org/docs/desktop/addons/import-export/)
 
 ```sh
-python3 -m tools.wirezap assessment.json --har recorded.har > shareable.json
+python3 -m tools.wirezap assessment.json --har recorded.har > team-summary.json
 ```
 
 Omit `coverage.observations` and add a top-level `har` object to the record. Replace the example digest strings with the actual 64-digit hexadecimal values.
@@ -144,10 +178,10 @@ Omit `coverage.observations` and add a top-level `har` object to the record. Rep
 When running with a HAR, request a separate diagnostics file to see the evidence available for each expected route. Create it in a private directory on a filesystem that supports hard links. The output path must be new. On POSIX, WireZap checks the file permission bits before writing private content.
 
 ```sh
-python3 -m tools.wirezap assessment.json --har recorded.har --route-diagnostics private-diagnostics.json > shareable.json
+python3 -m tools.wirezap assessment.json --har recorded.har --route-diagnostics private-diagnostics.json > team-summary.json
 ```
 
-The private file has schema version 1, the same opaque assessment ID as the shareable summary, and coverage totals and reasons. It lists routes in the order they appear in `expected_routes`. Each row counts entries whose method and URL exactly match the rule.
+The private file has schema version 1, the same opaque assessment ID as the team summary, and coverage totals and reasons. It lists routes in the order they appear in `expected_routes`. Each row counts entries whose method and URL exactly match the rule.
 
 | Route status | Meaning |
 | --- | --- |
@@ -166,11 +200,13 @@ If none of the matching responses verifies the route, the file lists each distin
 
 These reasons describe the supplied capture. Keep the file with the private inputs because it retains caller-assigned route IDs.
 
-## Shareable output
+<a id="shareable-output"></a>
 
-The shareable summary contains an opaque assessment ID, route totals and status, and the rule ID, severity, verification result, and stable reference for each finding. It excludes raw URLs, selectors, request and response data, free text, and replay material. Share `shareable.json` and keep the assessment record, HAR, and optional route diagnostics private.
+## Team reports and stable IDs
 
-Assessment IDs are stable for the same project and run. Finding references are deterministic hashes of versioned identity fields, including the project and target. They correlate repeated occurrences across runs. Use the same caller-assigned opaque keys when comparing runs. Treat the references as correlation identifiers.
+The default JSON output is a team report. It contains an assessment ID, route totals and status, and a stable reference, rule ID, severity and verification result for each finding. It omits raw URLs, selectors, HTTP messages and free text. Keep the assessment record, HAR and diagnostics with the private evidence.
+
+The same project and run produce the same assessment ID. Finding references hash versioned identity fields including the project and target, so a teammate can follow one finding across runs. A recipient can link repeated values across reports and test guesses about predictable source IDs. Use the redacted archive when the recipient only needs results. [Share a redacted archive](#share-a-redacted-archive)
 
 An analyst can use a negative verification result to review a fix. A failed visit, a mismatched identity, or missing rule data remains inconclusive even when the original alert disappears.
 
@@ -210,7 +246,7 @@ The JSON comparison has schema version 1, a `before` and `after` assessment iden
 | `comparison_context_missing` | Only one run declares its comparison context, or context was required and neither run declares it. |
 | `environment_changed`, `role_changed`, `policy_changed` | The runs declare different environments, roles or rule policies. Each difference has its own code. A mismatch preserves both finding verdicts for review. |
 
-An expected body change between builds can trigger a comparison limit. Keep both input records and their captures private so reviewers can resolve those differences. Share `comparison.json` for a review of the recorded results.
+An expected body change between builds can trigger a comparison limit. Keep both input records and their captures private so reviewers can resolve those differences. Use `comparison.json` for a team review that needs stable finding IDs. For an external reader, create the comparison archive described above.
 
 For a review that depends on testing under the same conditions, add this top-level field to **each private assessment** and run the comparison with `--require-context`.
 
@@ -235,13 +271,13 @@ Choose stable opaque labels for the deployment environment, the intended role an
 
 ## Draft a finding for a teammate
 
-Choose the full `finding_id` from the [shareable summary](#shareable-output) and pass it with the same private inputs. Use `--har capture.har` when the record declares a capture.
+Choose the full `finding_id` from the [team summary](#team-reports-and-stable-ids) and pass it with the same private inputs. Use `--har capture.har` when the record declares a capture.
 
 ```sh
 python3 -m tools.wirezap.draft assessment.json --finding "$finding_id" > issue-draft.txt
 ```
 
-The text names the finding and assessment, gives the rule, severity, recorded verdict and run coverage, and suggests what the reviewer should check. A negative verdict prompts review of the earlier evidence. The command only writes the local draft to standard output. It sends no HTTP messages or tickets. An incomplete run or inconclusive selected finding produces a draft and exit code 3. Code 0 means the selected evidence is determinate and the run coverage is complete. Code 1 means the input failed validation or the selected finding was absent. Argument errors return 2.
+The text names the finding and assessment, gives the rule, severity, recorded verdict and run coverage, and suggests what the reviewer should check. A negative verdict prompts review of the earlier evidence. By default the command writes the draft to standard output. Use `--share-to` for an external draft without the stable IDs. Both modes work locally. An incomplete run or inconclusive selected finding produces a draft and exit code 3. Code 0 means the selected evidence is determinate and the run coverage is complete. Code 1 means the input failed validation or the selected finding was absent. Argument errors return 2.
 
 ## Live loopback check
 
@@ -290,4 +326,13 @@ The draft target varies the selected finding and its recording. It checks the di
 
 ```sh
 PYTHONPATH=. python3 tests/fuzz_wirezap_draft.py -runs=100000 -max_len=256 -seed=6023 /path/to/draft-corpus
+```
+
+## Optional redacted archive fuzz check
+
+The sharing target varies assessment, comparison and single-finding inputs and checks which public counts and verdicts survive export. It also compares exports with different private identifiers.
+
+```sh
+PYTHONPATH=. python3 tests/fuzz_wirezap_share.py -runs=100000 -max_len=256 \
+  -seed=31807 /path/to/synthetic-corpus
 ```
