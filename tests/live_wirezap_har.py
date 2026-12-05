@@ -1,10 +1,11 @@
 """Verify the WireZap HAR CLI using a packaged daemon and a local HTTP fixture."""
 
 import argparse
+import base64
 from collections import Counter
 from contextlib import contextmanager
 import hashlib
-from http.client import HTTPConnection
+from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import stat
@@ -33,6 +34,9 @@ ROUTES = [
     ("head", "HEAD", "/head", b""), ("no-content", "GET", "/no-content", b""),
     ("reset-content", "GET", "/reset-content", b""), ("empty-200", "GET", "/empty-200", b""),
     ("created", "POST", "/created", CREATED),
+    ("accepted", "GET", "/accepted", TEXT),
+    ("untyped", "GET", "/untyped", BINARY), ("blank-type", "GET", "/blank-type", BINARY),
+    ("short-text", "GET", "/short-text", TEXT),
 ]
 REQUESTS = [
     ("GET", "/start", 200), ("GET", "/start", 200), ("GET", "/binary", 200),
@@ -40,6 +44,8 @@ REQUESTS = [
     ("GET", "/offline", 503), ("GET", "/partial", 206), ("GET", "/query?version=different", 200),
     ("HEAD", "/head", 200), ("GET", "/no-content", 204), ("GET", "/reset-content", 205),
     ("GET", "/empty-200", 200), ("POST", "/created", 201),
+    ("GET", "/accepted", 202), ("GET", "/untyped", 200), ("GET", "/blank-type", 200),
+    ("GET", "/short-text", 200),
 ]
 UNTYPED_PATHS = ("/head", "/no-content", "/reset-content", "/empty-200")
 
@@ -69,6 +75,11 @@ class Fixture(BaseHTTPRequestHandler):
         status, body, media = 200, TEXT, "text/plain; charset=utf-8"
         if self.path == "/binary":
             body, media = BINARY, "application/octet-stream"
+        elif self.path in ("/untyped", "/blank-type"):
+            body = BINARY
+            media = None if self.path == "/untyped" else ""
+        elif self.path == "/accepted":
+            status = 202
         elif self.path == "/gate?private=query-canary":
             body = b"plausible sign-in page"
         elif self.path == "/redirect":
@@ -84,15 +95,18 @@ class Fixture(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        elif self.path not in ("/start", "/query?version=different"):
+        elif self.path not in ("/start", "/query?version=different", "/short-text"):
             status, body = 404, b"unknown fixture route"
         self.send_response(status)
         if status == 302:
             self.send_header("Location", "/start")
+        if status == 202:
+            self.send_header("Location", "/job-status")
         if status == 206:
             self.send_header("Content-Range", f"bytes 0-{len(body) - 1}/{len(body) + 1}")
-        self.send_header("Content-Type", media)
-        self.send_header("Content-Length", str(len(body)))
+        if media is not None:
+            self.send_header("Content-Type", media)
+        self.send_header("Content-Length", str(len(body) + (37 if self.path == "/short-text" else 0)))
         self.end_headers()
         self.wfile.write(body)
 
@@ -123,6 +137,13 @@ def request(port, method, target, headers):
 def capture_session(port, base, key, requests, marker):
     headers = {"Cookie": f"key={PRIVATE_COOKIE}", "X-WireZap-Fixture-Run": marker}
     for method, path, status in requests:
+        if path == "/short-text":
+            try:
+                request(port, method, base + path, headers)
+            except IncompleteRead as error:
+                assert error.partial == TEXT and error.expected == 37
+                continue
+            raise AssertionError("Expected a short transfer through the packaged proxy")
         observed_status, _ = request(port, method, base + path, headers)
         assert observed_status == status, (method, path, observed_status)
     endpoint = "/OTHER/core/other/messagesHar/?" + urlencode({"baseurl": base + "/"})
@@ -143,6 +164,11 @@ def capture_session(port, base, key, requests, marker):
         if recorded["url"] == base + "/created":
             locations = [h["value"] for h in response["headers"] if h["name"].lower() == "location"]
             assert locations == [response["redirectURL"]] == ["/items/1"]
+        if recorded["url"] in (base + "/untyped", base + "/blank-type"):
+            content = response["content"]
+            assert content["mimeType"] == "" and content["encoding"] == "base64"
+            assert content["size"] == response["bodySize"] == len(BINARY)
+            assert base64.b64decode(content["text"], validate=True) == BINARY
         if recorded["url"] in untyped_urls:
             content = response["content"]
             assert response["bodySize"] == content["size"] == 0
@@ -221,7 +247,7 @@ def run_report(work, base, har):
     result = subprocess.run(diagnostic_command, cwd=REPO, capture_output=True, timeout=10)
     assert result.returncode == 3 and result.stderr == b"", (result.returncode, result.stderr)
     report = json.loads(result.stdout)
-    assert report["coverage"] == {"status": "incomplete", "expected": len(ROUTES), "reached": 6}, report
+    assert report["coverage"] == {"status": "incomplete", "expected": len(ROUTES), "reached": 9}, report
     finding_ids = [row["finding_id"] for row in report["findings"]]
     assert len(set(finding_ids)) == 2
     assert all(row["verification"] == "inconclusive" for row in report["findings"])
@@ -239,7 +265,7 @@ def run_report(work, base, har):
         "--finding", finding_ids[0],
     ]
     draft = share_payload(work, draft_command, "finding", "finding.txt", secrets_in_record).decode()
-    assert "10021" in draft and "inconclusive" in draft and "6/12" in draft
+    assert "10021" in draft and "inconclusive" in draft and "9/16" in draft
     assert all(ref.removeprefix("wz1-")[:12] not in draft for ref in finding_ids)
     for private in (
         PRIVATE_COOKIE, "query-canary", base, "live-private", "private-before-marker",
@@ -267,6 +293,9 @@ def run_report(work, base, har):
         ("reset-content", "verified", 1, []),
         ("empty-200", "response_not_verified", 1, ["body_missing"]),
         ("created", "verified", 1, []),
+        ("accepted", "verified", 1, []),
+        ("untyped", "verified", 1, []), ("blank-type", "verified", 1, []),
+        ("short-text", "response_not_verified", 1, ["body_inconsistent"]),
     ]
     assert private["routes"] == [
         {"route_id": route, "status": status, "observations": count, "reasons": reasons}
@@ -284,7 +313,7 @@ def run_report(work, base, har):
     # Re-evaluate the exact same recorded 201 and body under two private proofs.
     assessment["schema_version"] = 2
     created_rule = next(rule for rule in assessment["har"]["routes"] if rule["route_id"] == "created")
-    for expected_status, reached in ((201, 6), (200, 5)):
+    for expected_status, reached in ((201, 9), (200, 8)):
         created_rule["expected_status"] = expected_status
         record.write_text(json.dumps(assessment), encoding="utf-8")
         checked = subprocess.run(diagnostic_command, cwd=REPO, capture_output=True, timeout=10)
@@ -323,7 +352,7 @@ def run_comparison(work, base, before, after):
     result = subprocess.run(command, cwd=REPO, capture_output=True, timeout=10)
     assert result.returncode == 3 and result.stderr == b"", (result.returncode, result.stderr)
     report = json.loads(result.stdout)
-    assert report["before"]["coverage"] == {"status": "incomplete", "expected": len(ROUTES), "reached": 6}
+    assert report["before"]["coverage"] == {"status": "incomplete", "expected": len(ROUTES), "reached": 9}
     assert report["after"]["coverage"] == {"status": "incomplete", "expected": len(ROUTES), "reached": 1}
     assert report["comparison_limits"] == [
         "before_coverage_incomplete", "after_coverage_incomplete",
@@ -353,6 +382,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="local WireZap Linux tar.gz")
     parser.add_argument("--sha256", required=True, help="verified archive SHA-256")
+    parser.add_argument("--spider-firefox", type=Path,
+                        help="also check both packaged spiders on the isolated five-page fixture")
     args = parser.parse_args()
     with args.archive.open("rb") as archive:
         if hashlib.file_digest(archive, "sha256").hexdigest() != args.sha256.lower():
@@ -395,9 +426,14 @@ def main():
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait(timeout=5)
+        if args.spider_firefox is not None:
+            subprocess.run([
+                sys.executable, str(REPO / "tests/live_wirezap_spider_discovery.py"),
+                str(launcher.parent), str(args.spider_firefox),
+            ], check=True)
     print(
         f"Live fixture passed with {len(actual)} installed add-ons and {len(REQUESTS)} plus 1 exported requests. "
-        "Comparison kept the 6-of-12 and 1-of-12 runs incomplete. Verified the recipient "
+        "Comparison kept the 9-of-16 and 1-of-16 runs incomplete. Verified the recipient "
         "assessment, comparison and finding archives, stale digest rejection, and clean shutdown."
     )
 

@@ -91,7 +91,7 @@ def corroborates(entry, status):
                 header.get("value") for header in headers if isinstance(header, dict)
                 and isinstance(header.get("name"), str) and header["name"].lower() == "location"
             ]
-            if status != 201 or locations != [redirect]:
+            if status not in (201, 202) or locations != [redirect]:
                 return False
         return (
             (request.get("method"), request.get("url")) == ("GET", URL)
@@ -110,11 +110,23 @@ def fuzz_structured_har(data):
         "status": 201, "redirectURL": "/items/one", "content": {"text": BODY.decode()},
         "headers": [{"name": "location", "value": "/items/one"}],
     }
+    fixed = {
+        "status": 200, "httpVersion": "HTTP/1.1", "bodySize": len(BODY),
+        "headers": [{"name": "Content-Length", "value": str(len(BODY))}],
+        "content": {"text": BODY.decode(), "size": len(BODY)},
+    }
     options = [
         ("page", "GET", URL, BODY, [
             ({"status": 200, "content": {"text": BODY.decode()}}, None),
             ({"status": 201, "content": {"text": BODY.decode()}}, None),
             (created, None),
+            ({**created, "status": 202}, None),
+            ({**created, "status": 202, "headers": created["headers"] * 2}, "redirect_present"),
+            (fixed, None),
+            ({**fixed, "headers": [{"name": "Content-Length", "value": str(len(BODY) + 1)}]}, "body_inconsistent"),
+            ({**fixed, "headers": [{"name": "Content-Length", "value": "1234, 01234"}]}, "body_inconsistent"),
+            ({**fixed, "headers": [{"name": "Content-Length", "value": "1, 2"}]}, "headers_invalid"),
+            ({**fixed, "bodySize": 0, "_transferSize": 0}, None),
             ({"status": 200, "_failureText": "aborted", "content": {"text": BODY.decode()}}, "transfer_failed"),
             ({"status": 200, "_error": [], "content": {"text": BODY.decode()}}, "transfer_status_invalid"),
             ({"status": 202, "headers": [{"name": ":status", "value": "202"}],

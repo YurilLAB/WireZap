@@ -14,7 +14,6 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import time
-from urllib.parse import urlsplit
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -39,8 +38,24 @@ class Site(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        path = urlsplit(self.path).path
-        self.server.visits.append((path, self.headers.get("Sec-Fetch-Dest")))
+        # BaseHTTPRequestHandler normalizes leading double slashes in self.path.
+        # Record the actual target so a lookalike can never credit an inventory URL.
+        target = self.requestline.split()[1]
+        authority = f"127.0.0.1:{self.server.server_port}"
+        origin = "http://" + authority
+        hosts = [value.strip(" \t") for value in self.headers.get_all("Host", [])]
+        if target.startswith(origin + "/"):
+            target = target[len(origin):]
+        elif not target.startswith("/") or hosts != [authority]:
+            target = "<other origin>"
+        destinations = self.headers.get_all("Sec-Fetch-Dest", [])
+        destination = destinations[0].strip(" \t") if len(destinations) == 1 else None
+        if destination == "document":
+            modes = [value.strip(" \t") for value in self.headers.get_all("Sec-Fetch-Mode", [])]
+            if modes not in ([], ["navigate"]) or "Sec-Purpose" in self.headers or "Purpose" in self.headers:
+                destination = None
+        self.server.visits.append((target, destination))
+        path = target.partition("?")[0]
         if path not in PAGES:
             self.send_error(404)
             return
@@ -140,7 +155,7 @@ def measure(engine, installation, firefox, *, timeout=130):
                    "MOZ_HEADLESS": "1", "SE_OFFLINE": "true"}
             reason, exit_code = run_fixture_job([
                 str(installation / "zap.sh"), "-cmd", "-silent", "-dir", str(work / "profile"),
-                "-port", "18589", "-config", "selenium.firefoxBinary=" + str(firefox),
+                "-config", "network.localServers.mainProxy.port=0", "-config", "selenium.firefoxBinary=" + str(firefox),
                 "-autorun", str(plan_file),
             ], cwd=installation, env=env, timeout=timeout)
         except KeyboardInterrupt as interrupted:

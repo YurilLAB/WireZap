@@ -1,12 +1,56 @@
+from io import BytesIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
-from live_wirezap_spider_discovery import PAGES, compare_export, discovery_counts
+from live_wirezap_spider_discovery import PAGES, Site, compare_export, discovery_counts
 
 
 class DiscoveryCountsTest(unittest.TestCase):
+    def record(self, target, *, headers=(), host="127.0.0.1:8000"):
+        # Feed an actual HTTP/1.1 request through the fixture's request parser.
+        request = Mock()
+        lines = [f"GET {target} HTTP/1.1", f"Host: {host}", *headers, "", ""]
+        request.makefile.return_value = BytesIO("\r\n".join(lines).encode("ascii"))
+        site = SimpleNamespace(visits=[], server_port=8000)
+        Site(request, ("127.0.0.1", 12345), site)
+        return site.visits
+
+    def test_only_exact_fixture_urls_credit_the_declared_page(self):
+        for target, host, expected in (
+            ("/chapter", "127.0.0.1:8000", ["/chapter"]),
+            ("/chapter", "127.0.0.1:8000 \t", ["/chapter"]),
+            ("http://127.0.0.1:8000/chapter", "127.0.0.1:8000", ["/chapter"]),
+            ("/chapter?draft=1", "127.0.0.1:8000", []),
+            ("/chapter?", "127.0.0.1:8000", []),
+            ("//chapter", "127.0.0.1:8000", []),
+            ("/chapter", "localhost:8000", []),
+            ("http://localhost:8000/chapter", "127.0.0.1:8000", []),
+        ):
+            with self.subTest(target=target, host=host):
+                visits = self.record(target, host=host)
+                self.assertEqual(discovery_counts("spider", visits)["reached"], expected)
+
+    def test_server_grades_document_metadata_independently(self):
+        destination = "Sec-Fetch-Dest: document"
+        for headers, expected in (
+            ([destination], ["/chapter"]),
+            ([destination, "Sec-Fetch-Mode: navigate"], ["/chapter"]),
+            ([destination, "Sec-Purpose: prefetch;prerender"], []),
+            ([destination, "Purpose: prefetch"], []),
+            ([destination, destination], []),
+            ([destination, "sec-fetch-dest: iframe"], []),
+            ([destination, "Sec-Fetch-Mode: cors"], []),
+            ([destination, "Sec-Fetch-Mode: navigate", "Sec-Fetch-Mode: navigate"], []),
+        ):
+            with self.subTest(headers=headers):
+                visits = self.record("/chapter", headers=headers)
+                self.assertEqual(discovery_counts("spiderClient", visits)["reached"], expected)
+                self.assertEqual(discovery_counts("spider", visits)["reached"], ["/chapter"])
+
     def test_background_only_and_auxiliary_requests_cannot_credit_a_browser_page(self):
         visits = [
             ("/", "document"), ("/", "empty"), ("/chapter", "empty"), ("/appendix", None),

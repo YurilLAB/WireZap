@@ -50,12 +50,14 @@ jobs:
         if: matrix.java == 17
         timeout-minutes: 3
         run: python3 .github/scripts/verify-linux-install.py zap/build/distributions/*_Linux.tar.gz
-      - name: Verify recorded HTTP evidence in an isolated network
+      - name: Verify HTTP evidence and both packaged spiders in an isolated network
         if: matrix.java == 17
-        timeout-minutes: 3
+        timeout-minutes: 8
         env:
           ARCHIVE_SHA256: ${{ steps.linux_archive.outputs.sha256 }}
         run: |
+          firefox=$(command -v firefox)
+          "$firefox" --version
           # Create the network with host utilities, then run the checkout as the runner user.
           sudo -n /usr/bin/unshare --net -- /bin/sh -ec '
             /usr/sbin/ip link set lo up
@@ -64,5 +66,5 @@ jobs:
             --bounding-set=-all --no-new-privs /usr/bin/env -i HOME="$HOME" JAVA_HOME="$JAVA_HOME" \
             PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 tests/with_loopback_only.py \
             --inside "$(readlink /proc/self/ns/net)" /usr/bin/python3 tests/live_wirezap_har.py \
-            zap/build/distributions/*_Linux.tar.gz --sha256 "$ARCHIVE_SHA256"
+            zap/build/distributions/*_Linux.tar.gz --sha256 "$ARCHIVE_SHA256" --spider-firefox "$firefox"
       - run: xvfb-run -a ./gradlew :zap:testGui

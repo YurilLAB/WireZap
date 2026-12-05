@@ -175,6 +175,65 @@ class HarDiagnosticsTest(unittest.TestCase):
             with self.subTest(bodySize=transferred):
                 self.assert_body_evidence("GET", 200, {"text": "x", "size": 1}, b"x", bodySize=transferred)
 
+    def test_short_fixed_length_http1_response_requires_comparable_wire_sizes(self):
+        content = {"text": "é", "size": 1}
+        expected = "é".encode()
+        for label, version, length, received, extra_headers, extra_fields, reason in (
+            ("short identity", "http/1.0", "2", 1, [], {}, "body_inconsistent"),
+            ("transcoded text", "HTTP/1.1", "1", 1, [], {}, None),
+            ("short encoded", "HTTP/1.1", "37", 21, [("Content-Encoding", "gzip")], {}, "body_inconsistent"),
+            ("complete encoded", "HTTP/1.1", "021", 21, [("Content-Encoding", "gzip")], {}, None),
+            ("normalized compression", "HTTP/1.1", "21", 1, [("Content-Encoding", "gzip")], {}, None),
+            ("chunked framing", "HTTP/1.1", "2", 1, [("Transfer-Encoding", "chunked")], {}, None),
+            ("cached bytes", "HTTP/1.1", "2", 1, [], {"_transferSize": 0}, None),
+            ("no wire bytes", "HTTP/1.1", "2", 0, [], {}, None),
+            ("unknown wire bytes", "HTTP/1.1", "2", -1, [], {}, None),
+            ("unknown protocol", "", "2", 1, [], {}, None),
+            ("large decimal", "HTTP/1.1", "9" * 5000, 1, [], {}, "body_inconsistent"),
+        ):
+            with self.subTest(case=label):
+                self.assert_body_evidence(
+                    "GET", 200, content, expected, reason, httpVersion=version, bodySize=received,
+                    headers=[{"name": name, "value": value} for name, value in
+                             [("Content-Length", length), *extra_headers]], **extra_fields,
+                )
+        # A later complete exchange may corroborate the route despite an earlier short one.
+        full = entry()
+        full["response"].update(httpVersion="HTTP/1.1", bodySize=len(BODY.encode()))
+        short = {**full, "response": {**full["response"], "headers": [{"name": "Content-Length", "value": "99"}]}}
+        for rows in ((short,), (short, full), (full, short)):
+            raw = archive(*rows)
+            visits, _ = evaluate_har(raw, specification(raw), [ROUTE])
+            self.assertEqual(bool(visits), len(rows) == 2)
+
+    def test_zero_byte_fixed_length_transfer_needs_positive_transfer_evidence(self):
+        for length, transfer, reason in (("37", 196, "body_inconsistent"), ("37", 0, None), ("0", 196, None)):
+            with self.subTest(length=length, transfer=transfer):
+                self.assert_body_evidence(
+                    "GET", 200, {"text": "", "size": 0}, b"", reason, httpVersion="http/1.0",
+                    headers=[{"name": "Content-Length", "value": length}], bodySize=0, _transferSize=transfer,
+                )
+
+    def test_http1_length_fields_must_supply_one_consistent_decimal_value(self):
+        for lengths, received, reason in (
+            (["1", "01"], 1, None),
+            (["1, 01"], 1, None),
+            ([", 01,, ", "1"], 1, None),
+            (["2", "02"], 1, "body_inconsistent"),
+            (["2, 02"], 1, "body_inconsistent"),
+            (["1", "2"], 1, "headers_invalid"),
+            (["1, 2"], 1, "headers_invalid"),
+            (["1, 2"], -1, "headers_invalid"),
+            ([" +1 "], 1, "headers_invalid"),
+            ([",,"], 1, "headers_invalid"),
+        ):
+            with self.subTest(lengths=lengths, received=received):
+                self.assert_body_evidence(
+                    "GET", 200, {"text": "x", "size": 1}, b"x", reason, httpVersion="HTTP/1.1",
+                    headers=[{"name": "Content-Length", "value": value} for value in lengths],
+                    bodySize=received,
+                )
+
     def test_malformed_sizes_never_substitute_for_zero(self):
         for field in ("size", "bodySize"):
             for bad in (False, True, 0.0, "0", -2, None, [], {}):
@@ -201,13 +260,39 @@ class HarDiagnosticsTest(unittest.TestCase):
         location = "/items/1"
         headers = [{"name": "Location", "value": location}]
         for status, body, reason in (
-            (200, b"created", "redirect_present"), (202, b"created", "redirect_present"),
+            (200, b"created", "redirect_present"), (202, b"created", None),
             (302, b"created", "status_unsuccessful"), (201, b"different", "body_digest_mismatch"),
         ):
             with self.subTest(status=status, body=body):
                 self.assert_body_evidence(
                     "POST", status, {"text": "created"}, body, reason, redirectURL=location, headers=headers,
                 )
+
+    def test_accepted_response_with_status_monitor_verifies_only_the_original_exchange(self):
+        target = "https://fixture.invalid/status/operation-1"
+        location = {"name": "Location", "value": target}
+        for headers, digest_matches, expected_status, reason in (
+            ([location], True, 202, None),
+            ([location], True, 201, "status_mismatch"),
+            ([location], False, 202, "body_digest_mismatch"),
+            ([], True, 202, "redirect_present"),
+            ([location, location], True, 202, "redirect_present"),
+            ([{"name": "Location", "value": "/other"}], True, 202, "redirect_present"),
+            ([location, {"name": ":status", "value": "302"}], True, 202, "redirect_present"),
+        ):
+            with self.subTest(headers=headers, digest_matches=digest_matches, expected_status=expected_status):
+                item = entry(status=202, redirect=target, content={"text": BODY if digest_matches else "other"})
+                item["response"]["headers"] = headers
+                raw = archive(item)
+                spec = proof(raw, [(ROUTE, URL), ("monitor", target)])
+                spec["routes"][0]["expected_status"] = expected_status
+                visits, details = evaluate_har(raw, spec, [ROUTE, "monitor"])
+                self.assertEqual(visits, [] if reason else [verified_observation(ROUTE, 202)])
+                self.assertEqual(details, [
+                    diagnostic(ROUTE, "response_not_verified", 1, [reason]) if reason
+                    else diagnostic(ROUTE, "verified", 1),
+                    diagnostic("monitor", "request_not_seen", 0),
+                ])
 
     def test_ambiguous_or_malformed_created_location_remains_unverified(self):
         location = "/items/1"

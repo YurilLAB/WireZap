@@ -187,10 +187,10 @@ def _is_location_reference(value):
     )
 
 
-def _header_failure(response, status, location):
-    # A 201 Location identifies a created resource. ZAP can copy this field into
-    # redirectURL; require one matching header before accepting that exception.
-    if location and (status != 201 or not _is_location_reference(location)):
+def _header_failure(response, status, location, *, check_length):
+    # ZAP also copies Location into redirectURL for newly created resources
+    # and accepted jobs with a status monitor. Require one corroborating field.
+    if location and (status not in (201, 202) or not _is_location_reference(location)):
         return "redirect_present"
     invalid = "redirect_present" if location else "headers_invalid"
     headers = response.get("headers", [])
@@ -200,6 +200,8 @@ def _header_failure(response, status, location):
     seen_status = False
     seen_location = False
     seen_range = False
+    lengths = []
+    encoded = transfer_coded = False
     for field in headers:
         if not isinstance(field, dict):
             return invalid
@@ -217,7 +219,13 @@ def _header_failure(response, status, location):
             continue
         if not _HEADER_NAME.fullmatch(name):
             return invalid
-        if normalized == "content-range":
+        if normalized == "content-length":
+            lengths.append(value)
+        elif normalized == "transfer-encoding":
+            transfer_coded = True
+        elif normalized == "content-encoding" and value.strip(" \t").lower() != "identity":
+            encoded = True
+        elif normalized == "content-range":
             seen_range = True
         if location and normalized == "location":
             if seen_location or value != location:
@@ -226,7 +234,56 @@ def _header_failure(response, status, location):
     if location and not seen_location:
         return "redirect_present"
     # RFC 9110 defines Content-Range on 206 and 416, already excluded above.
-    return "range_unexpected" if seen_range else None
+    if seen_range:
+        return "range_unexpected"
+    if check_length and lengths and not transfer_coded:
+        return _fixed_length_failure(response, lengths, encoded)
+    return None
+
+
+def _fixed_length_failure(response, fields, encoded):
+    received = response.get("bodySize")
+    if type(received) is int and received >= 0 and len(fields) == 1 and fields[0] == str(received):
+        return None
+    version = response.get("httpVersion")
+    if not isinstance(version, str) or version.upper() not in ("HTTP/1.0", "HTTP/1.1"):
+        return None
+    length = None
+    for field in fields:
+        # RFC 9112 allows repeated identical decimal values, including a
+        # combined field. Iterate comma-separated items without copying a list.
+        items = (m.group() for m in re.finditer(r"[^,]+", field)) if "," in field else (field,)
+        for item in items:
+            value = item.strip(" \t")
+            if not value:
+                continue
+            if not value.isascii() or not value.isdecimal():
+                return "headers_invalid"
+            value = value.lstrip("0") or "0"
+            if length is not None and value != length:
+                return "headers_invalid"
+            length = value
+    if length is None:
+        return "headers_invalid"
+
+    # HAR bodySize measures the transfer. Text and content.size can describe
+    # decoded or transcoded data instead. A cache may supply the entire body.
+    transferred = response.get("_transferSize")
+    if type(received) is not int or received < 0 or transferred == 0:
+        return None
+    content = response.get("content")
+    decoded = content.get("size") if isinstance(content, dict) else None
+    if received == 0 and (decoded != 0 or type(transferred) is not int or transferred <= 0):
+        # A revalidation can transfer headers and reuse a cached representation.
+        return None
+    if encoded and (type(decoded) is not int or decoded < 0 or decoded == received):
+        # The exporter may have used the decoded size for both size fields.
+        return None
+    # Decimal text also handles a declared length too large for int conversion.
+    actual = str(received)
+    if (len(actual), actual) < (len(length), length):
+        return "body_inconsistent"
+    return None
 
 
 def _response_failure(method, response, body_sha256, expected_status):
@@ -254,13 +311,13 @@ def _response_failure(method, response, body_sha256, expected_status):
     redirect = response.get("redirectURL", "")
     if not isinstance(redirect, str):
         return "redirect_invalid"
-    failure = _header_failure(response, status, redirect)
+    # RFC 9110 prohibits response content in these cases. A successful
+    # CONNECT establishes a tunnel and also ignores the Content-Length field.
+    body_forbidden = method == "HEAD" or status in (204, 205)
+    failure = _header_failure(response, status, redirect, check_length=not body_forbidden and method != "CONNECT")
     if failure:
         return failure
-    # RFC 9110 prohibits response content in these cases.
-    return _body_failure(
-        response, body_sha256, body_forbidden=method == "HEAD" or status in (204, 205),
-    )
+    return _body_failure(response, body_sha256, body_forbidden=body_forbidden)
 
 
 def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint=True,

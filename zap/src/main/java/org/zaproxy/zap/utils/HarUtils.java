@@ -320,10 +320,9 @@ public final class HarUtils {
 
         String text = null;
         String encoding = null;
-        String contentType = responseHeader.getHeader(HttpHeader.CONTENT_TYPE);
-        if (contentType == null) {
-            contentType = "";
-        } else if (!contentType.isEmpty()) {
+        String contentType =
+                StringUtils.defaultString(responseHeader.getHeader(HttpHeader.CONTENT_TYPE));
+        if (!contentType.isEmpty() || httpMessage.getResponseBody().length() > 0) {
             String lcContentType = contentType.toLowerCase(Locale.ROOT);
             final int pos = lcContentType.indexOf(';');
             if (pos != -1) {
