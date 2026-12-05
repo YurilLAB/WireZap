@@ -14,7 +14,7 @@ WireZap can now summarize a private recording of which screens a particular brow
 
 ## What the tools show
 
-The upstream references were checked on 5 December 2026.
+The upstream references were checked on 6 December 2026.
 
 | Engine | WireZap Linux preview | What to use as evidence |
 | --- | --- | --- |
@@ -35,6 +35,23 @@ We exercised the context-filtered YAML writer in that package on Java 17. A fixt
 
 Burp Suite Professional's crawl paths view shows the first path discovered to a location, its actions and associated HTTP messages. It can show a browser screenshot. Its regular project view combines runs, while an isolated scan has its own view. Burp documents that a fragment can change an application's screen without another server request. These are useful distinctions for a WireZap review. An isolated capture identifies which run supplied the evidence, and a browser observation can explain a screen change absent from HTTP history. This is a comparison of documented behavior. We have no head-to-head measurement of coverage or speed. [Burp Professional crawl paths](https://portswigger.net/burp/documentation/desktop/tools/target/crawl-paths), [Burp crawl settings](https://portswigger.net/burp/documentation/scanner/scan-configurations/crawl-settings)
 
+### Five-page discovery check
+
+Three runs used fresh profiles, an isolated loopback HTTP server and the Spider 0.20.0 and Client Side Integration 0.35.0 add-ons in the upstream ZAP 2.17.1 Linux distribution. Those versions match the WireZap manifest. The server recorded each request independently. A page counts once when the server receives its GET. Repeat requests and requests for auxiliary files stay in the request totals.
+
+| Engine | Seed and two HTML-linked pages | Link inserted by JavaScript | Page opened by a button | Distinct fixture pages per run |
+|---|---|---|---|---|
+| Traditional Spider | 3 of 3 | 0 of 1 | 0 of 1 | 3 of 5 |
+| Client Spider with Firefox 153 | 3 of 3 | 1 of 1 | 1 of 1 | 5 of 5 |
+
+The chapter link appears twice and leads to the same appendix. The Traditional Spider also requested `robots.txt` and `sitemap.xml`. The browser requested a favicon. The fixture returned 404 for those files. The table measures arrivals at these five known pages. It gives no estimate of recall on other applications or of finding accuracy.
+
+To repeat on Linux, supply the extracted distribution and an installed Firefox binary. The fixture creates its own site and fresh profile for each engine, then prints both the reached pages and the request counts. [Fixture source](../tests/live_wirezap_spider_discovery.py)
+
+```sh
+python3 tests/with_loopback_only.py python3 tests/live_wirezap_spider_discovery.py /path/to/distribution /path/to/firefox
+```
+
 ## Review a recorded browser map
 
 From the repository root, supply an independently prepared inventory and a recording from a trusted observer. Both use UTF-8 JSON. Existing Client Map YAML and HAR files lack the observation fields required here. The Firefox fixture implements the first adapter for a known application. The reader makes no browser or network requests.
@@ -46,6 +63,10 @@ python3 -m tools.wirezap.browser_map inventory.json recording.json --share-to ou
 ```
 
 The **browser state report** gives the number of distinct expected states observed in the foreground and the number still unverified. Its location counts give distinct inventory locations with a reference, any HTTP response, or a top-level navigation recorded in the intended tab and identity interval. A 404 or a prefetch may contribute a response. Locations may appear in several columns. Multiple expected screens can also share one location. The report contains only totals, fixed status labels and completion reasons. For external recipients, the ZIP contains a fresh `report.json` with neutral archive metadata. [Sharing guide](assessment-evidence.md#share-a-redacted-archive)
+
+To investigate a missed screen, run the reader with `--state-diagnostics private-states.json`. Choose a new private filename. Each row identifies the expected location and condition, and shows whether that location was referenced, returned any HTTP response or was navigated to. The `visible` flag applies to the individual condition. Two conditions at the same location can have different outcomes. The file includes SHA-256 hashes of both inputs.
+
+Unverified conditions may list `document_hidden`, `element_hidden` or `outside_viewport` when a correctly bound observation recorded that condition. The list can combine failures from several attempts. An empty list on an unverified condition means there was no qualifying observation to explain the miss. One valid visible observation verifies the state and clears earlier gaps from its row. The public JSON and recipient ZIP retain their existing totals. Publish the ZIP in a separate invocation.
 
 The command returns 0 for complete evidence, 3 for a valid incomplete report, 1 for an invalid input or output failure, and 2 for argument errors. An interrupted run stays incomplete even when it already witnessed every expected state. A missing event or contradictory replay prevents publication.
 
@@ -123,6 +144,8 @@ Keep capture files, role names, URLs, fragments, screenshots, DOM text, selector
 ## Delivery and validation
 
 The optional Firefox fixture now exercises the first acceptance case against a local HTTP server. It checks the actual visible headings, waits for the final render, verifies that the document survived the fragment change, and counts requests at the server. Each fresh browser context received one identical HTTP 200 shell. The healthy case displayed both expected screens. The negative control displayed the first screen and an unavailable message in place of the second. This establishes the fixture's expected counts. The fixture now supplies the same observations through the offline browser map reader. In each run the report counted one referenced location, one location with an HTTP response and two navigated locations. Visible-state totals agreed with the independent heading assertions in both runs. No second request was required for a fragment transition. Integration with a packaged spider recorder remains pending. [Fixture source](../tests/live_wirezap_browser_states.py)
+
+The Firefox fixture also checks nine CSS controls. It measures visibility through ancestor opacity, document visibility and the intersection area after clipping. Five controls that passed the previous bounding-box check had zero painted pixels in screenshots. The revised check accepted both positive controls, including one visible pixel row, and rejected all seven negatives. A small painted area supplies geometric evidence. Reading text or detecting an unrelated layer covering an element requires a separate check. [Fixture](../tests/fixture_wirezap_visibility.py), [Playwright visibility](https://playwright.dev/docs/actionability#visible), [Intersection Observer clipping](https://www.w3.org/TR/intersection-observer/#compute-the-intersection), [Element visibility](https://developer.mozilla.org/en-US/docs/Web/API/Element/checkVisibility)
 
 The same command also checks two server-authenticated roles at one fixed panel URL. Two fresh browser contexts receive separate HttpOnly session cookies. The fixture checks the heading in each context and queries a separate server identity endpoint. Each role verifies its own screen. An inventory for the wrong role receives no credit. After the server expires the reader's session, the browser still holds its cookie and follows a 303 redirect to an unlisted sign-in page that returns HTTP 200. The reader report preserves the earlier verified screen and marks the run incomplete. The other role stays verified. The server checks the entire trace of eleven requests. This fixture provisions sessions directly. Checking the packaged Client Spider's login flow and exported evidence remains open. [Role fixture](../tests/fixture_wirezap_browser_roles.py)
 

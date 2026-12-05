@@ -6,7 +6,7 @@ import sys
 
 from .arguments import ReportArgumentParser
 from .json_input import decode_json, read_bytes
-from .output import json_text, write_stdout
+from .output import json_text, write_private_diagnostics, write_stdout
 from .report import validate_selector
 from .sharing import add_share_option, json_document, publish_share
 
@@ -78,6 +78,12 @@ def _event(row):
 
 def summarize(inventory_raw, capture_raw):
     """Consume recorder assertions without loading any URL, selector or browser."""
+    report, _ = evaluate_browser_map(inventory_raw, capture_raw, include_diagnostics=False)
+    return report
+
+
+def evaluate_browser_map(inventory_raw, capture_raw, *, include_diagnostics=False):
+    """Return public counts and, when requested, a private row for each declared state."""
     inventory = _record(inventory_raw)
     capture = _record(capture_raw)
     if capture.get("inventory_sha256") != hashlib.sha256(inventory_raw).hexdigest():
@@ -101,6 +107,7 @@ def summarize(inventory_raw, capture_raw):
         raise ValueError("Invalid browser capture footer")
 
     referenced, responded, navigated, visible = set(), set(), set(), set()
+    visibility_gaps = {}
     authorized = False
     current = None
     used_navigations = set()
@@ -143,8 +150,18 @@ def summarize(inventory_raw, capture_raw):
             if not identity_verified or observed_role != role:
                 authorized = False
                 current = None
-            elif (location, condition) in expected and document and element and viewport:
-                visible.add((location, condition))
+            elif (location, condition) in expected:
+                state = (location, condition)
+                if document and element and viewport:
+                    visible.add(state)
+                elif include_diagnostics:
+                    gaps = visibility_gaps.setdefault(state, set())
+                    if not document:
+                        gaps.add("document_hidden")
+                    if not element:
+                        gaps.add("element_hidden")
+                    if not viewport:
+                        gaps.add("outside_viewport")
         elif authorized and fields[1] and fields[0] in locations:
             # A response in this tab can be a prefetch or an error page.
             (referenced if kind == "reference" else responded).add(fields[0])
@@ -159,7 +176,7 @@ def summarize(inventory_raw, capture_raw):
         reasons.append(stop)
     if visible != expected:
         reasons.append("states_unverified")
-    return {
+    report = {
         "schema_version": 1, "report_type": "browser_states",
         "status": "incomplete" if reasons else "complete", "reasons": reasons,
         "states": {
@@ -168,23 +185,54 @@ def summarize(inventory_raw, capture_raw):
         "locations": {"expected": len(locations), "referenced": len(referenced),
                       "with_http_response": len(responded), "navigated": len(navigated)},
     }
+    diagnostics = None
+    if include_diagnostics:
+        rows = []
+        for row in states:
+            location, condition = row["location_id"], row["condition_id"]
+            state = (location, condition)
+            rows.append({
+                "location_id": location, "condition_id": condition,
+                "referenced": location in referenced, "with_http_response": location in responded,
+                "navigated": location in navigated, "visible": state in visible,
+                "visibility_gaps": [] if state in visible else sorted(visibility_gaps.get(state, ())),
+            })
+        diagnostics = {
+            "schema_version": 1, "report_type": "browser_state_diagnostics",
+            "inventory_sha256": capture["inventory_sha256"],
+            "capture_sha256": hashlib.sha256(capture_raw).hexdigest(), "states": rows,
+        }
+    return report, diagnostics
 
 
 def main(argv=None):
     parser = ReportArgumentParser("tools.wirezap.browser_map", description=__doc__)
     parser.add_argument("inventory", type=Path, help="private browser state inventory JSON")
     parser.add_argument("capture", type=Path, help="private browser event recording JSON")
+    parser.add_argument("--state-diagnostics", type=Path, metavar="FILE",
+                        help="write private evidence for each expected screen to a new file")
     add_share_option(parser)
     args = parser.parse_args(argv)
+    if args.state_diagnostics is not None and args.share_to is not None:
+        parser.usage_error("run --share-to and --state-diagnostics separately")
     try:
         with args.inventory.open("rb") as inventory, args.capture.open("rb") as capture:
-            report = summarize(read_bytes(inventory, MAX_BYTES), read_bytes(capture, MAX_BYTES))
+            report, diagnostics = evaluate_browser_map(
+                read_bytes(inventory, MAX_BYTES), read_bytes(capture, MAX_BYTES),
+                include_diagnostics=args.state_diagnostics is not None,
+            )
     except (OSError, ValueError, RecursionError):
         print(
             "Invalid recorded browser evidence. Check the inventory, binding and event sequence.",
             file=sys.stderr,
         )
         return 1
+    if diagnostics is not None:
+        try:
+            write_private_diagnostics(args.state_diagnostics, diagnostics)
+        except OSError:
+            print("Could not write private browser diagnostics.", file=sys.stderr)
+            return 1
     if args.share_to is None:
         if not write_stdout(json_text(report)):
             return 1

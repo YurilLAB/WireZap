@@ -9,6 +9,7 @@ import secrets
 from threading import Thread
 
 from tools.wirezap.browser_map import summarize
+from fixture_wirezap_visibility import observe_visibility
 
 
 class RoleSite(BaseHTTPRequestHandler):
@@ -78,8 +79,7 @@ def observe(page, origin, nav, expected_role):
         {"kind": "navigation", **navigation, "in_scope": True},
         {"kind": "visible", **navigation, "condition_id": "heading",
          "role_id": observed["role_id"], "identity_verified": observed["verified"],
-         "document_visible": page.evaluate("document.visibilityState === 'visible'"),
-         "element_visible": heading.is_visible(), "in_viewport": True},
+         **observe_visibility(heading)},
     ]
 
 

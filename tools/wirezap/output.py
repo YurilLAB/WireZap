@@ -33,6 +33,11 @@ def new_output(destination, *, timestamp=None):
         temporary.unlink()
 
 
+def write_private_diagnostics(destination, diagnostics):
+    with new_output(destination) as file:
+        file.write((json_text(diagnostics) + "\n").encode("utf-8"))
+
+
 def write_stdout(text):
     """Return whether the complete report reached the standard output stream."""
     try:

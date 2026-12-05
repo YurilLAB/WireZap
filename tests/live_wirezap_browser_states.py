@@ -12,6 +12,7 @@ from threading import Thread
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.wirezap.browser_map import summarize
 from fixture_wirezap_browser_roles import check_roles
+from fixture_wirezap_visibility import check_clipping, observe_visibility
 
 
 SHELL = b"""<!doctype html>
@@ -79,13 +80,7 @@ def check_views(browser, url, *, details_expected):
             record("navigation", navigation_id=name, location_id=name, in_scope=True)
             record("visible", navigation_id=name, location_id=name, condition_id=name,
                    role_id="public", identity_verified=not context.cookies(),
-                   document_visible=page.evaluate("document.visibilityState === 'visible'"),
-                   element_visible=locator.is_visible(),
-                   in_viewport=locator.evaluate("""e => {
-                       const r = e.getBoundingClientRect();
-                       return Math.min(r.right, innerWidth) > Math.max(r.left, 0)
-                           && Math.min(r.bottom, innerHeight) > Math.max(r.top, 0);
-                   }"""))
+                   **observe_visibility(locator))
 
         record("identity", role_id="public", verified=True)
         response = page.goto(url + "#overview")
@@ -153,6 +148,7 @@ def main():
                 check_views(browser, base + "/healthy", details_expected=True)
                 check_views(browser, base + "/missing", details_expected=False)
                 check_roles(browser)
+                check_clipping(browser)
                 version = browser.version
         finally:
             server.shutdown()

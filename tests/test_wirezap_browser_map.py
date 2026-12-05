@@ -2,6 +2,7 @@ import copy
 import hashlib
 from itertools import product
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -168,6 +169,57 @@ class BrowserMapTests(unittest.TestCase):
             summarize(raw, json.dumps(capture).encode())
         with self.assertRaises(ValueError):
             run([], inventory={**INVENTORY, "states": [*states, FIRST]})
+
+    def test_private_diagnostics_bind_conditions_and_preserve_public_output(self):
+        third = {"location_id": "private-other", "condition_id": "private-third"}
+        events = [
+            IDENTITY, {"kind": "response", "location_id": FIRST["location_id"], "in_scope": True, "status": 404},
+            {"kind": "reference", "location_id": third["location_id"], "in_scope": True},
+            NAV, {**VISIBLE, "in_viewport": False}, VISIBLE, {**VISIBLE, "element_visible": False},
+            {**VISIBLE, **SECOND, "element_visible": False}, {**VISIBLE, **SECOND, "in_viewport": False},
+            {**VISIBLE, **SECOND, "navigation_id": "stale", "document_visible": False},
+            {**VISIBLE, **SECOND, "tab_id": "other", "document_visible": False},
+            {**VISIBLE, **SECOND, "role_id": "other", "document_visible": False},
+            {**VISIBLE, **SECOND, "document_visible": False},
+        ]
+        raw, capture = records(events, {**INVENTORY, "states": [third, SECOND, FIRST]})
+        encoded = json.dumps(capture).encode()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inv, cap, diagnostic = root / "inventory", root / "capture", root / "private-detail"
+            inv.write_bytes(raw)
+            cap.write_bytes(encoded)
+            cmd = [sys.executable, "-m", "tools.wirezap.browser_map", str(inv), str(cap)]
+            args = [*cmd, "--state-diagnostics", str(diagnostic)]
+            def invoke(*arguments):
+                return subprocess.run(arguments, cwd=ROOT, capture_output=True)
+            plain = invoke(*cmd)
+            actual = invoke(*args)
+            self.assertEqual((actual.returncode, actual.stdout, actual.stderr), (3, plain.stdout, b""))
+            self.assertNotIn(b"private", actual.stdout)
+            saved = diagnostic.read_bytes()
+            data = json.loads(saved)
+            self.assertEqual(data["inventory_sha256"], hashlib.sha256(raw).hexdigest())
+            self.assertEqual(data["capture_sha256"], hashlib.sha256(encoded).hexdigest())
+            self.assertEqual(data["states"], [
+                {**third, "referenced": True, "with_http_response": False, "navigated": False,
+                 "visible": False, "visibility_gaps": []},
+                {**SECOND, "referenced": False, "with_http_response": True, "navigated": True,
+                 "visible": False, "visibility_gaps": ["element_hidden", "outside_viewport"]},
+                {**FIRST, "referenced": False, "with_http_response": True, "navigated": True,
+                 "visible": True, "visibility_gaps": []},
+            ])
+            if os.name == "posix":
+                self.assertEqual(diagnostic.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(invoke(*args).returncode, 1)
+            self.assertEqual(diagnostic.read_bytes(), saved)
+            diagnostic.unlink()
+            self.assertEqual(invoke(*args, "--share-to", tmp).returncode, 2)
+            self.assertFalse((root / "wirezap-browser-states.zip").exists())
+            cap.write_text(json.dumps({**capture, "events": capture["events"][:-1]}))
+            invalid = invoke(*args)
+            self.assertEqual((invalid.returncode, invalid.stdout), (1, b""))
+            self.assertFalse(diagnostic.exists())
 
     def test_cli_recipient_output_contains_counts_without_private_evidence(self):
         with TemporaryDirectory() as tmp:
