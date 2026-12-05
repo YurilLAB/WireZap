@@ -19,6 +19,9 @@
  */
 package org.parosproxy.paros.extension.history;
 
+import javax.swing.JLabel;
+import javax.swing.event.RowSorterEvent;
+import javax.swing.event.TableModelEvent;
 import org.parosproxy.paros.Constant;
 import org.zaproxy.zap.view.table.HistoryReferencesTable;
 
@@ -27,10 +30,15 @@ class HistoryTable extends HistoryReferencesTable {
 
     private static final long serialVersionUID = 1L;
 
+    private final JLabel emptyMessage =
+            new JLabel(Constant.messages.getString("history.view.empty"));
+
     /** Constructs a {@code HistoryTable}. */
     public HistoryTable() {
         super(new HistoryTableModel());
 
+        emptyMessage.setLabelFor(this);
+        emptyMessage.setToolTipText(Constant.messages.getString("history.view.empty.help"));
         setAutoCreateColumnsFromModel(false);
 
         setName("History Table");
@@ -54,6 +62,29 @@ class HistoryTable extends HistoryReferencesTable {
                 .setVisible(false);
         getColumnExt(Constant.messages.getString("view.href.table.header.pathandquery"))
                 .setVisible(false);
+    }
+
+    JLabel getEmptyMessage() {
+        return emptyMessage;
+    }
+
+    @Override
+    public void tableChanged(TableModelEvent event) {
+        super.tableChanged(event);
+        updateEmptyMessage();
+    }
+
+    @Override
+    public void sorterChanged(RowSorterEvent event) {
+        super.sorterChanged(event);
+        updateEmptyMessage();
+    }
+
+    private void updateEmptyMessage() {
+        // JTable can notify listeners while its superclass constructor is running.
+        if (emptyMessage != null) {
+            emptyMessage.setVisible(getRowCount() == 0);
+        }
     }
 
     /**

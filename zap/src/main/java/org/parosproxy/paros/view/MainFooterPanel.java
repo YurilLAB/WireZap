@@ -59,10 +59,8 @@ public class MainFooterPanel extends JPanel {
 
     public void initialise() {
         setLayout(new GridBagLayout());
-        setPreferredSize(DisplayUtils.getScaledDimension(getMaximumSize().width, 20));
-        setMaximumSize(DisplayUtils.getScaledDimension(getMaximumSize().width, 20));
-
-        this.setBorder(BorderFactory.createEtchedBorder());
+        int padding = DisplayUtils.getScaledSize(3);
+        setBorder(BorderFactory.createEmptyBorder(padding, padding, padding, padding));
 
         /*
          * ###################################################################

@@ -41,6 +41,7 @@
 // ZAP: 2024/10/07 Add stats to main toolbar buttons (Issue 8375).
 package org.parosproxy.paros.view;
 
+import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Dimension;
 import java.awt.event.ActionEvent;
@@ -51,7 +52,6 @@ import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import javax.swing.AbstractAction;
-import javax.swing.BoxLayout;
 import javax.swing.ButtonGroup;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
@@ -273,14 +273,13 @@ public class MainFrame extends AbstractFrame {
     private JPanel getPaneContent() {
         if (paneContent == null) {
 
-            paneContent = new JPanel();
-            paneContent.setLayout(new BoxLayout(getPaneContent(), BoxLayout.Y_AXIS));
+            paneContent = new JPanel(new BorderLayout());
             paneContent.setEnabled(true);
 
-            paneContent.add(getMainToolbarPanel(), null);
+            paneContent.add(getMainToolbarPanel(), BorderLayout.PAGE_START);
 
-            paneContent.add(getPaneDisplay(), null);
-            paneContent.add(getMainFooterPanel(), null);
+            paneContent.add(getPaneDisplay(), BorderLayout.CENTER);
+            paneContent.add(getMainFooterPanel(), BorderLayout.PAGE_END);
         }
         return paneContent;
     }
@@ -786,7 +785,6 @@ public class MainFrame extends AbstractFrame {
      * persisted), followed by the program name and version.
      *
      * @param session the {@code Session} from which the window title is being built
-     * @see Constant#PROGRAM_NAME
      * @see Constant#PROGRAM_VERSION
      * @since 2.7.0
      */
@@ -799,7 +797,10 @@ public class MainFrame extends AbstractFrame {
                 strBuilder.append(file.getName().replaceAll(".session\\z", "")).append(" - ");
             }
         }
-        strBuilder.append(Constant.PROGRAM_NAME).append(' ').append(Constant.PROGRAM_VERSION);
+        strBuilder
+                .append(Constant.messages.getString("wirezap.desktop.name"))
+                .append(' ')
+                .append(Constant.PROGRAM_VERSION);
         super.setTitle(strBuilder.toString());
     }
 
@@ -808,7 +809,6 @@ public class MainFrame extends AbstractFrame {
      *
      * <p>The actual title set is the given {@code title} followed by the program name and version.
      *
-     * @see Constant#PROGRAM_NAME
      * @see Constant#PROGRAM_VERSION
      * @deprecated as of 2.7.0, replaced by {@link #setTitle(Session)}
      */
@@ -820,7 +820,10 @@ public class MainFrame extends AbstractFrame {
             strBuilder.append(title);
             strBuilder.append(" - ");
         }
-        strBuilder.append(Constant.PROGRAM_NAME).append(' ').append(Constant.PROGRAM_VERSION);
+        strBuilder
+                .append(Constant.messages.getString("wirezap.desktop.name"))
+                .append(' ')
+                .append(Constant.PROGRAM_VERSION);
         super.setTitle(strBuilder.toString());
     }
 

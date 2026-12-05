@@ -25,6 +25,7 @@ The first fork bundle was validated at `3a1fd80`. Commit `4d158f4` added the Lin
 
 | Work item | Status | Evidence and remaining checks |
 | --- | --- | --- |
+| Desktop appearance and keyboard access | In progress | The Linux desktop passed live checks for toolbar overflow, keyboard access, theme switching, and filtered History. Windows and macOS visual checks remain pending. [Desktop screenshots](desktop-appearance.md) |
 | Build-only CI and Linux preview | In progress | The Java 17 and 21 test suites, package verification, and isolated Linux daemon smoke passed locally. Java CI and CodeQL also passed for the published baseline. Signing, publication and broader platform checks remain open. |
 | Local Linux preview startup and footprint | Completed | Verified the stock and WireZap archives, then completed six fresh-profile pairs and two confirmation pairs under loopback-only isolation. The roadmap records exact installed inventories, startup, memory, disk footprint, and shutdown data. |
 | Crawl readiness and route coverage | In progress | The offline evaluator checks intended route visits from private HAR exports. Full coverage also requires browser and extension readiness, confirmation of required login, and normal termination. The optional private diagnostics file explains route-level evidence gaps. Client Spider collection remains open. |
