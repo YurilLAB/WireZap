@@ -28,6 +28,7 @@ import java.awt.KeyboardFocusManager;
 import java.awt.Rectangle;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
@@ -58,16 +59,7 @@ public class MainToolbarPanel extends JPanel {
 
     private JToolBar toolbar = null;
     private JScrollPane scrollPane;
-    private final PropertyChangeListener followToolbarFocus =
-            event -> {
-                if (event.getNewValue() instanceof Component focused
-                        && SwingUtilities.isDescendingFrom(focused, toolbar)) {
-                    Rectangle target =
-                            SwingUtilities.convertRectangle(
-                                    focused.getParent(), focused.getBounds(), toolbar);
-                    toolbar.scrollRectToVisible(target);
-                }
-            };
+    private transient PropertyChangeListener toolbarFocusListener;
 
     private JComboBox<String> modeSelect = null;
     private JButton btnNew = null;
@@ -137,15 +129,31 @@ public class MainToolbarPanel extends JPanel {
     @Override
     public void addNotify() {
         super.addNotify();
-        KeyboardFocusManager.getCurrentKeyboardFocusManager()
-                .addPropertyChangeListener("focusOwner", followToolbarFocus);
+        if (toolbarFocusListener == null) {
+            toolbarFocusListener = this::scrollToFocusedControl;
+            KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                    .addPropertyChangeListener("focusOwner", toolbarFocusListener);
+        }
     }
 
     @Override
     public void removeNotify() {
-        KeyboardFocusManager.getCurrentKeyboardFocusManager()
-                .removePropertyChangeListener("focusOwner", followToolbarFocus);
+        if (toolbarFocusListener != null) {
+            KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                    .removePropertyChangeListener("focusOwner", toolbarFocusListener);
+            toolbarFocusListener = null;
+        }
         super.removeNotify();
+    }
+
+    private void scrollToFocusedControl(PropertyChangeEvent event) {
+        if (event.getNewValue() instanceof Component focused
+                && SwingUtilities.isDescendingFrom(focused, toolbar)) {
+            Rectangle target =
+                    SwingUtilities.convertRectangle(
+                            focused.getParent(), focused.getBounds(), toolbar);
+            toolbar.scrollRectToVisible(target);
+        }
     }
 
     private JToolBar getToolbar() {
