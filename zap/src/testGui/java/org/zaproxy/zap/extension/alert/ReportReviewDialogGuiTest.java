@@ -40,6 +40,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.assertj.swing.fixture.DialogFixture;
 import org.assertj.swing.fixture.JButtonFixture;
 import org.assertj.swing.fixture.JTextComponentFixture;
@@ -188,6 +190,7 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
         exportTo("Save PDF...", saved);
         var pdf = saved.resolve("wirezap-reviewed-report.pdf");
         awaitFile(pdf);
+        awaitStatus("Saved wirezap-reviewed-report.pdf.");
         assertEquals("existing clipboard", clipboard.getData(DataFlavor.stringFlavor));
 
         Path copied = Files.createDirectory(directory.resolve("copy with spaces"));
@@ -203,6 +206,67 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                 10000);
         assertEquals(List.of(copy.toFile()), clipboard.getData(DataFlavor.javaFileListFlavor));
         assertArrayEquals(Files.readAllBytes(pdf), Files.readAllBytes(copy));
+    }
+
+    @Test
+    void imageOnlyFeedbackFollowsTheSavedCopiedAndAttachedPdf(@TempDir Path directory)
+            throws Exception {
+        executeInEdt(() -> review.target().dispose());
+        showReport("Cafe\u0301");
+        exportTo("Save PDF...", directory);
+        String prefix = "Image-only PDF. ";
+        String suffix = " Use the text export for selectable text.";
+        awaitStatus(prefix + "Saved wirezap-reviewed-report.pdf." + suffix);
+        Path pdf = directory.resolve("wirezap-reviewed-report.pdf");
+        try (var document = Loader.loadPDF(Files.readAllBytes(pdf))) {
+            assertTrue(new PDFTextStripper().getText(document).isBlank());
+            assertTrue(document.getPage(0).getResources().getXObjectNames().iterator().hasNext());
+        }
+        exportTo("Copy PDF...", directory);
+        awaitStatus(
+                prefix
+                        + "PDF file copied. Paste it into an application that accepts files."
+                        + suffix);
+        exportTo("Email PDF...", directory);
+        awaitStatus(
+                prefix + "Draft saved. Open wirezap-report-draft.eml in your mail app." + suffix);
+        assertTrue(
+                Files.readString(directory.resolve("wirezap-report-draft.eml"))
+                        .contains(Base64.getMimeEncoder().encodeToString(Files.readAllBytes(pdf))));
+    }
+
+    @Test
+    void distinguishesPendingExportsFromPreviousRecoveryFiles(@TempDir Path directory)
+            throws Exception {
+        executeInEdt(() -> review.target().dispose());
+        showReport("Public summary");
+        Path pending = Files.writeString(directory.resolve(".wirezap-review.pending"), "in use");
+        exportTo("Save PDF...", directory);
+        awaitStatus(
+                "Another export may be in progress or may have been interrupted."
+                        + " Try again later or choose a different folder.");
+        assertEquals("in use", Files.readString(pending));
+        assertFalse(Files.exists(directory.resolve(ReportReviewFiles.PDF_NAME)));
+
+        Files.delete(pending);
+        Path privateFile =
+                Files.writeString(directory.resolve(ReportReviewFiles.RECOVERY_NAME), "private");
+        exportTo("Save PDF...", directory);
+        awaitStatus("Choose separate folders for recovery and sharing.");
+        assertEquals("private", Files.readString(privateFile));
+        assertFalse(Files.exists(directory.resolve(ReportReviewFiles.PDF_NAME)));
+    }
+
+    private void awaitStatus(String expected) {
+        var status = review.label("wirezap.reportreview.status").target();
+        Pause.pause(
+                new Condition("the review displays the expected export status") {
+                    @Override
+                    public boolean test() {
+                        return executeInEdt(() -> expected.equals(status.getText()));
+                    }
+                },
+                10000);
     }
 
     private void exportTo(String action, Path directory) {

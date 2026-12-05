@@ -64,7 +64,13 @@ final class ReportReviewPdf {
         private static final long serialVersionUID = 1L;
     }
 
+    record Rendered(byte[] bytes, boolean imageOnly) {}
+
     static byte[] render(String visible) throws IOException {
+        return renderWithLayout(visible).bytes();
+    }
+
+    static Rendered renderWithLayout(String visible) throws IOException {
         if (visible.length() > ReportRecovery.MAX_TEXT_BYTES) {
             throw new UnsupportedTextException();
         }
@@ -108,9 +114,9 @@ final class ReportReviewPdf {
                 }
             }
 
-            return save(document, digest.digest());
+            return new Rendered(save(document, digest.digest()), false);
         } catch (GlyphLayoutException e) {
-            return ReportVisualPdf.render(visible);
+            return new Rendered(ReportVisualPdf.render(visible), true);
         }
     }
 

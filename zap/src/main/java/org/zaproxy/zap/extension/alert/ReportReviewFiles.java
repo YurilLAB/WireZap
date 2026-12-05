@@ -27,6 +27,7 @@ import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
@@ -45,6 +46,7 @@ import java.util.Base64;
 import java.util.EnumSet;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -214,12 +216,27 @@ final class ReportReviewFiles {
         }
     }
 
+    record SavedReport(Path path, boolean imageOnly) {}
+
     static Path savePdf(Path directory, String visibleText) throws IOException {
-        return publish(directory, PDF_NAME, ReportReviewPdf.render(visibleText));
+        return savePdfForSharing(directory, visibleText, false).path();
     }
 
     static Path saveEmailDraft(Path directory, String visibleText) throws IOException {
-        byte[] pdf = ReportReviewPdf.render(visibleText);
+        return savePdfForSharing(directory, visibleText, true).path();
+    }
+
+    static SavedReport savePdfForSharing(Path directory, String visibleText, boolean asDraft)
+            throws IOException {
+        var pdf = ReportReviewPdf.renderWithLayout(visibleText);
+        Path path =
+                asDraft
+                        ? publish(directory, DRAFT_NAME, emailDraft(pdf.bytes()))
+                        : publish(directory, PDF_NAME, pdf.bytes());
+        return new SavedReport(path, pdf.imageOnly());
+    }
+
+    private static byte[] emailDraft(byte[] pdf) {
         // All message headers and filenames are fixed. Only the attachment carries report data.
         String boundary = "wirezap-reviewed-attachment";
         String headers =
@@ -241,13 +258,11 @@ final class ReportReviewFiles {
         byte[] prefix = headers.getBytes(StandardCharsets.US_ASCII);
         byte[] encoded = Base64.getMimeEncoder().encode(pdf);
         byte[] footer = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII);
-        byte[] draft =
-                ByteBuffer.allocate(prefix.length + encoded.length + footer.length)
-                        .put(prefix)
-                        .put(encoded)
-                        .put(footer)
-                        .array();
-        return publish(directory, DRAFT_NAME, draft);
+        return ByteBuffer.allocate(prefix.length + encoded.length + footer.length)
+                .put(prefix)
+                .put(encoded)
+                .put(footer)
+                .array();
     }
 
     static void writeSummary(Path directory, String text) throws IOException {
@@ -272,11 +287,19 @@ final class ReportReviewFiles {
         // cannot both pass the directory separation check. Only its creator may clean it up.
         Path temporary =
                 directory.resolve(review ? STAGING_NAME : ".wirezap-" + UUID.randomUUID() + ".tmp");
-        var channel =
-                FileChannel.open(
-                        temporary,
-                        EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
-                        attributes);
+        FileChannel channel;
+        try {
+            channel =
+                    FileChannel.open(
+                            temporary,
+                            EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
+                            attributes);
+        } catch (FileAlreadyExistsException e) {
+            if (review) {
+                throw new ExportPendingException(e);
+            }
+            throw e;
+        }
         try {
             try (channel) {
                 if (name.equals(RECOVERY_NAME)) {
@@ -320,14 +343,7 @@ final class ReportReviewFiles {
                 || !NEUTRAL_TIME.equals(attrs.lastModifiedTime())) {
             return false;
         }
-        // A clipboard file transfer can carry annotations added after the original export.
-        var userAttributes =
-                Files.getFileAttributeView(
-                        target, UserDefinedFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
-        if (userAttributes != null
-                && Files.getFileStore(target)
-                        .supportsFileAttributeView(UserDefinedFileAttributeView.class)
-                && !userAttributes.list().isEmpty()) {
+        if (!hasNoAttachedMetadata(target)) {
             return false;
         }
         try (var input = Files.newInputStream(target, LinkOption.NOFOLLOW_LINKS)) {
@@ -344,13 +360,58 @@ final class ReportReviewFiles {
         }
     }
 
+    private static boolean hasNoAttachedMetadata(Path target) throws IOException {
+        if (target.getFileSystem() != FileSystems.getDefault()) {
+            return false;
+        }
+        if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("mac")) {
+            // The JDK's user view can omit Finder attributes and the resource fork. List names
+            // through the system tool without reading their values or modifying the existing file.
+            var command =
+                    new ProcessBuilder("/usr/bin/xattr", "-s", target.toAbsolutePath().toString());
+            command.environment().clear();
+            command.environment().put("PATH", "/usr/bin:/bin");
+            Process process = command.redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            try (var names = process.getInputStream()) {
+                return process.waitFor(5, TimeUnit.SECONDS)
+                        && process.exitValue() == 0
+                        && names.read() == -1;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while checking file attributes.", e);
+            } finally {
+                if (process.isAlive()) {
+                    process.destroyForcibly();
+                }
+            }
+        }
+        var view =
+                Files.getFileAttributeView(
+                        target, UserDefinedFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+        return view != null
+                && Files.getFileStore(target)
+                        .supportsFileAttributeView(UserDefinedFileAttributeView.class)
+                && view.list().isEmpty();
+    }
+
     private static void requireAbsent(Path path) throws IOException {
         try {
             Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         } catch (NoSuchFileException e) {
             return;
         }
-        throw new FileAlreadyExistsException(
-                "Choose separate folders for public and private copies.");
+        throw new MixedFoldersException();
+    }
+
+    static final class MixedFoldersException extends IOException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    static final class ExportPendingException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        private ExportPendingException(FileAlreadyExistsException cause) {
+            super(cause);
+        }
     }
 }

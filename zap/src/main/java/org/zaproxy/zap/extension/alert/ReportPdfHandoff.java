@@ -22,21 +22,36 @@ package org.zaproxy.zap.extension.alert;
 import java.awt.Desktop;
 import java.awt.Toolkit;
 import java.awt.datatransfer.DataFlavor;
+import java.awt.datatransfer.SystemFlavorMap;
 import java.awt.datatransfer.Transferable;
 import java.awt.datatransfer.UnsupportedFlavorException;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
+import org.parosproxy.paros.Constant;
 
 /** Pass an explicitly saved recipient file to the user's desktop. */
 final class ReportPdfHandoff {
 
+    private static final DataFlavor MAC_FILE_URL =
+            new DataFlavor("application/x-wirezap-file-url;class=\"[B\"", "File URL");
+
     private ReportPdfHandoff() {}
 
     static void copy(Path pdf) throws IOException {
-        var contents = new PdfFile(pdf.toAbsolutePath().toFile());
         try {
+            boolean mac = Constant.isMacOsX();
+            if (mac) {
+                // AppKit readers request a file URL. AWT advertises its Java file list under
+                // a legacy pasteboard type on macOS. Keep both forms for native and Java clients.
+                if (!(SystemFlavorMap.getDefaultFlavorMap() instanceof SystemFlavorMap map)) {
+                    throw new IOException("The native clipboard file format is unavailable.");
+                }
+                map.setNativesForFlavor(MAC_FILE_URL, new String[] {"public.file-url"});
+            }
+            var contents = new PdfFile(pdf.toAbsolutePath().toFile(), mac);
             Toolkit.getDefaultToolkit().getSystemClipboard().setContents(contents, null);
         } catch (IllegalStateException | UnsupportedOperationException | SecurityException e) {
             throw new IOException("PDF clipboard is unavailable.", e);
@@ -59,23 +74,29 @@ final class ReportPdfHandoff {
         return false;
     }
 
-    private record PdfFile(File file) implements Transferable {
+    private record PdfFile(File file, boolean includeMacFileUrl) implements Transferable {
         @Override
         public DataFlavor[] getTransferDataFlavors() {
-            return new DataFlavor[] {DataFlavor.javaFileListFlavor};
+            return includeMacFileUrl
+                    ? new DataFlavor[] {DataFlavor.javaFileListFlavor, MAC_FILE_URL}
+                    : new DataFlavor[] {DataFlavor.javaFileListFlavor};
         }
 
         @Override
         public boolean isDataFlavorSupported(DataFlavor flavor) {
-            return DataFlavor.javaFileListFlavor.equals(flavor);
+            return DataFlavor.javaFileListFlavor.equals(flavor)
+                    || (includeMacFileUrl && MAC_FILE_URL.equals(flavor));
         }
 
         @Override
         public Object getTransferData(DataFlavor flavor) throws UnsupportedFlavorException {
-            if (!isDataFlavorSupported(flavor)) {
-                throw new UnsupportedFlavorException(flavor);
+            if (DataFlavor.javaFileListFlavor.equals(flavor)) {
+                return List.of(file);
             }
-            return List.of(file);
+            if (includeMacFileUrl && MAC_FILE_URL.equals(flavor)) {
+                return file.toPath().toUri().toASCIIString().getBytes(StandardCharsets.UTF_8);
+            }
+            throw new UnsupportedFlavorException(flavor);
         }
     }
 }

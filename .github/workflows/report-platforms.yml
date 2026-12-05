@@ -1,0 +1,96 @@
+name: Report platform compatibility
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &report_paths
+      - '.github/workflows/report-platforms.yml'
+      - 'gradle/libs.versions.toml'
+      - 'zap/zap.gradle.kts'
+      - 'zap/src/main/java/org/zaproxy/zap/extension/alert/Report*.java'
+      - 'zap/src/main/resources/org/zaproxy/zap/extension/alert/Report*'
+      - 'zap/src/test/java/org/zaproxy/zap/extension/alert/ReportPlatformHandoffUnitTest.java'
+      - 'tests/check_wirezap_pdf_delivery.py'
+      - 'tests/report-recipient-requirements.txt'
+  push:
+    branches: [main]
+    paths: *report_paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recipient:
+    name: Recipient files on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install the independent PDF reader
+        shell: bash
+        run: |
+          python -m pip install --no-deps --only-binary=:all: --require-hashes -r tests/report-recipient-requirements.txt
+      - name: Export the fixture and check native metadata and clipboard handling
+        id: native_checks
+        shell: bash
+        env:
+          WIREZAP_REPORT_FIXTURE: ${{ runner.temp }}/wirezap-report-platform
+        run: |
+          gradle=./gradlew
+          if [[ "$RUNNER_OS" == Windows ]]; then gradle=./gradlew.bat; fi
+          "$gradle" :zap:test --tests org.zaproxy.zap.extension.alert.ReportPlatformHandoffUnitTest --rerun
+      - name: Print native assertion traces
+        if: failure() && steps.native_checks.outcome == 'failure'
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          path = Path("zap/build/test-results/test/TEST-org.zaproxy.zap.extension.alert.ReportPlatformHandoffUnitTest.xml")
+          if not path.is_file():
+              print(f"Gradle did not produce {path}. See the build failure above.")
+          else:
+              for case in ET.parse(path).iter("testcase"):
+                  for issue in (*case.findall("failure"), *case.findall("error")):
+                      print(f"Failed test: {case.get('name')}")
+                      trace = issue.text or issue.get("message") or issue.get("type", "Unknown failure")
+                      for line in trace.splitlines():
+                          print(f"    {line}")
+          PY
+      - name: Independently verify the PDF and the saved email draft
+        shell: bash
+        env:
+          WIREZAP_REPORT_FIXTURE: ${{ runner.temp }}/wirezap-report-platform
+        run: |
+          folder="$WIREZAP_REPORT_FIXTURE"
+          python tests/check_wirezap_pdf_delivery.py "$folder/reviewed.txt" \
+            "$folder/Case ü & 1/wirezap-reviewed-report.pdf" "$folder/drafts/wirezap-report-draft.eml"
+          {
+            echo 'The PDF and saved email draft passed the independent recipient check.'
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              echo 'Annotated PDF and draft checks passed for NTFS alternate data streams.'
+            else
+              echo 'Annotated PDF and draft checks passed for Finder tags and resource forks.'
+            fi
+            cat "$folder/clipboard.txt"
+            echo 'Mail-client rendering and delivery require separate live checks.'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

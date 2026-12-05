@@ -20,8 +20,13 @@
 package org.zaproxy.zap.extension.alert;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.BitSet;
 import java.util.Random;
 import org.junit.jupiter.api.Test;
@@ -49,6 +54,64 @@ class ReportTextRedactionUnitTest {
         assertEquals(
                 "[REDACTED]\n[REDACTED]",
                 ReportTextRedaction.apply("a\u0301e\u0301\n\u0301", 5, 6, true));
+    }
+
+    @Test
+    void preservesNeighborsWhenAJoinerDoesNotConnectTwoPictographs() {
+        // U+2701 is not Extended_Pictographic in Unicode 18. U+2702 is.
+        for (String pair : new String[] {"✁‍✁", "✁‍✂", "✂‍✁"}) {
+            assertEquals(
+                    "[REDACTED]" + pair.charAt(2), ReportTextRedaction.apply(pair, 0, 1, false));
+            assertEquals(
+                    pair.substring(0, 2) + "[REDACTED]",
+                    ReportTextRedaction.apply(pair, 2, 3, false));
+        }
+        for (String cluster : new String[] {"✂‍✂", "✂️‍✂", "👩‍👩‍💻"}) {
+            assertEquals("[REDACTED]", ReportTextRedaction.apply(cluster, 0, 1, false));
+        }
+        assertEquals("✁‍[REDACTED] ✁‍[REDACTED]", ReportTextRedaction.apply("✁‍✂ ✁‍✂", 2, 3, true));
+    }
+
+    @Test
+    void expandsSelectionsForCharactersNewerThanTheJdk() {
+        // U+113D1 Tulu-Tigalari Repha precedes the next letter in the same cluster.
+        String repha = Character.toString(0x113D1);
+        assertEquals("A[REDACTED]C", ReportTextRedaction.apply("A" + repha + "BC", 3, 4, false));
+    }
+
+    @Test
+    void isolatesUnpairedSurrogatesAndKeepsValidPairsTogether() {
+        assertEquals("\uD800[REDACTED]", ReportTextRedaction.apply("\uD800\u0301", 1, 2, false));
+        assertEquals("[REDACTED]\uDC00", ReportTextRedaction.apply("\u0600\uDC00", 0, 1, false));
+        assertEquals("[REDACTED]", ReportTextRedaction.apply("\uD800\uDC00\u0301", 1, 2, false));
+    }
+
+    @Test
+    void matchesEveryUnicode18GraphemeBreakVector() throws IOException {
+        var stream = getClass().getResourceAsStream("GraphemeBreakTest-18.0.0.txt");
+        assertNotNull(stream);
+        int count = 0;
+        try (var reader =
+                new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+            for (String line; (line = reader.readLine()) != null; ) {
+                if (line.isBlank() || line.startsWith("#")) {
+                    continue;
+                }
+                var source = new StringBuilder();
+                var expected = new BitSet();
+                for (String token : line.split(" ")) {
+                    if (token.equals("÷")) {
+                        expected.set(source.length());
+                    } else if (!token.equals("×")) {
+                        source.appendCodePoint(Integer.parseInt(token, 16));
+                    }
+                }
+                assertEquals(
+                        expected, ReportTextRedaction.graphemeBoundaries(source.toString()), line);
+                count++;
+            }
+        }
+        assertEquals(853, count);
     }
 
     @Test
