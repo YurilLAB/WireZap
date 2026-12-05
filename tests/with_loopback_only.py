@@ -60,10 +60,12 @@ def main(args):
         run_inside_namespace(args[1], args[2:])
 
     namespace = os.readlink("/proc/self/ns/net")
-    return subprocess.run([
+    result = subprocess.run([
         "unshare", "-Urn", "--", sys.executable, str(Path(__file__).resolve()),
         "--inside", namespace, *args,
-    ], check=False).returncode
+    ], check=False)
+    # Translate the subprocess signal status (-N) to the shell convention (128 + N).
+    return 128 - result.returncode if result.returncode < 0 else result.returncode
 
 
 if __name__ == "__main__":

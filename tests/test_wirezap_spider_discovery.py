@@ -1,3 +1,4 @@
+from copy import deepcopy
 from io import BytesIO
 import json
 from pathlib import Path
@@ -6,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from live_wirezap_spider_discovery import PAGES, Site, compare_export, discovery_counts
+from live_wirezap_spider_discovery import NOT_FOUND, PAGES, RECEIPT_HEADER, Site, compare_export, discovery_counts
 
 
 class DiscoveryCountsTest(unittest.TestCase):
@@ -15,7 +16,7 @@ class DiscoveryCountsTest(unittest.TestCase):
         request = Mock()
         lines = [f"GET {target} HTTP/1.1", f"Host: {host}", *headers, "", ""]
         request.makefile.return_value = BytesIO("\r\n".join(lines).encode("ascii"))
-        site = SimpleNamespace(visits=[], server_port=8000)
+        site = SimpleNamespace(visits=[], receipts={}, server_port=8000)
         Site(request, ("127.0.0.1", 12345), site)
         return site.visits
 
@@ -68,29 +69,91 @@ class DiscoveryCountsTest(unittest.TestCase):
         self.assertEqual(result["requests"], {"/": 2, "/appendix": 1, "/robots.txt": 1})
         self.assertNotIn("document_requests", result)
 
+    def export_rows(self, base, visits):
+        entries, receipts = [], {}
+        for i, (route, destination) in enumerate(visits):
+            marker = f"origin-{i}"
+            body = PAGES.get(route, NOT_FOUND)
+            status = 200 if route in PAGES else 404
+            metadata = [("sec-fetch-dest", destination)]
+            receipts[marker] = (route, metadata, status, body)
+            entries.append({
+                "request": {"method": "GET", "url": base + route,
+                            "headers": [{"name": "Sec-Fetch-Dest", "value": destination}]},
+                "response": {"status": status, "headers": [
+                    {"name": RECEIPT_HEADER, "value": marker},
+                    {"name": "Content-Type", "value": "text/html"},
+                    {"name": "Content-Length", "value": str(len(body.encode()))}
+                ], "content": {"text": body, "mimeType": "text/html"}},
+            })
+        return entries, receipts
+
     def test_export_compares_exact_fixture_pages_with_independent_server_records(self):
         base = "http://fixture.invalid"
         visits = [("/chapter", "document"), ("/button-page", "empty")]
-        entries = [
-            {"request": {"method": "GET", "url": base + route,
-                         "headers": [{"name": "Sec-Fetch-Dest", "value": destination}]},
-             "response": {"status": 200, "content": {"text": PAGES[route]}}}
-            for route, destination in visits
-        ]
+        entries, receipts = self.export_rows(base, visits)
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "capture.har"
-            self.assertEqual(compare_export(path, base, visits), {"status": "missing"})
+            self.assertEqual(compare_export(path, base, visits, receipts), {"status": "missing"})
             path.write_bytes(b'{"truncated"')
-            self.assertEqual(compare_export(path, base, visits), {"status": "invalid"})
+            self.assertEqual(compare_export(path, base, visits, receipts), {"status": "invalid"})
+            for unusable in (None, {}, {"request": {"method": "GET"}}):
+                with self.subTest(unusable=unusable):
+                    path.write_text(json.dumps({"log": {"version": "1.2", "entries": [*entries, unusable]}}))
+                    self.assertEqual(compare_export(path, base, visits, receipts), {"status": "invalid"})
             path.write_text(json.dumps({"log": {"version": "1.2", "entries": entries}}))
-            self.assertEqual(compare_export(path, base, visits), {
+            self.assertEqual(compare_export(path, base, visits, receipts), {
                 "status": "matched", "http_pages": ["/button-page", "/chapter"], "document_pages": ["/chapter"],
+                "seed_placeholders": 0,
             })
             # Identical totals but a different document cannot satisfy the check.
             swapped = [("/chapter", "empty"), ("/button-page", "document")]
-            self.assertEqual(compare_export(path, base, swapped)["status"], "mismatch")
+            self.assertEqual(compare_export(path, base, swapped, receipts)["status"], "mismatch")
             entries[0]["response"]["content"]["text"] = "Wrong page"
             path.write_text(json.dumps({"log": {"version": "1.2", "entries": entries}}))
-            self.assertEqual(compare_export(path, base, visits), {
+            self.assertEqual(compare_export(path, base, visits, receipts), {
                 "status": "mismatch", "http_pages": ["/button-page"], "document_pages": [],
+                "exchange_error": "body_mismatch",
             })
+
+    def test_check_every_exchange_even_when_the_verified_page_sets_stay_identical(self):
+        base = "http://fixture.invalid"
+        visits = [("/", "document"), ("/", "empty"), ("/icon", "image")]
+        entries, receipts = self.export_rows(base, visits)
+        repeat = entries[1]
+        placeholder = {"request": {"method": "GET", "url": base}, "response": {
+            "status": 0, "bodySize": 0, "content": {"size": 0}, "headers": [],
+        }}
+        def change_repeat(field, **changes):
+            modified = deepcopy(entries)
+            modified[1][field].update(changes)
+            return modified
+
+        lengths = deepcopy(repeat["response"]["headers"])
+        lengths[-1]["value"] = "1000"
+        changes = (
+            ([placeholder, *reversed(entries), placeholder], None),
+            ([entries[0], entries[2]], "missing_receipt"),
+            (entries[:2], "missing_receipt"),
+            ([*entries, repeat], "duplicate_receipt"),
+            (change_repeat("response", _failureText="interrupted"), "transfer_failed"),
+            (change_repeat("response", content={"text": "Incomplete", "mimeType": "text/html"}), "body_mismatch"),
+            (change_repeat("response", headers=lengths), "response_headers_mismatch"),
+            (change_repeat("response", headers=[]), "unknown_receipt"),
+            (change_repeat("request", url=base + "/uncaptured"), "request_mismatch"),
+            (change_repeat("request", headers=[{"name": "Sec-Fetch-Dest", "value": "document"}]), "request_mismatch"),
+            ([*entries, {**placeholder, "response": {**placeholder["response"], "bodySize": 50}}],
+             "unexpected_placeholder"),
+        )
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "capture.har"
+            for rows, error in changes:
+                with self.subTest(error=error, count=len(rows)):
+                    path.write_text(json.dumps({"log": {"version": "1.2", "entries": rows}}))
+                    actual = compare_export(path, base, visits, receipts)
+                    self.assertEqual(actual["http_pages"], ["/"])
+                    self.assertEqual(actual["document_pages"], ["/"])
+                    self.assertEqual(actual.get("exchange_error"), error)
+                    self.assertEqual(actual["status"], "mismatch" if error else "matched")
+                    if error is None:
+                        self.assertEqual(actual["seed_placeholders"], 2)

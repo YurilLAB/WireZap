@@ -10,7 +10,7 @@ import sys
 from threading import Thread
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.wirezap.browser_map import summarize
+from tools.wirezap.browser_map import evaluate_browser_map
 from fixture_wirezap_browser_roles import check_roles
 from fixture_wirezap_visibility import check_clipping, observe_visibility
 
@@ -76,11 +76,11 @@ def check_views(browser, url, *, details_expected):
             events.append({"seq": len(events) + 1, "tab_id": "fixture-tab", "kind": kind, **fields})
 
         def record_view(name):
-            locator = page.locator("#" + name)
+            visibility, _ = observe_visibility(page, "#" + name)
             record("navigation", navigation_id=name, location_id=name, in_scope=True)
             record("visible", navigation_id=name, location_id=name, condition_id=name,
                    role_id="public", identity_verified=not context.cookies(),
-                   **observe_visibility(locator))
+                   **visibility)
 
         record("identity", role_id="public", verified=True)
         response = page.goto(url + "#overview")
@@ -122,7 +122,12 @@ def check_views(browser, url, *, details_expected):
             "inventory_sha256": hashlib.sha256(raw_inventory).hexdigest(),
             "event_count": len(events), "stop_reason": "exhausted", "events": events,
         }
-        report = summarize(raw_inventory, json.dumps(capture).encode())
+        report, diagnostics = evaluate_browser_map(
+            raw_inventory, json.dumps(capture).encode(), include_diagnostics=True,
+        )
+        states = [(row["location_id"], row["condition_id"], row["visible"]) for row in diagnostics["states"]]
+        if states != [("overview", "overview", True), ("details", "details", details_expected)]:
+            raise AssertionError("Recorded evidence credited the wrong fragment state.")
         expected_states = {"expected": 2, "visible": 2 if details_expected else 1,
                            "unverified": 0 if details_expected else 1}
         expected_status = "complete" if details_expected else "incomplete"
@@ -133,6 +138,8 @@ def check_views(browser, url, *, details_expected):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("The browser fixture requires Python assertions. Run without -O or PYTHONOPTIMIZE.")
     namespace = Path("/proc/self/ns/net")
     if not namespace.is_symlink() or os.environ.get("WIREZAP_LOOPBACK_NETNS") != os.readlink(namespace):
         raise SystemExit("Run this fixture with tests/with_loopback_only.py.")

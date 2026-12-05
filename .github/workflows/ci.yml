@@ -52,7 +52,7 @@ jobs:
         run: python3 .github/scripts/verify-linux-install.py zap/build/distributions/*_Linux.tar.gz
       - name: Verify HTTP evidence and both packaged spiders in an isolated network
         if: matrix.java == 17
-        timeout-minutes: 8
+        timeout-minutes: 12
         env:
           ARCHIVE_SHA256: ${{ steps.linux_archive.outputs.sha256 }}
         run: |

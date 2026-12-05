@@ -427,10 +427,11 @@ def main():
                         process.kill()
                         process.wait(timeout=5)
         if args.spider_firefox is not None:
-            subprocess.run([
-                sys.executable, str(REPO / "tests/live_wirezap_spider_discovery.py"),
-                str(launcher.parent), str(args.spider_firefox),
-            ], check=True)
+            for extra in ((), ("--removed-link",)):
+                subprocess.run([
+                    sys.executable, str(REPO / "tests/live_wirezap_spider_discovery.py"),
+                    str(launcher.parent), str(args.spider_firefox), *extra,
+                ], check=True)
     print(
         f"Live fixture passed with {len(actual)} installed add-ons and {len(REQUESTS)} plus 1 exported requests. "
         "Comparison kept the 9-of-16 and 1-of-16 runs incomplete. Verified the recipient "

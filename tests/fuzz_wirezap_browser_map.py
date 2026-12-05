@@ -4,6 +4,9 @@ import hashlib
 import json
 import sys
 
+if not __debug__:
+    raise SystemExit("Browser map fuzzing requires Python assertions. Run without -O or PYTHONOPTIMIZE.")
+
 import atheris
 
 with atheris.instrument_imports():

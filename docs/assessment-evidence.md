@@ -278,6 +278,8 @@ A Chrome DevTools response can record a transfer failure in `_error`, and Playwr
 
 An HTTP/1.0 or HTTP/1.1 capture can also expose a short response without an error marker. When Content-Length governs the response and the HAR records fewer transferred body bytes than that length, WireZap reports `body_inconsistent`. Repeated or comma-joined Content-Length values must agree numerically. Malformed or conflicting lengths produce `headers_invalid`. The check uses the transferred byte count. For a zero-byte body it also requires a recorded empty representation and positive network transfer evidence. Encoded responses need a separately recorded decoded size that differs from the transfer size. Cached responses marked with zero transfer bytes, unknown sizes, transfer-coded messages and responses to HEAD use the other evidence checks. A proxy can decode a response and rewrite its length before exporting it. Such an export can verify the downstream representation while leaving the original transfer length unknown. [HTTP/1.1 message length](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3), [HAR response fields](https://w3c.github.io/web-performance/specs/HAR/Overview.html#response)
 
+Firefox 153's native DevTools exporter identifies HTTP/1.x as `HTTP/1`. In a live capture it included the response headers in `bodySize` and recorded the encoded payload length in `content.size`, including for gzip. WireZap uses that payload count when the creator and browser identify the same Firefox version, the header count is positive, and the two sizes add up exactly. This allows the original Content-Length to be checked on plain, compressed and empty transfers. For native gzip the decoded body can differ in size from the encoded payload and must still match the expected digest. The same comparison on 45 real native exports across three header layouts distinguished all 30 complete controls from all 15 short transfers. Exports missing these corroborating fields use the ordinary HAR checks. A capture-size limit can affect the stored text. Obtain the expected digest independently from the original application or fixture. [Firefox HAR builder](https://searchfox.org/firefox-main/source/devtools/client/netmonitor/src/har/har-builder.js), [Firefox network response listener](https://searchfox.org/firefox-main/source/devtools/shared/network-observer/NetworkResponseListener.sys.mjs)
+
 These reasons describe the supplied capture. Keep the file with the private inputs because it retains caller-assigned route IDs.
 
 <a id="shareable-output"></a>
@@ -384,10 +386,12 @@ Run the offline unit and CLI tests from the repository root before a fuzz check.
 python3 -m unittest discover -s tests -p 'test_wirezap_*.py'
 ```
 
-With Atheris installed, use a writable scratch corpus for each mode. Seed raw mode with small synthetic HARs, including text and base64 responses for `GET https://fixture.invalid/start` with the body `expected fixture`. Structured mode generates labeled responses and checks which visits should count, including cases where the exporter omits the body.
+With Atheris installed, use a writable scratch corpus for each mode. Pass the checked-in text, base64 and incomplete-transfer seeds as a second input directory. libFuzzer writes new discoveries to the first directory. A corpus of tiny malformed inputs can finish thousands of runs while exercising only the rejection paths. With identical settings and 50,000 executions, adding the three seeds raised libFuzzer’s final coverage counter from 46 to 203. That counter belongs to this instrumented build. The offline tests check the expected verdict for each seed. [Raw HAR seeds](../tests/fixtures/har-fuzz)
+
+Structured mode generates labeled responses and checks which visits should count, including cases where the exporter omits the body.
 
 ```sh
-PYTHONPATH=. python3 tests/fuzz_wirezap_har.py -runs=100000 -max_len=4096 -seed=6021 /path/to/synthetic-har-corpus
+PYTHONPATH=. python3 tests/fuzz_wirezap_har.py -runs=100000 -max_len=4096 -seed=6021 /path/to/synthetic-har-corpus tests/fixtures/har-fuzz
 PYTHONPATH=. python3 tests/fuzz_wirezap_har.py --structured -runs=100000 -max_len=256 -seed=6022 /path/to/structured-corpus
 ```
 

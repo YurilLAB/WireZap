@@ -123,13 +123,13 @@ def _document_request_failure(request):
     return None
 
 
-def _body_failure(response, body_sha256, *, body_forbidden):
+def _body_failure(response, body_sha256, *, body_forbidden, firefox_size, firefox_gzip):
     content = response.get("content")
     if not isinstance(content, dict):
         return "body_missing"
 
     content_size = content.get("size", -1)
-    transfer_size = response.get("bodySize", -1)
+    transfer_size = response.get("bodySize", -1) if firefox_size is None else firefox_size
     if any(type(size) is not int or size < -1 for size in (content_size, transfer_size)):
         return "body_inconsistent"
     if body_forbidden:
@@ -156,7 +156,7 @@ def _body_failure(response, body_sha256, *, body_forbidden):
         return "body_encoding_invalid"
     if body_forbidden and body:
         return "body_inconsistent"
-    if content_size >= 0:
+    if content_size >= 0 and not (firefox_gzip and firefox_size > 0):
         # HAR converts text to Unicode, so its original byte length can differ
         # from our UTF-8 digest input. Base64 preserves the captured bytes.
         if bool(content_size) != bool(body) or (encoding == "base64" and content_size != len(body)):
@@ -187,7 +187,7 @@ def _is_location_reference(value):
     )
 
 
-def _header_failure(response, status, location, *, check_length):
+def _headers_and_body_failure(response, status, location, method, body_sha256, firefox_size):
     # ZAP also copies Location into redirectURL for newly created resources
     # and accepted jobs with a status monitor. Require one corroborating field.
     if location and (status not in (201, 202) or not _is_location_reference(location)):
@@ -201,7 +201,7 @@ def _header_failure(response, status, location, *, check_length):
     seen_location = False
     seen_range = False
     lengths = []
-    encoded = transfer_coded = False
+    encoded = transfer_coded = firefox_gzip = False
     for field in headers:
         if not isinstance(field, dict):
             return invalid
@@ -224,6 +224,10 @@ def _header_failure(response, status, location, *, check_length):
         elif normalized == "transfer-encoding":
             transfer_coded = True
         elif normalized == "content-encoding" and value.strip(" \t").lower() != "identity":
+            # Only the native gzip recording has been verified with both empty
+            # and binary decoded bodies. Other encodings keep their size checks.
+            if firefox_size is not None:
+                firefox_gzip = not encoded and value.strip(" \t").lower() == "gzip"
             encoded = True
         elif normalized == "content-range":
             seen_range = True
@@ -236,17 +240,21 @@ def _header_failure(response, status, location, *, check_length):
     # RFC 9110 defines Content-Range on 206 and 416, already excluded above.
     if seen_range:
         return "range_unexpected"
-    if check_length and lengths and not transfer_coded:
-        return _fixed_length_failure(response, lengths, encoded)
-    return None
+    body_forbidden = method == "HEAD" or status in (204, 205)
+    if not body_forbidden and method != "CONNECT" and lengths and not transfer_coded:
+        failure = _fixed_length_failure(response, lengths, encoded, firefox_size)
+        if failure:
+            return failure
+    return _body_failure(response, body_sha256, body_forbidden=body_forbidden,
+                         firefox_size=firefox_size, firefox_gzip=firefox_gzip)
 
 
-def _fixed_length_failure(response, fields, encoded):
-    received = response.get("bodySize")
+def _fixed_length_failure(response, fields, encoded, firefox_size):
+    received = response.get("bodySize") if firefox_size is None else firefox_size
     if type(received) is int and received >= 0 and len(fields) == 1 and fields[0] == str(received):
         return None
     version = response.get("httpVersion")
-    if not isinstance(version, str) or version.upper() not in ("HTTP/1.0", "HTTP/1.1"):
+    if firefox_size is None and (not isinstance(version, str) or version.upper() not in ("HTTP/1.0", "HTTP/1.1")):
         return None
     length = None
     for field in fields:
@@ -273,10 +281,10 @@ def _fixed_length_failure(response, fields, encoded):
         return None
     content = response.get("content")
     decoded = content.get("size") if isinstance(content, dict) else None
-    if received == 0 and (decoded != 0 or type(transferred) is not int or transferred <= 0):
+    if firefox_size is None and received == 0 and (decoded != 0 or type(transferred) is not int or transferred <= 0):
         # A revalidation can transfer headers and reuse a cached representation.
         return None
-    if encoded and (type(decoded) is not int or decoded < 0 or decoded == received):
+    if firefox_size is None and encoded and (type(decoded) is not int or decoded < 0 or decoded == received):
         # The exporter may have used the decoded size for both size fields.
         return None
     # Decimal text also handles a declared length too large for int conversion.
@@ -286,7 +294,20 @@ def _fixed_length_failure(response, fields, encoded):
     return None
 
 
-def _response_failure(method, response, body_sha256, expected_status):
+def _firefox_wire_size(response):
+    # Firefox DevTools can report header + payload bytes in bodySize and the
+    # encoded payload size in content.size, even when its text is decompressed.
+    content = response.get("content")
+    if response.get("httpVersion") != "HTTP/1" or not isinstance(content, dict):
+        return None
+    size, headers, total = content.get("size"), response.get("headersSize"), response.get("bodySize")
+    if (type(size) is int and size >= 0 and type(headers) is int and headers > 0
+            and type(total) is int and total == headers + size and response.get("_transferSize") != 0):
+        return size
+    return None
+
+
+def _response_failure(method, response, body_sha256, expected_status, native_firefox):
     if not isinstance(response, dict):
         return "response_missing"
     status = response.get("status")
@@ -311,13 +332,8 @@ def _response_failure(method, response, body_sha256, expected_status):
     redirect = response.get("redirectURL", "")
     if not isinstance(redirect, str):
         return "redirect_invalid"
-    # RFC 9110 prohibits response content in these cases. A successful
-    # CONNECT establishes a tunnel and also ignores the Content-Length field.
-    body_forbidden = method == "HEAD" or status in (204, 205)
-    failure = _header_failure(response, status, redirect, check_length=not body_forbidden and method != "CONNECT")
-    if failure:
-        return failure
-    return _body_failure(response, body_sha256, body_forbidden=body_forbidden)
+    firefox_size = _firefox_wire_size(response) if native_firefox else None
+    return _headers_and_body_failure(response, status, redirect, method, body_sha256, firefox_size)
 
 
 def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint=True,
@@ -344,6 +360,11 @@ def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint
     entries = log.get("entries")
     if not isinstance(entries, list):
         raise ValueError("Missing HAR entries")
+    creator, browser = log.get("creator"), log.get("browser")
+    native_firefox = (isinstance(creator, dict) and isinstance(browser, dict)
+                      and creator.get("name") == browser.get("name") == "Firefox"
+                      and isinstance(creator.get("version"), str) and bool(creator["version"])
+                      and creator["version"] == browser.get("version"))
 
     verified = {}
     matched = Counter()
@@ -370,7 +391,7 @@ def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint
                 continue
         eligible_requests.add(route_id)
         response = entry.get("response")
-        failure = _response_failure(method, response, body_sha256, expected_status)
+        failure = _response_failure(method, response, body_sha256, expected_status, native_firefox)
         if failure:
             failures[route_id].add(failure)
             continue

@@ -5,6 +5,9 @@ import hashlib
 import json
 import sys
 
+if not __debug__:
+    raise SystemExit("HAR fuzzing requires Python assertions. Run without -O or PYTHONOPTIMIZE.")
+
 import atheris
 
 with atheris.instrument_imports():
@@ -115,6 +118,17 @@ def fuzz_structured_har(data):
         "headers": [{"name": "Content-Length", "value": str(len(BODY))}],
         "content": {"text": BODY.decode(), "size": len(BODY)},
     }
+    firefox = {"name": "Firefox", "version": "153.0"}
+    native = source.ConsumeBool()
+    wire = len(binary) + 20
+    headers_size = source.ConsumeIntInRange(100, 800)
+    compressed = {
+        "status": 200, "httpVersion": "HTTP/1", "headersSize": headers_size,
+        "bodySize": headers_size + wire, "content": {
+            "size": wire, "encoding": "base64", "text": base64.b64encode(binary).decode(),
+        },
+    }
+    encoded = {"name": "Content-Encoding", "value": "gzip"}
     options = [
         ("page", "GET", URL, BODY, [
             ({"status": 200, "content": {"text": BODY.decode()}}, None),
@@ -154,6 +168,10 @@ def fuzz_structured_har(data):
             ({"status": 200, "content": {"text": "other fixture"}}, "body_inconsistent"),
         ]),
         ("binary", "GET", URL + "/binary", binary, [
+            ({**compressed, "headers": [encoded, {"name": "Content-Length", "value": str(wire)}]},
+             None if native else "body_inconsistent"),
+            ({**compressed, "headers": [encoded, {"name": "Content-Length", "value": str(wire + 37)}]},
+             "body_inconsistent"),
             ({"status": 200, "content": {
                 "encoding": "base64", "text": base64.b64encode(binary).decode(), "size": len(binary),
             }}, None),
@@ -201,7 +219,10 @@ def fuzz_structured_har(data):
             else:
                 failures[route].add(reason)
 
-    raw = json.dumps({"log": {"version": "1.2", "entries": entries}}).encode()
+    export = {"version": "1.2", "entries": entries, "browser": firefox}
+    if native:
+        export["creator"] = firefox
+    raw = json.dumps({"log": export}).encode()
     rules = {"sha256": hashlib.sha256(raw).hexdigest(), "routes": [
         {"route_id": route, "method": method, "url": url, "body_sha256": hashlib.sha256(body).hexdigest()}
         for route, method, url, body, _ in options

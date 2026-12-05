@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+from pathlib import Path
 import random
 import unittest
 
@@ -51,6 +52,20 @@ def failed_responses():
 
 
 class HarDiagnosticsTest(unittest.TestCase):
+    def test_raw_fuzz_seeds_reach_the_intended_response_checks(self):
+        folder = Path(__file__).parent / "fixtures" / "har-fuzz"
+        for name, reasons in (("text", []), ("base64", []), ("short-transfer", ["body_inconsistent"])):
+            with self.subTest(name=name):
+                raw = (folder / (name + ".har")).read_bytes()
+                rules = {"sha256": hashlib.sha256(raw).hexdigest(), "routes": [{
+                    "route_id": "start", "method": "GET", "url": "https://fixture.invalid/start",
+                    "body_sha256": hashlib.sha256(b"expected fixture").hexdigest(),
+                }]}
+                observations, rows = evaluate_har(raw, rules, ["start"])
+                status = "response_not_verified" if reasons else "verified"
+                self.assertEqual(rows, [diagnostic("start", status, 1, reasons)])
+                self.assertEqual(observations, [] if reasons else [verified_observation("start", 200)])
+
     def assert_body_evidence(self, method, status, content, expected_body, reason=None, **response):
         item = entry(method=method, status=status, content=content)
         item["response"].update(response)
@@ -174,6 +189,62 @@ class HarDiagnosticsTest(unittest.TestCase):
         for transferred in (-1, 0, 19):
             with self.subTest(bodySize=transferred):
                 self.assert_body_evidence("GET", 200, {"text": "x", "size": 1}, b"x", bodySize=transferred)
+
+    def test_native_firefox_header_inclusive_sizes_require_matching_export_evidence(self):
+        payload = b"\xfc\x00" * 80
+        text = base64.b64encode(payload).decode()
+        producer = {"name": "Firefox", "version": "153.0"}
+        for count, compressed, advertised, headers_size, creator, protocol, correct in (
+            (160, False, 160, 182, producer, "HTTP/1", True),
+            (160, False, 197, 182, producer, "HTTP/1", False),
+            (160, False, 197, 882, producer, "HTTP/1", False),
+            (25, True, 25, 205, producer, "HTTP/1", True),
+            (25, True, 62, 205, producer, "HTTP/1", False),
+            (25, True, 25, 205, {"name": "Other"}, "HTTP/1", False),
+            (25, True, 25, 0, producer, "HTTP/1", False),
+            (25, True, 25, 205, producer, "HTTP/2", False),
+            (25, True, 25, 205, {"name": "Firefox", "version": "other"}, "HTTP/1", False),
+        ):
+            header_fields = [{"name": "Content-Length", "value": str(advertised)}]
+            if compressed:
+                header_fields.append({"name": "Content-Encoding", "value": "gzip"})
+            exchange = entry(content={"encoding": "base64", "size": count, "text": text})
+            exchange["response"].update(httpVersion=protocol, headersSize=headers_size,
+                                        bodySize=count + headers_size, headers=header_fields)
+            raw = json.dumps({"log": {"version": "1.2", "creator": creator, "browser": producer,
+                                      "entries": [exchange]}}).encode()
+            spec = specification(raw)
+            spec["routes"][0]["body_sha256"] = hashlib.sha256(payload).hexdigest()
+            with self.subTest(count=count, headers=headers_size, protocol=protocol, creator=creator):
+                visits, detail = evaluate_har(raw, spec, [ROUTE])
+                self.assertEqual(bool(visits), correct)
+                self.assertEqual(detail[0]["reasons"], [] if correct else ["body_inconsistent"])
+
+    def test_native_firefox_zero_byte_and_encoded_empty_responses(self):
+        producer = {"name": "Firefox", "version": "153.0"}
+        for method, status, coding, payload_size, length, success in (
+            ("GET", 200, None, 0, 0, True),
+            ("GET", 200, None, 0, 37, False),
+            ("GET", 200, "gzip", 20, 20, True),
+            ("GET", 200, "gzip", 20, 57, False),
+            ("GET", 200, "", 20, 20, False),
+            ("GET", 200, "unknown", 20, 20, False),
+            ("HEAD", 200, None, 0, 37, True),
+            ("GET", 204, None, 0, 0, True),
+            ("GET", 204, None, 1, 1, False),
+        ):
+            exchange = entry(method=method, status=status, content={"size": payload_size, "text": ""})
+            fields = [{"name": "Content-Length", "value": str(length)}]
+            if coding is not None:
+                fields.append({"name": "Content-Encoding", "value": coding})
+            exchange["response"].update(httpVersion="HTTP/1", headersSize=192,
+                                        bodySize=192 + payload_size, headers=fields)
+            raw = json.dumps({"log": {"version": "1.2", "creator": producer, "browser": producer,
+                                      "entries": [exchange]}}).encode()
+            spec = specification(raw)
+            spec["routes"][0].update(method=method, body_sha256=hashlib.sha256(b"").hexdigest())
+            with self.subTest(method=method, status=status, coding=coding, length=length):
+                self.assertEqual(bool(evaluate_har(raw, spec, [ROUTE])[0]), success)
 
     def test_short_fixed_length_http1_response_requires_comparable_wire_sizes(self):
         content = {"text": "é", "size": 1}
