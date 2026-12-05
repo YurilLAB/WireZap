@@ -1,0 +1,44 @@
+# Finding review and sharing in ZAP, Burp Suite Professional, and WireZap
+
+An analyst handing a finding to a developer needs to answer three questions. What did we observe, can we identify the same finding on the next build, and what can the recipient safely see? Burp Suite Professional already supports sharing selected evidence. ZAP already supports issue tracking and several reporting formats. WireZap's next opportunity is to carry the limits of the evidence into the handoff and preserve the team's subsequent decision.
+
+## Table of contents
+
+- [What the desktop products offer](#what-the-desktop-products-offer)
+- [What WireZap can establish today](#what-wirezap-can-establish-today)
+- [Planned improvements and acceptance checks](#planned-improvements-and-acceptance-checks)
+- [Basis of comparison](#basis-of-comparison)
+
+## What the desktop products offer
+
+| Analyst task | ZAP | Burp Suite Professional |
+| --- | --- | --- |
+| Reopen or hand over a project | ZAP stores a session in a local database. Once persisted, changes are saved automatically and the analyst can take snapshots. ZAP locks its open session database. [Session menu](https://www.zaproxy.org/docs/desktop/ui/tlmenu/file/), [database behavior](https://www.zaproxy.org/docs/developer/zap-session-db/) | A disk project saves incrementally. Its owner can save a copy restricted by tool or scope. A recipient can import a project into an existing disk project and pause automated tasks on import. [Project files](https://portswigger.net/burp/documentation/desktop/projects), [project sharing](https://portswigger.net/burp/documentation/desktop/projects/manage-project-files) |
+| Review an issue | Each alert is associated with a request. Risk and confidence are separate. An analyst or alert filter can set confidence to false positive or confirmed. History supports request notes and tags. [Alerts](https://www.zaproxy.org/docs/desktop/start/features/alerts/), [History](https://www.zaproxy.org/docs/desktop/ui/tabs/history/) | The project and individual tasks have issue views. Reviewers can comment, inspect highlighted evidence where available, and change severity or confidence. The severity menu also offers a false-positive designation. [Professional issue review](https://portswigger.net/burp/documentation/desktop/running-scans/results/issues) |
+| Hand selected material to someone else | The All In One Notes add-on gathers history notes and exports them as CSV. The Bug Tracker add-on can create tickets from alerts on services including GitHub and Bugzilla. [Notes export](https://www.zaproxy.org/docs/desktop/addons/all-in-one-notes/), [Bug Tracker](https://www.zaproxy.org/docs/desktop/addons/bug-tracker/) | Organizer collections group selected HTTP messages. Professional encrypts a shared collection on the sender's device and uploads it to PortSwigger. Other Professional users with the link can import it. Links expire after 90 days. Unsharing stops future imports, and recipients retain copies they previously imported. [Organizer collections](https://portswigger.net/burp/documentation/desktop/tools/organizer/collections) |
+| Choose what a report contains | The Reports add-on lists HTML, PDF, Markdown, JSON, XML and SARIF templates, including templates with HTTP messages. The report API can filter by site, context, confidence and risk. [Templates](https://www.zaproxy.org/docs/desktop/addons/report-generation/templates/), [Reports API](https://www.zaproxy.org/docs/desktop/addons/report-generation/api/) | The wizard produces HTML reports or XML issue exports. Authors can omit HTTP messages, select an extract, or include full messages. An XML issue serial number can identify repeat exports of the same issue within one Burp instance. [Report settings](https://portswigger.net/burp/documentation/desktop/running-scans/reporting/report-settings) |
+
+Professional also lets an analyst attach several messages to a manually recorded issue and add more later. A similar WireZap review could link two private observations, such as the affected role's response and a control response, to one decision. A recipient of the shareable draft would see the decision while the analyst could inspect the evidence locally. [Professional manual issue evidence](https://portswigger.net/burp/documentation/desktop/running-scans/reporting/manual-issues)
+
+PortSwigger documents a separate team workflow for **Burp Suite DAST**. It includes comments on an issue timeline, role-based access that can restrict a group to particular sites, and configured Jira integration. The Professional comparison above covers its desktop workflows. [DAST issue timeline](https://portswigger.net/burp/documentation/dast/user-guide/work-with-scan-results/managing-issues), [DAST access control](https://portswigger.net/burp/documentation/dast/user-guide/users-and-permissions/role-based-access-control), [DAST Jira integration](https://portswigger.net/burp/documentation/dast/user-guide/integrate-issue-tracking-platforms/integrating-jira)
+
+## What WireZap can establish today
+
+The published fork at `4d158f4` pins Reports, Alert Filters and Retest. Notes export and Bug Tracker are upstream add-ons outside that default manifest. The offline assessment tool produces a shareable summary with the finding reference, rule ID, severity and verification result. It keeps request bodies, URLs and notes out of that summary. A recorder still has to establish the identity, rule execution and response checks behind a finding. [Fork manifest](../zap/src/main/main-add-ons.yml), [assessment evidence](assessment-evidence.md), [verification](../tools/wirezap/verification.py)
+
+Consider the same finding in two builds. If the second run has the same project, target, rule, variant, method, route and affected input identifiers, WireZap can correlate the records even if severity changes. An identity check that failed in the second run gives an inconclusive result. Omitting that finding from the second run gives a missing entry. Neither observation supplies a reason to close the issue. A stable reference identifies the subject of a review. The team still needs to record who made its decision and which evidence supported it. [Reference construction](../tools/wirezap/report.py), [comparison behavior](../tools/wirezap/comparison.py)
+
+## Planned improvements and acceptance checks
+
+| Order and work | Status | Behavior to build and verify |
+| --- | --- | --- |
+| 1. Local single-finding draft | Completed | A developer can read the plain-text draft without an account. Two-finding fixtures verified the selected ID, recorded verdict, coverage limits and removal of private markers. The separate reviewer study below will test whether people interpret the handoff correctly. [Draft guide](assessment-evidence.md#draft-a-finding-for-a-teammate) |
+| 2. Durable review history | Pending | Store each decision against its project, finding and assessment, with an author, revision and reason. Preserve the original evidence. Have two reviewers update the same revision, interrupt a write, then retry. The first accepted edit must survive restart, the stale writer must see a conflict, and the retry must produce at most one entry. A regression must be able to reopen the same history. |
+| 3. Repeatable tracker handoff | Pending | After the team approves a draft, bind it to its destination and record the returned ticket ID. Test first with a mock tracker that accepts a ticket then drops the response. Retrying must find the existing ticket or surface the uncertain outcome for review. Check two destinations independently and test denial after access is revoked. |
+| 4. Measure reviewer accuracy | Pending | Give two reviewers the same labeled local records in a different order. Include a genuine repeat, a changed input, a missing finding, a wrong role and a missing response. Record false closures, false confirmations, disagreements and abstentions separately. Publish counts and denominators for each fixture group. Require zero automatic closures from missing or inconclusive evidence. |
+
+For review history, include a role change in the acceptance fixture. Keep the same finding reference but record a different authenticated identity. A dismissal for the first role must not silently suppress a result for the second. For retention, remove one private observation and reopen its review. The history should report which evidence is unavailable and retain the original decision. [Delivery roadmap](roadmap.md)
+
+## Basis of comparison
+
+Reviewed on 5 December 2026 against the linked vendor documentation and the published fork. The WireZap checks used the example assessment, report and comparison code. The Burp Suite Professional features above are documented behavior. A licensed side-by-side trial and comparative measurements of reviewer accuracy, completion time and detection rates remain outstanding.

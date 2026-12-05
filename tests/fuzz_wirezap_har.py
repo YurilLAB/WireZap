@@ -73,15 +73,110 @@ def corroborates(entry, status):
         has_body = encoding == "" and text == BODY.decode()
         if encoding == "base64":
             has_body = base64.b64decode(text, validate=True) == BODY
+        redirect = response.get("redirectURL", "")
+        if redirect:
+            headers = response.get("headers", [])
+            locations = [
+                header.get("value") for header in headers if isinstance(header, dict)
+                and isinstance(header.get("name"), str) and header["name"].lower() == "location"
+            ]
+            if status != 201 or locations != [redirect]:
+                return False
         return (
             (request.get("method"), request.get("url")) == ("GET", URL)
             and type(response["status"]) is int and response["status"] == status
-            and response.get("redirectURL", "") == "" and has_body
+            and type(redirect) is str and has_body
         )
     except (AttributeError, KeyError, TypeError, ValueError):
         return False
 
 
+def fuzz_structured_har(data):
+    """Check exact outcomes for competing visits, shared URLs and bodyless captures."""
+    source = atheris.FuzzedDataProvider(data)
+    binary = source.ConsumeBytes(source.ConsumeIntInRange(1, 16)) or b"\xff"
+    created = {
+        "status": 201, "redirectURL": "/items/one", "content": {"text": BODY.decode()},
+        "headers": [{"name": "location", "value": "/items/one"}],
+    }
+    options = [
+        ("page", "GET", URL, BODY, [
+            ({"status": 200, "content": {"text": BODY.decode()}}, None),
+            ({"status": 201, "content": {"text": BODY.decode()}}, None),
+            (created, None),
+            ({**created, "headers": [{"name": "Location", "value": "/items/two"}]}, "redirect_present"),
+            ({**created, "headers": created["headers"] * 2}, "redirect_present"),
+            ({**created, "status": 200}, "redirect_present"),
+            ({**created, "status": 302}, "status_unsuccessful"),
+            ({"status": 206, "content": {"text": BODY.decode()}}, "status_partial"),
+            ({"status": 226, "content": {"text": BODY.decode()}}, "status_delta"),
+            ({"status": 200, "bodySize": 0, "content": {"size": 0}}, "body_missing"),
+            ({"status": 200, "content": {"text": "other fixture"}}, "body_digest_mismatch"),
+        ]),
+        ("headers", "HEAD", URL, b"", [
+            ({"status": 200, "content": {"text": ""}}, None),
+            ({"status": 204, "content": {"text": ""}}, None),
+            ({"status": 200, "bodySize": 0, "content": {"size": 0}}, None),
+            ({"status": 205, "bodySize": 0, "content": {"size": 0}}, None),
+            ({"status": 200, "content": {"size": 0}}, "body_missing"),
+            ({"status": 200, "content": {"text": "other fixture"}}, "body_inconsistent"),
+        ]),
+        ("binary", "GET", URL + "/binary", binary, [
+            ({"status": 200, "content": {
+                "encoding": "base64", "text": base64.b64encode(binary).decode(), "size": len(binary),
+            }}, None),
+            ({"status": 200, "content": {"encoding": "base64", "text": "*"}}, "body_encoding_invalid"),
+            ({"status": 200, "content": {
+                "encoding": "base64", "text": base64.b64encode(binary).decode(), "size": len(binary) + 1,
+            }}, "body_inconsistent"),
+            ({"status": 200, "redirectURL": "/elsewhere"}, "redirect_present"),
+        ]),
+    ]
+    if source.ConsumeBool():
+        options.reverse()
+    entries = []
+    first_verified = {}
+    counts = {route: 0 for route, *_ in options}
+    failures = {route: set() for route in counts}
+    for _ in range(source.ConsumeIntInRange(0, 8)):
+        route, method, url, _, variants = source.PickValueInList(options)
+        response, reason = source.PickValueInList(variants)
+        exact = source.ConsumeBool()
+        entries.append({"request": {"method": method, "url": url if exact else url + "?other"},
+                        "response": response})
+        if exact:
+            counts[route] += 1
+            if reason is None:
+                first_verified.setdefault(route, response["status"])
+            else:
+                failures[route].add(reason)
+
+    raw = json.dumps({"log": {"version": "1.2", "entries": entries}}).encode()
+    rules = {"sha256": hashlib.sha256(raw).hexdigest(), "routes": [
+        {"route_id": route, "method": method, "url": url, "body_sha256": hashlib.sha256(body).hexdigest()}
+        for route, method, url, body, _ in options
+    ]}
+    observations, diagnostics = evaluate_har(raw, rules, list(counts))
+    assert observations == [
+        {"route_id": route, "response_status": status, "in_scope": True, "response_verified": True}
+        for route, status in first_verified.items()
+    ]
+    expected = []
+    for route, count in counts.items():
+        if route in first_verified:
+            status, reasons = "verified", []
+        elif count:
+            status, reasons = "response_not_verified", sorted(failures[route])
+        else:
+            status, reasons = "request_not_seen", []
+        expected.append({"route_id": route, "status": status, "observations": count, "reasons": reasons})
+    assert diagnostics == expected
+
+
 if __name__ == "__main__":
-    atheris.Setup(sys.argv, fuzz_har, enable_python_coverage=True)
+    target = fuzz_har
+    if "--structured" in sys.argv:
+        sys.argv.remove("--structured")
+        target = fuzz_structured_har
+    atheris.Setup(sys.argv, target, enable_python_coverage=True)
     atheris.Fuzz()

@@ -1,4 +1,5 @@
 from copy import deepcopy
+from itertools import product
 import json
 import unittest
 
@@ -103,6 +104,50 @@ class AssessmentComparisonTest(unittest.TestCase):
         comparison = compare_assessments(self.before, self.after)
         self.assertEqual(comparison["comparison_limits"], [])
         self.assertEqual(comparison["after"]["coverage"]["expected"], 2)
+
+    def test_declared_context_limits_preserve_verdicts_and_redact_all_values(self):
+        fields = ("environment_id", "role_id", "policy_id")
+        codes = ("environment_changed", "role_changed", "policy_changed")
+        self.before["comparison_context"] = {key: "private-baseline-canary" for key in fields}
+        baseline = compare_assessments(self.before, self.after)["findings"]
+        for changed in product((False, True), repeat=len(fields)):
+            with self.subTest(changed=changed):
+                self.after["comparison_context"] = {
+                    key: "private-followup-canary" if differs else "private-baseline-canary"
+                    for key, differs in zip(fields, changed)
+                }
+                report = compare_assessments(self.before, self.after, require_context=True)
+                self.assertEqual(report["comparison_limits"], [
+                    code for code, differs in zip(codes, changed) if differs
+                ])
+                self.assertEqual(report["findings"], baseline)
+                self.assertNotIn("canary", json.dumps(report))
+
+    def test_context_absence_is_distinct_from_a_declared_change(self):
+        self.assertEqual(compare_assessments(self.before, self.after)["comparison_limits"], [])
+        self.assertEqual(
+            compare_assessments(self.before, self.after, require_context=True)["comparison_limits"],
+            ["comparison_context_missing"],
+        )
+        self.after["coverage"]["stop_reason"] = "time_limit"
+        context = {"environment_id": "dev", "role_id": "visitor", "policy_id": "p1"}
+        for record in (self.before, self.after):
+            with self.subTest(record=record["run_id"]):
+                record["comparison_context"] = context
+                self.assertEqual(compare_assessments(self.before, self.after)["comparison_limits"],
+                                 ["after_coverage_incomplete", "comparison_context_missing"])
+                del record["comparison_context"]
+
+    def test_rejects_ambiguous_or_malformed_declared_context(self):
+        context = {"environment_id": "dev", "role_id": "role", "policy_id": "p1"}
+        for value in (
+            None, [], {}, {"environment_id": "dev"}, {**context, "build_id": "rev"},
+            {**context, "role_id": "role\n"}, {**context, "environment_id": False},
+            {**context, "role_id": "a" * 129}, {**context, "policy_id": ""},
+        ):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.before["comparison_context"] = value
+                compare_assessments(self.before, self.after)
 
     def test_flags_a_change_between_recorded_capture_and_manual_evidence(self):
         raw = archive(entry())

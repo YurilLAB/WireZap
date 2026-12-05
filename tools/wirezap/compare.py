@@ -15,12 +15,17 @@ def main(argv=None):
     parser.add_argument("after", type=Path, help="private follow-up assessment JSON")
     parser.add_argument("--before-har", type=Path, help="baseline HAR when required by the record")
     parser.add_argument("--after-har", type=Path, help="follow-up HAR when required by the record")
+    parser.add_argument(
+        "--require-context", action="store_true",
+        help="flag missing environment, role, and rule policy declarations even on legacy runs",
+    )
     args = parser.parse_args(argv)
     try:
         result = compare_assessments(
             read_record(args.before), read_record(args.after),
             before_har=read_har(args.before_har) if args.before_har is not None else None,
             after_har=read_har(args.after_har) if args.after_har is not None else None,
+            require_context=args.require_context,
         )
     except (OSError, ValueError, RecursionError, OverflowError):
         print("Invalid WireZap comparison input.", file=sys.stderr)

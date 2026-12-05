@@ -8,6 +8,7 @@ The current priorities are a reproducible Linux preview, clear evidence of which
 
 ## Table of contents
 
+- [Priorities from the Burp Suite Professional comparison](#priorities-from-the-burp-suite-professional-comparison)
 - [Repository and release baseline](#repository-and-release-baseline)
 - [Architecture and engineering priorities](#architecture-and-engineering-priorities)
   - [Proxy, API, and certificate boundaries](#proxy-api-and-certificate-boundaries)
@@ -34,6 +35,20 @@ The current priorities are a reproducible Linux preview, clear evidence of which
 - [Preview inputs and verification](#preview-inputs-and-verification)
   - [Local crawler and validation results](#local-crawler-and-validation-results)
 
+## Priorities from the Burp Suite Professional comparison
+
+Burp Professional gives reviewers the first path the crawler discovered to a location. Its Organizer lets analysts share selected HTTP messages. ZAP already has a browser-aware Client Spider, configurable reports and alert review. For WireZap, the immediate questions are what one run actually observed, what a developer needs to review a finding, and when an apparent improvement came from a change in test conditions. The comparison used published product documentation. A licensed, same-fixture assessment of Burp and WireZap remains pending. [Desktop workflow comparison](burp-professional-comparison.md), [browser evidence plan](browser-evidence-plan.md)
+
+| Priority | Status | Deliverable and next acceptance check |
+| --- | --- | --- |
+| Explain coverage of modern websites | In progress | Record HTTP responses and visible screens separately. A cached shell may serve two fragment screens, and a prefetched response may never become visible. Bind future observations to the actual engine, run, navigation and role. Verify a wrong role, expired session and background tab before using these counts in reports. |
+| Hand one finding to a developer | In progress | The local issue draft includes the selected finding, rule, recorded verdict and run coverage. Test analyst handoffs with labeled cases, including negative and inconclusive outcomes. Persistent decisions and tracker delivery have separate acceptance checks. [Draft guide](assessment-evidence.md#draft-a-finding-for-a-teammate) |
+| Compare runs under known conditions | In progress | Reviewers can require matching declarations for environment, role and rule policy. Missing declarations or differences produce fixed review codes without exporting private labels. Collection and independent validation of these declarations remain open. [Comparison guide](assessment-evidence.md#compare-two-assessment-runs) |
+| Keep HTTP evidence reliable across releases | In progress | The packaged daemon fixture checks genuine empty responses, ordinary missing bodies, a created resource, redirection and stale capture data. CI runs the captured-evidence check in a network namespace with loopback only. Packaged browser and authenticated coverage remain separate gates. |
+| Preserve a team's review decision | Pending | Persist decisions against a finding and assessment. Reopen the same history after a regression. Require stale edits to fail visibly and repeated submissions to be safe before connecting a tracker. |
+
+Two fixtures put the coverage problem in concrete terms. The pinned ZAP Client Map exporter produced four nodes for two in-scope URLs and included an out-of-context parent's label. In Firefox 153.0, one HTTP 200 shell produced both expected screens in one run and only one screen in the negative control. A shared report needs separate counts for verified responses and observed screens, and a private record of which run and role supplied them. The browser fixture is runnable today. Product collection and a licensed Burp comparison are still pending. [Fixture and acceptance criteria](browser-evidence-plan.md#delivery-and-validation)
+
 ## Repository and release baseline
 
 | Area | Result |
@@ -45,7 +60,7 @@ The current priorities are a reproducible Linux preview, clear evidence of which
 | Container build | The inherited Stable and Bare Dockerfiles download upstream's stable Linux archive and refresh add-ons from the Marketplace at build time. Fork images need to consume the fork's staged bundle. The Stable Docker build also expects a Webswing secret. |
 | GitHub publishing | The current fork guards upstream publication jobs by repository. Java CI validates builds on Java 17 and 21. Own publication destinations and credentials are a future release task. |
 
-[Fork commit](https://github.com/YurilLAB/zaproxy/commit/3a1fd80cfc255a67007a902e9ef9fb3ed97d5b6c), [Java CI](https://github.com/YurilLAB/zaproxy/actions/runs/47452309097), [CodeQL](https://github.com/YurilLAB/zaproxy/actions/runs/47452309124), [Upstream stable release](https://github.com/zaproxy/zaproxy/releases/tag/v2.17.1), [Fork add-on manifest](https://github.com/YurilLAB/zaproxy/blob/3a1fd80cfc255a67007a902e9ef9fb3ed97d5b6c/zap/src/main/main-add-ons.yml), [Initial fork validation](https://github.com/YurilLAB/zaproxy/blob/3a1fd80cfc255a67007a902e9ef9fb3ed97d5b6c/docs/validation.md)
+[Fork commit](https://github.com/YurilLAB/WireZap/commit/3a1fd80cfc255a67007a902e9ef9fb3ed97d5b6c), [Java CI](https://github.com/YurilLAB/WireZap/actions/runs/47452309097), [CodeQL](https://github.com/YurilLAB/WireZap/actions/runs/47452309124), [Upstream stable release](https://github.com/zaproxy/zaproxy/releases/tag/v2.17.1), [Fork add-on manifest](https://github.com/YurilLAB/WireZap/blob/3a1fd80cfc255a67007a902e9ef9fb3ed97d5b6c/zap/src/main/main-add-ons.yml), [Initial fork validation](https://github.com/YurilLAB/WireZap/blob/3a1fd80cfc255a67007a902e9ef9fb3ed97d5b6c/docs/validation.md)
 
 ## Architecture and engineering priorities
 
@@ -200,16 +215,16 @@ The verified upstream 2.17.1 Linux archive shipped AJAX Spider and the standalon
 | --- | --- | --- | --- |
 | 0. Establish WireZap CI | **In progress** | Extend the existing Java 17 and 21 build checks with a portable Linux archive and fresh-profile startup gate. Separate validation from publishing. | Both CI matrix jobs pass on the new changes and the Linux gate checks the generated archive. Publication jobs use WireZap destinations and explicit triggers. |
 | 1. Ship a packaging preview | **In progress** | Validate the WireZap portable Linux archive built from the current fork source and pinned manifest. Build any headless image from the same staged inventory. Evaluate SSE and image privacy separately. | The first launch loads the expected add-ons with outbound access blocked. Publish inventory and checksum with the archive. Pass listener, certificate, session reset, proxy, and add-on smoke checks. |
-| 2. Make assessment results trustworthy | **In progress** | The offline evaluator, finding classifier, shareable export, and comparison of recorded runs are implemented and tested locally. Connect the crawler and authentication workflows to evidence collection, and add review history and issue drafts. | The SPA, two-role app, and API fixtures pass. Tests distinguish reached, verified, and inconclusive outcomes, block unapproved fixture requests, and confirm redaction and stable finding IDs across exports. |
+| 2. Make assessment results trustworthy | **In progress** | The offline evaluator, finding classifier, shareable export, and comparison of recorded runs are implemented and tested locally. Connect the crawler and authentication workflows to evidence collection, and connect the local issue draft to a durable review history. | The SPA, two-role app, and API fixtures pass. Tests distinguish reached, verified, and inconclusive outcomes, block unapproved fixture requests, and confirm redaction and stable finding IDs across exports. |
 | 3. Broaden distribution and maintain compatibility | **Pending** | Expand to Windows/macOS portable packages and multi-architecture containers. Add native installers after signing and packaging are verified. Compare upstream fixes at each stable update and review new add-on versions independently. | Each supported artifact has a verified inventory, checksum and dependency/SBOM record, an upgrade test from a previous release, and a documented rollback to a known artifact. |
 
 On first launch, present the local proxy and let the user choose the inspection profile. Give automatic authentication requests, crawler traffic, and active scans explicit entry points. Preserve API authentication, keep fixture evidence synthetic, and identify WireZap downloads clearly alongside upstream attribution.
 
 Build-only CI includes an archive smoke test. Use a fresh ZAP home, compare installed IDs and versions with the expected inventory, and retain the startup log and checksum in the job output. Measure archive size, fresh-profile startup, and memory against stock 2.17.1 before promoting the preview. Label the cache conditions and memory sampling interval when recording results.
 
-The offline workflow checks browser readiness, route evidence, and finding verification prerequisites. Stable finding identifiers support comparisons between runs. Use these results to build the team bundle and issue draft before adding tracker synchronization.
+The offline workflow checks browser readiness, route evidence, and finding verification prerequisites. Stable finding identifiers support comparisons between runs. The local issue draft uses the same results. Durable review decisions and tracker synchronization follow.
 
-[Upstream Java CI](https://github.com/YurilLAB/zaproxy/blob/c59b316f021dc68a9e733a0903721b7c05864ed8/.github/workflows/ci.yml), [Automation Framework](https://www.zaproxy.org/docs/automate/automation-framework/), [ZAP API security defaults](https://www.zaproxy.org/faq/why-is-an-api-key-required-by-default/), [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
+[Upstream Java CI](https://github.com/YurilLAB/WireZap/blob/c59b316f021dc68a9e733a0903721b7c05864ed8/.github/workflows/ci.yml), [Automation Framework](https://www.zaproxy.org/docs/automate/automation-framework/), [ZAP API security defaults](https://www.zaproxy.org/faq/why-is-an-api-key-required-by-default/), [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
 
 ### Status and acceptance
 
@@ -223,6 +238,8 @@ The offline workflow checks browser readiness, route evidence, and finding verif
 
 Each phase has its own exit criteria. Passing a local check advances that item and leaves broader browser, hosted CI, or release criteria open where they still need evidence.
 
+The [December validation record](roadmap-status.md#december-evidence-and-handoff-checks) lists the new isolated daemon fixture, source builds, independent review of the pinned Client Map exporter, and the exact test and fuzz coverage for the assessment and handoff changes.
+
 ### Build and package validation
 
 | Check | Status | Evidence |
@@ -234,7 +251,7 @@ Each phase has its own exit criteria. Passing a local check advances that item a
 | Current local Java 17 build and package verification | Tested and validated | `assemble`, `check`, and `:zap:verifyLinuxPackage` passed using the verified pins and cached dependencies. The core and bundle tests ran again. Test output recorded 2,776 core tests passed, 4 skipped, and 136 bundle tests passed. |
 | Current local Java 21 tests and package verification | Tested and validated | A verified Temurin 21 JDK compiled the current sources, then ran the core and bundle suites in fresh JVMs under the ordinary user. Results were 2,776 core tests passed, 4 skipped, and 136 bundle tests passed. `:zap:verifyLinuxPackage` passed using the pinned local add-ons. |
 | Download and manifest updates | Tested and validated | Real fetch, wrong digest, cleanup, retry, malformed manifest, and catalogue update checks passed. The unchanged official catalogue yielded all 55 existing pin values. |
-| Hosted CI and preview release | In progress | The new workflow and smoke script were checked locally. Hosted runs of these changes and release preparation remain open. The local footprint and startup checks are tracked below. |
+| Hosted CI and preview release | In progress | GitHub Java CI and CodeQL passed for the published packaging and assessment changes at `4d158f4`. This iteration adds an isolated HTTP evidence check. Signing, release preparation and publication remain open. [Java CI](https://github.com/YurilLAB/WireZap/actions/runs/47476683788), [CodeQL](https://github.com/YurilLAB/WireZap/actions/runs/47476683752) |
 | Byte-for-byte archive reproducibility and component SBOM | In progress | The Java dependency BOM includes a generated timestamp and serial number. The add-on hash inventory establishes exact inputs. Record the embedded components and verify reproducible whole archives separately. |
 
 The previous iteration's validated Java 17 artifact was `ZAP_2.18.0-SNAPSHOT_Linux.tar.gz` with SHA-256 `4396fe6ae8f929a830b4f8db1ee080b33e560ba252f0ec8cb44ed25df611105c`. Its tar passed an independent check for unique paths, the launcher, and both third-party notice files. CI keeps the package inventory test separate from browser and detection tests.
@@ -286,7 +303,7 @@ Two separate confirmation pairs used opposite launch orders and yielded startup 
 
 ### Offline assessment tooling
 
-The restored checkout starts from fork commit `3a1fd80` and includes the Linux archive verifier, verified downloads, and loopback startup check. The build-only CI workflow also includes the offline assessment tests. Hosted execution of these changes is still in progress.
+Published commit `4d158f4` added the Linux archive verifier, verified downloads, loopback startup check and offline assessment tests on top of `3a1fd80`. GitHub Java CI passed on Java 17 and 21, and CodeQL passed for that revision.
 
 The restored package checks passed locally on Java 17. The current Linux tar matched all 53 pins and independently matched the expected launcher and third-party notices. Its fresh profile installed all 53 add-ons and shut down cleanly. The normal Gradle build, tests, and archive verification passed. Negative tests confirmed the verifier rejected altered, missing, and duplicate add-on entries. The source-built tar's SHA-256 for this iteration is `7c2604d8e242afb405904311685760d7a35460997ceb6222a544f3826f85b5cf`.
 
@@ -313,7 +330,7 @@ The `--har` option checks the supplied archive digest, exact declared request me
 | Live export and offline evaluation | Tested and validated | A fresh profile on the source-built Java 17 Linux daemon loaded all 53 add-ons and exported eight loopback fixture requests. The evaluator verified two of seven expected routes. A 200 sign-in page, 302, 503, 206, and a changed query stayed unverified. A modified capture was rejected, the summary omitted synthetic private data, and the daemon shut down cleanly. |
 | Client Spider evidence and authenticated coverage | In progress | The daemon test used ordinary fixture requests through the loopback proxy. A Client Spider browser run, its identity and readiness observations, and packaged browser validation remain open. |
 | Local Chrome Client Spider comparison | Not completed | The workspace could not launch Chrome in the earlier fixture. A browser-capable environment and actual fixture requests are needed before comparing Chrome coverage. |
-| Bodyless HAR exports without explicit content | Pending | ZAP can omit the captured text when a response has no Content-Type. The evaluator leaves that route unverified. Investigate what recorded fields can independently prove an empty response. [ZAP HAR exporter](https://github.com/YurilLAB/zaproxy/blob/3a1fd80cfc255a67007a902e9ef9fb3ed97d5b6c/zap/src/main/java/org/zaproxy/zap/utils/HarUtils.java#L321-L348) |
+| Bodyless HAR exports and created resources | Tested and validated | A real daemon export supplied two zero sizes and omitted text for HEAD, 204, 205 and ordinary empty GET 200. WireZap verified the first three and kept the GET unverified. A POST returning 201 with a corroborated Location and expected body verified the original request. A redirect, stale digest and inconsistent size fixtures remained ineligible. [Evidence guide](assessment-evidence.md#route-evidence-from-a-recorded-har) |
 
 ### Private route diagnostics
 
@@ -333,7 +350,7 @@ The file retains the private route identifiers and coverage blockers. Keep it wi
 
 The comparison reads two distinct runs from the same project and produces a shareable view of coverage and finding evidence. It uses the same checks as the individual assessment reports. A finding appears under its stable identifier with a separate value for each run. An absent entry stays absent. A recorded negative verification remains visible as `did_not_reproduce`.
 
-Coverage and comparison limits help reviewers spot changes in the input conditions. The comparison uses the recorded route inventory, authentication requirement, evidence source, and request rules where available. Check the actual build, policy, scope, and identity before drawing a conclusion about a fix.
+Coverage and comparison limits help reviewers spot changes in the input conditions. The comparison uses the recorded route inventory, authentication requirement, evidence source and request rules. Optional private context labels expose changes in deployment environment, intended role or rule policy. Check the actual build, policy, scope, and identity before drawing a conclusion about a fix.
 
 | Work item | Status | Acceptance criteria |
 | --- | --- | --- |
@@ -381,4 +398,4 @@ The figures below are single runs against a six-route loopback fixture using ZAP
 
 The Chrome for Testing launch preflight failed with a workspace socket permission error. Despite this, both Chrome Client Spider plans exited successfully and the fixture logged zero requests. This demonstrates why WireZap should gate crawl success on a working browser and observed coverage. These trials did not compare supported Chrome coverage, authenticated navigation, or performance under load.
 
-The separate rule `10021` fixture verified the alert-present baseline and the two alert-absent outcomes with different HTTP results. Local verification and shareable JSON are available in the working checkout. Persistent team histories and browser-collected comparisons remain planned.
+The separate rule `10021` fixture verified the alert-present baseline and the two alert-absent outcomes with different HTTP results. Local verification and shareable JSON shipped in fork commit `4d158f4`. Persistent team histories and browser-collected comparisons remain planned.

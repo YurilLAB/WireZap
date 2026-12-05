@@ -16,7 +16,7 @@ _VERIFICATION_STATES = frozenset(
 _SEVERITIES = frozenset({"info", "low", "medium", "high"})
 
 
-def _selector(value, field, *, optional=False):
+def validate_selector(value, field, *, optional=False):
     if type(value) is str and ((optional and value == "") or _SELECTOR.fullmatch(value)):
         return value
     raise ValueError(f"{field} must be a valid opaque identifier")
@@ -66,12 +66,12 @@ def _finding_reference(project_id, finding, rule_id):
     identity = [
         "wirezap-finding-v1",
         project_id,
-        _selector(finding.get("target_id"), "target_id"),
+        validate_selector(finding.get("target_id"), "target_id"),
         rule_id,
-        _selector(finding.get("variant", ""), "variant", optional=True),
+        validate_selector(finding.get("variant", ""), "variant", optional=True),
         method,
-        _selector(finding.get("route_id"), "route_id"),
-        _selector(finding.get("input_id", ""), "input_id", optional=True),
+        validate_selector(finding.get("route_id"), "route_id"),
+        validate_selector(finding.get("input_id", ""), "input_id", optional=True),
     ]
     return _reference("wz1", identity)
 
@@ -79,9 +79,9 @@ def _finding_reference(project_id, finding, rule_id):
 def _finding_summary(project_id, run_id, finding):
     if type(finding) is not dict:
         raise ValueError("each finding must be an object")
-    if _selector(finding.get("project_id"), "finding project_id") != project_id:
+    if validate_selector(finding.get("project_id"), "finding project_id") != project_id:
         raise ValueError("finding does not belong to the requested project")
-    if _selector(finding.get("run_id"), "finding run_id") != run_id:
+    if validate_selector(finding.get("run_id"), "finding run_id") != run_id:
         raise ValueError("finding does not belong to the requested run")
 
     verification = finding.get("verification")
@@ -106,8 +106,8 @@ def build_report(project_id: str, run_id: str, coverage: dict, findings: list[di
     Selectors are caller-supplied opaque keys rather than URLs or captured text.
     The result contains no supplied selectors, raw reasons or HTTP observations.
     """
-    _selector(project_id, "project_id")
-    _selector(run_id, "run_id")
+    validate_selector(project_id, "project_id")
+    validate_selector(run_id, "run_id")
     if type(findings) is not list or len(findings) > _MAX_FINDINGS:
         raise ValueError("findings must be a list of at most 10000 entries")
 

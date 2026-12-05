@@ -1,5 +1,6 @@
 """Optional structured Atheris check for offline finding comparisons."""
 
+import hashlib
 import json
 import sys
 
@@ -9,13 +10,45 @@ with atheris.instrument_imports():
     from tools.wirezap.comparison import compare_assessments
 
 
+def captured_routes(source, inventory):
+    """Generate one recorded GET and independently label which route rule can match."""
+    origin = "https://private-fixture.invalid/"
+    request_url = origin + source.PickValueInList(["a", "b"])
+    request_body = source.PickValueInList(["private-body-a", "private-body-b"])
+    status = source.PickValueInList([200, 201, 206, 226, 304])
+    entry = {
+        "request": {"method": "GET", "url": request_url},
+        "response": {"status": status, "content": {"text": request_body}},
+    }
+    raw = json.dumps({"log": {"version": "1.2", "entries": [entry]}}).encode()
+    method = source.PickValueInList(["GET", "HEAD"])
+    url = origin + source.PickValueInList(["a", "b"])
+    body = source.PickValueInList(["private-body-a", "private-body-b"])
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    rule = {"route_id": inventory[0], "url": url, "method": method, "body_sha256": digest}
+    rules = [rule]
+    # The other route has no matching request; its existence changes the declared inventory.
+    for other in inventory[1:]:
+        rules.append({**rule, "route_id": other, "url": origin + other})
+    reached = method == "GET" and url == request_url and body == request_body and status in (200, 201)
+    fingerprint = {r["route_id"]: (r["method"], r["url"], body) for r in rules}
+    if source.ConsumeBool():
+        for item in rules:
+            item["body_sha256"] = item["body_sha256"].upper()
+        rules.reverse()
+    return raw, {"routes": rules, "sha256": hashlib.sha256(raw).hexdigest()}, reached, fingerprint
+
+
 def assessment(source, side):
     identity = {"project_id": "private-project-canary", "run_id": f"private-{side}-canary"}
     browser_ready = source.ConsumeBool()
     extension_ready = source.ConsumeBool()
     authenticated = source.ConsumeBool()
     needs_auth = source.PickValueInList([None, True, False])
-    inventory = source.PickValueInList([["private-route-canary"], ["extra", "private-route-canary"]])
+    inventory = source.PickValueInList([
+        ["private-route-canary"], ["private-alt-canary"],
+        ["private-route-canary", "extra"], ["extra", "private-route-canary"],
+    ])
     verified_route = source.ConsumeBool()
     exhausted = source.ConsumeBool()
     findings = []
@@ -58,23 +91,50 @@ def assessment(source, side):
     }
     if needs_auth is not None:
         record["coverage"]["authentication_required"] = needs_auth
+    if source.ConsumeBool():
+        record["comparison_context"] = {
+            key: source.PickValueInList([f"private-{key}-A", f"private-{key}-B"])
+            for key in ("environment_id", "role_id", "policy_id")
+        }
+    scope = set(inventory)
+    raw, fingerprint = None, None
+    if source.ConsumeBool():
+        raw, record["har"], reached, fingerprint = captured_routes(source, inventory)
+        del record["coverage"]["observations"]
+    else:
+        reached = verified_route and "private-route-canary" in scope
     complete = (
-        all((browser_ready, extension_ready, exhausted, verified_route))
+        all((browser_ready, extension_ready, exhausted, reached))
         and len(inventory) == 1
         and (needs_auth is False or needs_auth is True and authenticated)
     )
     coverage = {
-        "expected": len(inventory), "reached": int(verified_route),
+        "expected": len(inventory), "reached": int(reached),
         "status": "complete" if complete else "incomplete",
     }
-    return record, expected, coverage
+    return record, expected, coverage, raw, fingerprint
 
 
 def fuzz_comparison(data):
     source = atheris.FuzzedDataProvider(data)
-    before, earlier, before_coverage = assessment(source, "before")
-    after, later, after_coverage = assessment(source, "after")
-    result = compare_assessments(before, after)
+    before, earlier, before_coverage, before_har, before_rules = assessment(source, "before")
+    after, later, after_coverage, after_har, after_rules = assessment(source, "after")
+    required = source.ConsumeBool()
+    options = {"before_har": before_har, "after_har": after_har, "require_context": required}
+    if source.ConsumeIntInRange(0, 7) == 7:
+        record = source.PickValueInList([before, after])
+        context = {"role_id": "viewer", "environment_id": "test", "policy_id": "one"}
+        record["comparison_context"] = source.PickValueInList([
+            None, [], {}, {"role_id": "viewer"}, {**context, "unrecognized": True},
+            {**context, "role_id": "private fixture"}, {**context, "environment_id": True},
+            {**context, "policy_id": "p" * 129},
+        ])
+        try:
+            compare_assessments(before, after, **options)
+        except ValueError:
+            return
+        raise AssertionError("A comparison accepted malformed declared context")
+    result = compare_assessments(before, after, **options)
     assert result["before"]["assessment_id"] != result["after"]["assessment_id"]
     assert result["before"]["coverage"] == before_coverage
     assert result["after"]["coverage"] == after_coverage
@@ -86,7 +146,26 @@ def fuzz_comparison(data):
     limits = set(result["comparison_limits"])
     assert ("finding_set_changed" in limits) == (earlier.keys() != later.keys())
     assert len(limits) == len(result["comparison_limits"])
-    assert ("route_inventory_changed" in limits) == (before_coverage["expected"] != after_coverage["expected"])
+    inventory_changed = set(before["coverage"]["expected_routes"]) != set(after["coverage"]["expected_routes"])
+    assert ("route_inventory_changed" in limits) == inventory_changed
+    assert ("evidence_source_changed" in limits) == ((before_har is None) != (after_har is None))
+    same_capture = before_har is not None and before_har == after_har
+    assert ("har_capture_reused" in limits) == same_capture
+    changed_rules = False
+    if before_rules is not None and after_rules is not None:
+        shared = before_rules.keys() & after_rules.keys()
+        changed_rules = any(before_rules[route] != after_rules[route] for route in shared)
+    assert ("har_route_rules_changed" in limits) == changed_rules
+    earlier_context, later_context = before.get("comparison_context"), after.get("comparison_context")
+    paired = earlier_context is not None and later_context is not None
+    missing = not paired and (required or earlier_context is not None or later_context is not None)
+    assert ("comparison_context_missing" in limits) == missing
+    for field, flag in (
+        ("environment_id", "environment_changed"),
+        ("role_id", "role_changed"),
+        ("policy_id", "policy_changed"),
+    ):
+        assert (flag in limits) == (paired and earlier_context[field] != later_context[field])
     before_auth = before["coverage"].get("authentication_required")
     after_auth = after["coverage"].get("authentication_required")
     auth_unknown = before_auth is None or after_auth is None

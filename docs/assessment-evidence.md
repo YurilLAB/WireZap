@@ -12,9 +12,11 @@ WireZap reads a private record of an assessment and writes a JSON summary for sh
 - [Private route diagnostics](#private-route-diagnostics)
 - [Shareable output](#shareable-output)
 - [Compare two assessment runs](#compare-two-assessment-runs)
+- [Draft a finding for a teammate](#draft-a-finding-for-a-teammate)
 - [Live loopback check](#live-loopback-check)
 - [Optional HAR fuzz check](#optional-har-fuzz-check)
 - [Optional comparison fuzz check](#optional-comparison-fuzz-check)
+- [Optional issue draft fuzz check](#optional-issue-draft-fuzz-check)
 
 ## Run the evidence check
 
@@ -133,7 +135,8 @@ Omit `coverage.observations` and add a top-level `har` object to the record. Rep
 
 - The HAR file is limited to 16 MiB. Its digest covers the exact exported bytes. Record the digest when you capture the evidence and keep both inputs private. The digest links the report input to those bytes. The recorder still establishes which run produced them.
 - Supply one rule per expected route using the exact captured method and URL, including the query when present. Use unique route IDs and unique method and URL pairs. Get expected body digests from a known-good response for the intended fixture and identity. For HAR text, hash the text encoded as UTF-8. For base64, hash the decoded bytes. HAR text may already represent a decoded HTTP body. [HAR 1.2 specification](https://w3c.github.io/web-performance/specs/HAR/Overview.html)
-- A route counts once if the same captured request has the expected body and a successful response with no redirect. HTTP 206 partial responses and 226 delta responses are excluded. A nonempty body on a `HEAD` response or HTTP 204 or 205 response leaves the route unverified. A bodyless response can verify when the capture explicitly represents the empty body and the rule uses the empty-body digest. When ZAP omits captured text for a response with no Content-Type, the route reports `body_missing`. [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#name-head), [ZAP HAR exporter](https://github.com/YurilLAB/zaproxy/blob/3a1fd80cfc255a67007a902e9ef9fb3ed97d5b6c/zap/src/main/java/org/zaproxy/zap/utils/HarUtils.java#L321-L348)
+- A route counts once when a matching request carries a qualifying successful response and the expected body. A partial (206) or delta (226) response is insufficient. A HEAD, 204 or 205 response can match the empty-body digest when the capture shows an empty body. If ZAP omits the text, both the recorded content size and transfer body size must be zero. Contradictory sizes disqualify the entry. The Content-Length header on HEAD can describe the corresponding GET representation. For an ordinary GET returning 200 with omitted text, the body stays unknown even when both sizes are zero. [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#name-head), [ZAP HAR exporter](../zap/src/main/java/org/zaproxy/zap/utils/HarUtils.java)
+- A successful 201 Created can include a Location identifying the new resource. ZAP copies this into the HAR `redirectURL` field. For a populated field on 201, WireZap checks for one matching Location header and a relative or HTTP(S) reference, then checks the response body for the original request. Ambiguous values, including a literal comma that could join two headers, remain unverified. No visit is credited to the created resource. [HTTP Location semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.2)
 - Browser readiness, required authentication, normal termination, and finding evidence still need their own observations. HAR input only establishes qualifying route visits. The command reads the export locally without replaying its requests.
 
 ## Private route diagnostics
@@ -204,8 +207,24 @@ The JSON comparison has schema version 1, a `before` and `after` assessment iden
 | `har_route_rules_changed` | At least one route present in both HAR inventories changed its expected request method, URL, or body digest. |
 | `har_capture_reused` | The validated HAR inputs have the same SHA-256 digest. Confirm which run produced the capture. |
 | `finding_set_changed` | At least one finding identity appears in only one run. |
+| `comparison_context_missing` | Only one run declares its comparison context, or context was required and neither run declares it. |
+| `environment_changed`, `role_changed`, `policy_changed` | The runs declare different environments, roles or rule policies. Each difference has its own code. A mismatch preserves both finding verdicts for review. |
 
 An expected body change between builds can trigger a comparison limit. Keep both input records and their captures private so reviewers can resolve those differences. Share `comparison.json` for a review of the recorded results.
+
+For a review that depends on testing under the same conditions, add this top-level field to **each private assessment** and run the comparison with `--require-context`.
+
+```json
+{
+  "comparison_context": {
+    "environment_id": "staging",
+    "role_id": "reader",
+    "policy_id": "standard_v2"
+  }
+}
+```
+
+Choose stable opaque labels for the deployment environment, the intended role and the exact rule configuration. All three fields are required when the object is present. The comparison checks the declarations literally and only exports fixed difference codes. A matching label is a recorder assertion. Verify the actual role, build revision, configuration and scope against the private evidence before closing a finding. With legacy records that both omit this object, the default command retains its original behavior.
 
 | Exit code | Result |
 | --- | --- |
@@ -213,6 +232,16 @@ An expected body change between builds can trigger a comparison limit. Keep both
 | 1 | Input or validation failed. This includes mixed projects, duplicate run identifiers, and missing or invalid HAR input. |
 | 2 | The command arguments were invalid. |
 | 3 | The comparison was written with at least one comparison limit or an inconclusive finding. |
+
+## Draft a finding for a teammate
+
+Choose the full `finding_id` from the [shareable summary](#shareable-output) and pass it with the same private inputs. Use `--har capture.har` when the record declares a capture.
+
+```sh
+python3 -m tools.wirezap.draft assessment.json --finding "$finding_id" > issue-draft.txt
+```
+
+The text names the finding and assessment, gives the rule, severity, recorded verdict and run coverage, and suggests what the reviewer should check. A negative verdict prompts review of the earlier evidence. The command only writes the local draft to standard output. It sends no HTTP messages or tickets. An incomplete run or inconclusive selected finding produces a draft and exit code 3. Code 0 means the selected evidence is determinate and the run coverage is complete. Code 1 means the input failed validation or the selected finding was absent. Argument errors return 2.
 
 ## Live loopback check
 
@@ -239,17 +268,26 @@ Run the offline unit and CLI tests from the repository root before a fuzz check.
 python3 -m unittest discover -s tests -p 'test_wirezap_*.py'
 ```
 
-With Atheris installed in a Python environment, run the coverage-guided target from the repository root. Seed a scratch directory with small synthetic HARs, including valid text and base64 responses for `GET https://fixture.invalid/start` with the body `expected fixture`. The target binds each mutation to its own file digest and checks that every positive result has corroborating evidence.
+With Atheris installed, use a writable scratch corpus for each mode. Seed raw mode with small synthetic HARs, including text and base64 responses for `GET https://fixture.invalid/start` with the body `expected fixture`. Structured mode generates labeled responses and checks which visits should count, including cases where the exporter omits the body.
 
 ```sh
 PYTHONPATH=. python3 tests/fuzz_wirezap_har.py -runs=100000 -max_len=4096 -seed=6021 /path/to/synthetic-har-corpus
+PYTHONPATH=. python3 tests/fuzz_wirezap_har.py --structured -runs=100000 -max_len=256 -seed=6022 /path/to/structured-corpus
 ```
 
 ## Optional comparison fuzz check
 
-With Atheris installed, run the comparison target from the repository root. It generates pairs of synthetic assessment records and checks coverage, verdicts, and privacy against independent expectations. Use a scratch corpus because the fuzz runner writes new cases to it.
+The comparison target mixes manual and recorded evidence, reused captures, mismatched role, environment and policy labels, and changes in finding identity. It checks coverage, verdicts, comparison limits and privacy against independent expectations.
 
 ```sh
 PYTHONPATH=. python3 tests/fuzz_wirezap_comparison.py -runs=250000 -max_len=256 \
   -seed=1151962 /path/to/synthetic-corpus
+```
+
+## Optional issue draft fuzz check
+
+The draft target varies the selected finding and its recording. It checks the displayed verdict and coverage limits, omits private input and neighboring findings, and exercises invalid selections.
+
+```sh
+PYTHONPATH=. python3 tests/fuzz_wirezap_draft.py -runs=100000 -max_len=256 -seed=6023 /path/to/draft-corpus
 ```

@@ -121,6 +121,26 @@ class ComparisonCommandTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, b"")
 
+    def test_require_context_and_private_declarations(self):
+        self.write_records()
+        result = self.compare("--require-context")
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(json.loads(result.stdout)["comparison_limits"], ["comparison_context_missing"])
+        context = {"environment_id": "qa", "role_id": "reader", "policy_id": "fixture-policy"}
+        self.before["comparison_context"] = context
+        self.after["comparison_context"] = {**context, "role_id": "canary-owner"}
+        self.write_records()
+        result = self.compare()
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(json.loads(result.stdout)["comparison_limits"], ["role_changed"])
+        self.assertNotIn(b"canary-owner", result.stdout + result.stderr)
+        self.after["comparison_context"] = context.copy()
+        self.write_records()
+        self.assertEqual(self.compare("--require-context").returncode, 0)
+        self.after["comparison_context"]["role_id"] = "private@example.invalid"
+        self.write_records()
+        self.assert_invalid(self.compare("--require-context"))
+
 
 if __name__ == "__main__":
     unittest.main()

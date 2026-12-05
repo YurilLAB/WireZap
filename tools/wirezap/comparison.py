@@ -1,6 +1,34 @@
 """Compare two recorded WireZap assessments for an offline team review."""
 
 from .assessment import report_from_record
+from .report import validate_selector
+
+
+_CONTEXT_LIMITS = {
+    "environment_id": "environment_changed",
+    "role_id": "role_changed",
+    "policy_id": "policy_changed",
+}
+
+
+def _declared_context(record):
+    if "comparison_context" not in record:
+        return None
+    context = record["comparison_context"]
+    if not isinstance(context, dict) or context.keys() != _CONTEXT_LIMITS.keys():
+        raise ValueError("Invalid comparison context fields")
+    for key in _CONTEXT_LIMITS:
+        validate_selector(context[key], key)
+    return context
+
+
+def _context_limits(before, after, required):
+    earlier, later = _declared_context(before), _declared_context(after)
+    if earlier is None and later is None and not required:
+        return []
+    if earlier is None or later is None:
+        return ["comparison_context_missing"]
+    return [limit for key, limit in _CONTEXT_LIMITS.items() if earlier[key] != later[key]]
 
 
 def _har_rules(record):
@@ -50,12 +78,13 @@ def _finding_state(finding):
     return {"severity": finding["severity"], "verification": finding["verification"]}
 
 
-def compare_assessments(before, after, *, before_har=None, after_har=None):
+def compare_assessments(before, after, *, before_har=None, after_har=None, require_context=False):
     """Return a shareable comparison of two validated records from one project.
 
     An absent finding stays absent. Declared coverage and finding verdicts carry
     over from each report. Scope and coverage signals describe the records, and
-    callers still establish that the environment, identity, and work are comparable.
+    optional context labels describe declared conditions. Their provenance and
+    the real conditions of each run still require independent evidence.
     """
     before_report = report_from_record(before, har=before_har)
     after_report = report_from_record(after, har=after_har)
@@ -77,12 +106,14 @@ def compare_assessments(before, after, *, before_har=None, after_har=None):
             "after": _finding_state(after_finding),
         })
 
+    limits = _comparison_limits(
+        before, after, before_report, after_report, earlier.keys() != later.keys()
+    )
+    limits.extend(_context_limits(before, after, require_context))
     return {
         "schema_version": 1,
         "before": {key: before_report[key] for key in ("assessment_id", "coverage")},
         "after": {key: after_report[key] for key in ("assessment_id", "coverage")},
-        "comparison_limits": _comparison_limits(
-            before, after, before_report, after_report, earlier.keys() != later.keys()
-        ),
+        "comparison_limits": limits,
         "findings": findings,
     }

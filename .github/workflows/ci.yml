@@ -38,10 +38,31 @@ jobs:
       - run: ./gradlew assemble
       - run: ./gradlew check
       - name: Verify the Linux archive
+        id: linux_archive
         if: matrix.java == 17
-        run: ./gradlew :zap:verifyLinuxPackage
+        run: |
+          ./gradlew :zap:verifyLinuxPackage
+          archives=(zap/build/distributions/*_Linux.tar.gz)
+          [[ ${#archives[@]} -eq 1 && -f "${archives[0]}" ]]
+          checksum=$(sha256sum "${archives[0]}")
+          echo "sha256=${checksum%% *}" >> "$GITHUB_OUTPUT"
       - name: Verify installed add-ons from the Linux archive
         if: matrix.java == 17
         timeout-minutes: 3
         run: python3 .github/scripts/verify-linux-install.py zap/build/distributions/*_Linux.tar.gz
+      - name: Verify recorded HTTP evidence in an isolated network
+        if: matrix.java == 17
+        timeout-minutes: 3
+        env:
+          ARCHIVE_SHA256: ${{ steps.linux_archive.outputs.sha256 }}
+        run: |
+          # Create the network with host utilities, then run the checkout as the runner user.
+          sudo -n /usr/bin/unshare --net -- /bin/sh -ec '
+            /usr/sbin/ip link set lo up
+            exec "$@"
+          ' sh /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            --bounding-set=-all --no-new-privs /usr/bin/env -i HOME="$HOME" JAVA_HOME="$JAVA_HOME" \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 tests/with_loopback_only.py \
+            --inside "$(readlink /proc/self/ns/net)" /usr/bin/python3 tests/live_wirezap_har.py \
+            zap/build/distributions/*_Linux.tar.gz --sha256 "$ARCHIVE_SHA256"
       - run: xvfb-run -a ./gradlew :zap:testGui

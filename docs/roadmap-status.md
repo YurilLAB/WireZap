@@ -1,6 +1,6 @@
 # WireZap roadmap status
 
-The working changes started from fork commit `3a1fd80`. The initial bundle validation covers that baseline. [Fork commit](https://github.com/YurilLAB/zaproxy/commit/3a1fd80cfc255a67007a902e9ef9fb3ed97d5b6c), [initial bundle validation](validation.md)
+The first fork bundle was validated at `3a1fd80`. Commit `4d158f4` added the Linux archive and offline assessment checks. Each validation below describes the revision or fixture that was exercised. [Fork commit](https://github.com/YurilLAB/WireZap/commit/3a1fd80cfc255a67007a902e9ef9fb3ed97d5b6c), [initial bundle validation](validation.md)
 
 ## Table of contents
 
@@ -8,6 +8,7 @@ The working changes started from fork commit `3a1fd80`. The initial bundle valid
 - [Work items](#work-items)
 - [Acceptance checks still open](#acceptance-checks-still-open)
 - [Local validation](#local-validation)
+- [December evidence and handoff checks](#december-evidence-and-handoff-checks)
 - [Test artifact](#test-artifact)
 
 ## Status labels
@@ -24,30 +25,32 @@ The working changes started from fork commit `3a1fd80`. The initial bundle valid
 
 | Work item | Status | Evidence and remaining checks |
 | --- | --- | --- |
-| Build-only CI and Linux preview | In progress | The Java 17 and 21 test suites, package verification, and isolated Linux daemon smoke passed locally. Hosted execution, publication, and broader platform checks remain open. |
+| Build-only CI and Linux preview | In progress | The Java 17 and 21 test suites, package verification, and isolated Linux daemon smoke passed locally. Java CI and CodeQL also passed for the published baseline. Signing, publication and broader platform checks remain open. |
 | Local Linux preview startup and footprint | Completed | Verified the stock and WireZap archives, then completed six fresh-profile pairs and two confirmation pairs under loopback-only isolation. The roadmap records exact installed inventories, startup, memory, disk footprint, and shutdown data. |
 | Crawl readiness and route coverage | In progress | The offline evaluator checks intended route visits from private HAR exports. Full coverage also requires browser and extension readiness, confirmation of required login, and normal termination. The optional private diagnostics file explains route-level evidence gaps. Client Spider collection remains open. |
 | Finding accuracy | In progress | The offline verifier binds evidence to the finding context and requires the expected response, rule, and completed processing. The live assessment integration and analyst review workflow remain open. |
 | Private HAR diagnostics | Completed | The offline CLI writes a separate route evidence file with fixed reason codes. Regression tests, publication checks, and a packaged loopback capture passed. [Private route diagnostics](assessment-evidence.md#private-route-diagnostics) |
 | Shareable offline JSON summary | Completed | The offline CLI reports coverage totals and findings through an allowlist. Stable finding references, redaction, malformed input, and exit status checks passed. [Shareable output](assessment-evidence.md#shareable-output) |
 | Offline assessment comparison | Completed | The CLI compares two distinct recorded runs from one project. Offline tests and a packaged two-session capture passed for changed evidence conditions, absent findings, privacy, and stable result ordering. [Compare two assessment runs](assessment-evidence.md#compare-two-assessment-runs) |
-| Shared review history and issue synchronization | Pending | Define review history, export permissions, draft content, and retry behavior. |
+| Local single-finding handoff | Completed | The issue draft displays one finding and its evidence limits. Unit, CLI, fuzz and private-data checks passed. [Issue draft](assessment-evidence.md#draft-a-finding-for-a-teammate) |
+| Comparison of declared run conditions | Completed | The optional context and strict comparison mode flag a missing declaration or changed environment, role or policy. Actual browser identity and policy collection remain open. |
+| Shared review history and issue synchronization | Pending | Persist human decisions, reject stale edits and verify retry behavior before connecting a tracker. [Testable proposals](burp-professional-comparison.md#planned-improvements-and-acceptance-checks) |
 | Preview signing, upgrade, and full packaged-component SBOM | Pending | The remaining release work includes signing, upgrade and rollback, and a whole-distribution component inventory. |
 
 ## Acceptance checks still open
 
 | Check | Status | Evidence required |
 | --- | --- | --- |
-| Hosted CI for the current working changes | Pending | Run Java 17 and 21 in GitHub Actions for the revision that includes the package and offline workflow changes. |
 | Packaged desktop and browser startup with outbound isolation | Pending | Extend the successful daemon-only namespace check to the packaged desktop/browser workflow. |
 | Packaged authenticated Client Spider | In progress | Record a browser launch and extension handshake, prove the expected start and role-specific routes, and verify completion reasons against fixture behavior. |
 | Local Chrome Client Spider comparison | Not completed | The earlier browser launch failed with a workspace socket permission error. Rerun in a browser-capable environment and require fixture requests before comparing coverage. |
-| Bodyless HAR exports with missing captured text | Pending | Investigate how to establish an empty body from recorded metadata. The current evaluator keeps such routes unverified. |
+| Per-role browser evidence | Pending | Demonstrate that a matching response, prefetched link or another role's recorded state cannot prove that the intended user saw the protected screen. [Browser evidence plan](browser-evidence-plan.md) |
 
 ## Local validation
 
 | Check | Status | Result |
 | --- | --- | --- |
+| Published baseline on GitHub | Tested and validated | Java 17 and 21 build, package and GUI checks passed at `4d158f4`. CodeQL passed for that commit. [Java CI](https://github.com/YurilLAB/WireZap/actions/runs/47476683788), [CodeQL](https://github.com/YurilLAB/WireZap/actions/runs/47476683752) |
 | Offline coverage tests | Tested and validated | Unit tests and 6,500 seeded checks exercised missing readiness, 503 responses, empty scope, duplicate visits, and evidence split across observations. |
 | Offline finding tests | Tested and validated | Unit tests and 32,805 combinations exercised absent, mismatched, and ambiguous prerequisites, including 503 responses, incorrect identities, and incomplete processing. |
 | Report redaction and identity tests | Tested and validated | Unit tests and 1,000 seeded checks exercised mixed project and run records, duplicate findings, malformed selectors, and synthetic credential omission. |
@@ -68,6 +71,18 @@ The working changes started from fork commit `3a1fd80`. The initial bundle valid
 | Manifest and smoke edge cases | Tested and validated | The 55 real pins validated. Separate fixtures rejected 11 malformed manifests and exercised 11 runtime cases, including unsafe archive entries, an unauthorized API, and mismatched or unloaded add-ons. |
 
 The HAR intake changes passed 53 unit and CLI tests before private diagnostics were added. Earlier validation also checked 2,000 seeded records against an independent coverage and verification model and kept synthetic private input out of the results.
+
+## December evidence and handoff checks
+
+| Check | Status | Scope and result |
+| --- | --- | --- |
+| Evidence, comparison and draft CLI regressions | Tested and validated | 113 offline unit and CLI tests passed. An independent 216-case check varied the choice of finding, verdict, severity, order and readiness. Synthetic markers and the other finding's ID stayed out of the selected draft. |
+| Fuzz tests of captured evidence and reports | Tested and validated | Atheris ran 250,000 inputs each for raw HAR, structured HAR, assessment comparison and issue draft. A second pass ran 100,000 per target with different seeds. The four targets processed 1.4 million inputs in total. In a separate sensitivity check, the targets detected all 14 deliberately changed behaviors. These results measure the evidence tools on their test inputs. |
+| Live daemon and session separation | Tested and validated | Freshly assembled Java 17 and 21 Linux packages each loaded 53 add-ons. The fixture exported 13 requests from one session and one from the next. It verified 6 of 12 expected routes and 1 of 12, respectively. Both runs stayed incomplete without browser evidence. The fixture checked distinct session markers, stale digest rejection, report redaction and shutdown. |
+| Java build and package | Tested and validated | Local Java 17 and 21 runs of `assemble`, `check` and `:zap:verifyLinuxPackage` passed with verified cached inputs. For each JDK the test output recorded 2,776 passing core tests, four skipped and 136 passing bundle tests. |
+| Scope-filtered Client Map export | Tested and validated | The pinned 0.35.0 exporter wrote four structural or content nodes for two in-scope URLs and retained a synthetic private parent label. Its output matched expected node names, URLs and visit fields in 256 scope and visit combinations. Treat this map as private input. [Browser evidence plan](browser-evidence-plan.md) |
+| Real Firefox fragment rendering | Tested and validated | In fresh Firefox 153.0 contexts the same shell returned HTTP 200 once per run. The positive fixture displayed two of two expected screens. The negative fixture displayed one of two. A server-side request count and browser-side visible headings confirmed both outcomes. [Run the fixture](browser-evidence-plan.md#delivery-and-validation) |
+| Detection accuracy and team workflow | In progress | A licensed side-by-side Burp run, wrong-role browser fixture, labeled reviewer study, durable review records and tracker retry tests remain open. [Comparison and acceptance checks](burp-professional-comparison.md) |
 
 ## Test artifact
 

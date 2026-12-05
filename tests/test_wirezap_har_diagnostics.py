@@ -51,6 +51,18 @@ def failed_responses():
 
 
 class HarDiagnosticsTest(unittest.TestCase):
+    def assert_body_evidence(self, method, status, content, expected_body, reason=None, **response):
+        item = entry(method=method, status=status, content=content)
+        item["response"].update(response)
+        raw = archive(item)
+        spec = specification(raw)
+        spec["routes"][0].update(method=method, body_sha256=hashlib.sha256(expected_body).hexdigest())
+        if reason is None:
+            expected = ([verified_observation(ROUTE, status)], [diagnostic(ROUTE, "verified", 1)])
+        else:
+            expected = ([], [diagnostic(ROUTE, "response_not_verified", 1, [reason])])
+        self.assertEqual(evaluate_har(raw, spec, [ROUTE]), expected)
+
     def test_absent_request_and_unverified_exact_request_are_distinct(self):
         missing_url = "https://fixture.invalid/missing?private-selector=expected"
         raw = archive(
@@ -114,18 +126,115 @@ class HarDiagnosticsTest(unittest.TestCase):
         for method, status in (("HEAD", 200), ("HEAD", 204), ("GET", 204), ("GET", 205)):
             for content, expected_body, reason in cases:
                 with self.subTest(method=method, status=status, reason=reason, content=content):
-                    raw = archive(entry(method=method, status=status, content=content))
-                    spec = specification(raw)
-                    spec["routes"][0].update(
-                        method=method, body_sha256=hashlib.sha256(expected_body).hexdigest(),
+                    self.assert_body_evidence(method, status, content, expected_body, reason)
+
+    def test_bodyless_with_omitted_text_requires_two_recorded_zero_sizes(self):
+        for method, status in (("HEAD", 200), ("GET", 204), ("GET", 205)):
+            for content, response, reason in (
+                ({"size": 0}, {"bodySize": 0}, None),
+                ({"size": 0, "compression": 0}, {"bodySize": 0}, None),
+                ({}, {"bodySize": 0}, "body_missing"),
+                ({"size": 0}, {}, "body_missing"),
+                ({"size": 0}, {"bodySize": -1}, "body_missing"),
+                ({"size": -1}, {"bodySize": 0}, "body_missing"),
+                ({"size": 0, "text": None}, {"bodySize": 0}, "body_missing"),
+                ({"size": 0, "encoding": "unknown"}, {"bodySize": 0}, "body_encoding_invalid"),
+                ({"size": 0, "text": "", "compression": 1}, {"bodySize": 0}, "body_inconsistent"),
+                ({"size": 0, "compression": False}, {"bodySize": 0}, "body_inconsistent"),
+                ({"size": 0}, {"bodySize": 12}, "body_inconsistent"),
+                ({"size": 12, "text": ""}, {"bodySize": 0}, "body_inconsistent"),
+            ):
+                with self.subTest(method=method, status=status, content=content, response=response):
+                    self.assert_body_evidence(method, status, content, b"", reason, **response)
+            with self.subTest(method=method, status=status, expected="nonempty"):
+                self.assert_body_evidence(method, status, {"size": 0}, b"different", "body_digest_mismatch", bodySize=0)
+
+        self.assert_body_evidence(
+            "HEAD", 200, {"size": 0}, b"", bodySize=0,
+            headers=[{"name": "Content-Length", "value": "184"}],
+        )
+        self.assert_body_evidence("GET", 200, {"size": 0}, b"", "body_missing", bodySize=0)
+        self.assert_body_evidence("GET", 206, {"size": 0}, b"", "status_partial", bodySize=0)
+        self.assert_body_evidence("HEAD", 304, {"size": 0}, b"", "status_unsuccessful", bodySize=0)
+
+    def test_explicit_content_must_agree_with_known_size_evidence(self):
+        for content, body, reason in (
+            ({"text": "", "size": 12}, b"", "body_inconsistent"),
+            ({"text": "x", "size": 0}, b"x", "body_inconsistent"),
+            ({"text": "eA==", "encoding": "base64", "size": 2}, b"x", "body_inconsistent"),
+            ({"text": "eA==", "encoding": "base64", "size": 1}, b"x", None),
+            ({"text": "", "size": 0}, b"", None),
+            ({"text": "x", "size": -1}, b"x", None),
+            # ISO-8859-1 e acute becomes two bytes when re-encoded as UTF-8.
+            ({"text": "é", "size": 1, "mimeType": "text/plain; charset=ISO-8859-1"}, "é".encode(), None),
+        ):
+            with self.subTest(content=content):
+                self.assert_body_evidence("GET", 200, content, body, reason)
+        # Transfer size may reflect compression or a cache hit.
+        for transferred in (-1, 0, 19):
+            with self.subTest(bodySize=transferred):
+                self.assert_body_evidence("GET", 200, {"text": "x", "size": 1}, b"x", bodySize=transferred)
+
+    def test_malformed_sizes_never_substitute_for_zero(self):
+        for field in ("size", "bodySize"):
+            for bad in (False, True, 0.0, "0", -2, None, [], {}):
+                with self.subTest(field=field, value=bad):
+                    self.assert_body_evidence(
+                        "GET", 204, {"size": bad if field == "size" else 0}, b"", "body_inconsistent",
+                        bodySize=bad if field == "bodySize" else 0,
                     )
-                    observations, diagnostics = evaluate_har(raw, spec, [ROUTE])
-                    if reason is None:
-                        self.assertEqual(observations, [verified_observation(ROUTE, status)])
-                        self.assertEqual(diagnostics, [diagnostic(ROUTE, "verified", 1)])
-                    else:
-                        self.assertEqual(observations, [])
-                        self.assertEqual(diagnostics, [diagnostic(ROUTE, "response_not_verified", 1, [reason])])
+
+    def test_201_created_can_identify_a_resource_in_one_location_header(self):
+        for location in (
+            "/items/1", "item/1", "../item?a=%2C#part", "//fixture.invalid/items/1",
+            "https://fixture.invalid:8443/items/1", "http://[::1]:8000/items/1",
+        ):
+            headers = [
+                {"name": ":status", "value": "201"},
+                {"name": "Content-Type", "value": "text/plain"},
+                {"name": "lOcAtIoN", "value": location},
+            ]
+            with self.subTest(location=location):
+                self.assert_body_evidence(
+                    "POST", 201, {"text": "created"}, b"created", redirectURL=location, headers=headers,
+                )
+        location = "/items/1"
+        headers = [{"name": "Location", "value": location}]
+        for status, body, reason in (
+            (200, b"created", "redirect_present"), (202, b"created", "redirect_present"),
+            (302, b"created", "status_unsuccessful"), (201, b"different", "body_digest_mismatch"),
+        ):
+            with self.subTest(status=status, body=body):
+                self.assert_body_evidence(
+                    "POST", status, {"text": "created"}, body, reason, redirectURL=location, headers=headers,
+                )
+
+    def test_ambiguous_or_malformed_created_location_remains_unverified(self):
+        location = "/items/1"
+        single = {"name": "Location", "value": location}
+        pseudo = {"name": ":status", "value": "201"}
+        for headers in (
+            None, {}, [], [None], [single, single], [single, {"name": "location", "value": "/other"}],
+            [{"name": "Location", "value": "/other"}], [single, {}], [single, {"name": "Location ", "value": "x"}],
+            [single, {"name": "X-Note", "value": "example\r\nLocation: /other"}], [pseudo, single, pseudo],
+            [single, {"name": ":status", "value": "302"}], [single, {"name": "X-Note", "value": 1}],
+        ):
+            with self.subTest(headers=headers):
+                self.assert_body_evidence(
+                    "POST", 201, {"text": "created"}, b"created", "redirect_present",
+                    redirectURL=location, headers=headers,
+                )
+        for value in (
+            "/items/other,a", "/a, /b", "/items/%0", "/items/%GG", "bad scheme", "  /items/1",
+            "/items/\n", "/items/\\next", "/items/[1]", "#one#two", "data:text/plain,hello",
+            "mailto:someone", "1bad:thing", "//", "https:///bad", "https://user@fixture.invalid/",
+            "https://fixture.invalid:0", "https://fixture.invalid:65536", "https://[::1]extra/path",
+        ):
+            with self.subTest(location=value):
+                self.assert_body_evidence(
+                    "POST", 201, {"text": "created"}, b"created", "redirect_present",
+                    redirectURL=value, headers=[{"name": "Location", "value": value}],
+                )
 
     def test_first_verified_response_wins_and_diagnostics_keep_inventory_order(self):
         other_url = "https://fixture.invalid/body"

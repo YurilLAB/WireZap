@@ -3,6 +3,7 @@
 import errno
 import os
 from pathlib import Path
+import re
 import socket
 import struct
 import subprocess
@@ -17,11 +18,16 @@ def configure_loopback():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
         response = fcntl.ioctl(control, get_flags, request)
         flags = struct.unpack_from("h", response, 16)[0]
+        if flags & interface_up:
+            # CI configures loopback before dropping its namespace privileges.
+            return
         request = struct.pack("16sh22x", b"lo", flags | interface_up)
         fcntl.ioctl(control, set_flags, request)
 
 
 def run_inside_namespace(outer_namespace, command):
+    if re.fullmatch(r"net:\[[0-9]+\]", outer_namespace) is None:
+        raise SystemExit("Expected the original network namespace identifier.")
     if os.readlink("/proc/self/ns/net") == outer_namespace:
         raise SystemExit("Expected a new network namespace.")
     devices = Path("/proc/net/dev").read_text().splitlines()[2:]
@@ -40,6 +46,7 @@ def run_inside_namespace(outer_namespace, command):
         else:
             raise SystemExit("The namespace has an unexpected non-loopback route.")
 
+    os.environ["WIREZAP_LOOPBACK_NETNS"] = os.readlink("/proc/self/ns/net")
     print("Verified a fresh Linux namespace with loopback only.", flush=True)
     os.execvp(command[0], command)
 

@@ -6,6 +6,7 @@ Standard builds and source launches include a pinned default add-on bundle, with
 - [Default add-ons and development options](docs/default-addons.md)
 - [Project research and development priorities](docs/fork-research.md)
 - [WireZap roadmap](docs/roadmap.md)
+- [Comparison with Burp Suite Professional](docs/burp-professional-comparison.md)
 - [Roadmap status and verification](docs/roadmap-status.md)
 - [Offline assessment evidence and shareable reports](docs/assessment-evidence.md)
 - [Build and test instructions](BUILDING.md)

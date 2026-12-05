@@ -12,6 +12,10 @@ from .report import HTTP_METHOD
 
 MAX_HAR_BYTES = 16 * 1024 * 1024
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}")
+_BAD_LOCATION = re.compile(r"[^A-Za-z0-9._~!$&'()*+;=:@/%?#\[\]-]|%(?![0-9A-Fa-f]{2})")
+_HTTP_AUTHORITY = re.compile(r"(?:[A-Za-z0-9._~-]+|\[[A-Fa-f0-9:.]+\])(?::[0-9]+)?")
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+_HEADER_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
 
 def _digest(value):
@@ -76,10 +80,26 @@ def _expected_requests(routes, expected_routes):
 
 def _body_failure(response, body_sha256, *, body_forbidden):
     content = response.get("content")
-    if not isinstance(content, dict) or not isinstance(content.get("text"), str):
+    if not isinstance(content, dict):
+        return "body_missing"
+
+    content_size = content.get("size", -1)
+    transfer_size = response.get("bodySize", -1)
+    if any(type(size) is not int or size < -1 for size in (content_size, transfer_size)):
+        return "body_inconsistent"
+    if body_forbidden:
+        compression = content.get("compression", 0)
+        if max(content_size, transfer_size) > 0 or type(compression) is not int or compression != 0:
+            return "body_inconsistent"
+
+    text = content.get("text")
+    if body_forbidden and "text" not in content and content_size == transfer_size == 0:
+        # ZAP can omit text when Content-Type is absent. These two captured
+        # sizes describe the exchange; Content-Length on HEAD describes a GET.
+        text = ""
+    if not isinstance(text, str):
         return "body_missing"
     encoding = content.get("encoding", "")
-    text = content["text"]
     try:
         if encoding == "base64":
             body = base64.b64decode(text, validate=True)
@@ -91,9 +111,63 @@ def _body_failure(response, body_sha256, *, body_forbidden):
         return "body_encoding_invalid"
     if body_forbidden and body:
         return "body_inconsistent"
+    if content_size >= 0:
+        # HAR converts text to Unicode, so its original byte length can differ
+        # from our UTF-8 digest input. Base64 preserves the captured bytes.
+        if bool(content_size) != bool(body) or (encoding == "base64" and content_size != len(body)):
+            return "body_inconsistent"
     if hashlib.sha256(body).hexdigest() != body_sha256:
         return "body_digest_mismatch"
     return None
+
+
+def _is_location_reference(value):
+    # Accept relative and HTTP(S) references. A raw comma is ambiguous when
+    # an exporter has combined multiple Location fields.
+    if _BAD_LOCATION.search(value):
+        return False
+    try:
+        parts = urlsplit(value)
+        if parts.scheme or value.startswith("//"):
+            if parts.scheme not in ("", "http", "https"):
+                return False
+            if not _HTTP_AUTHORITY.fullmatch(parts.netloc) or parts.port == 0:
+                return False
+        elif ":" in parts.path.split("/", 1)[0]:
+            return False
+    except ValueError:
+        return False
+    return "#" not in parts.fragment and all(
+        "[" not in part and "]" not in part for part in (parts.path, parts.query, parts.fragment)
+    )
+
+
+def _created_location(response, location):
+    # HAR copies Location to redirectURL even on 201. RFC 9110 section 10.2.2
+    # permits one URI-reference identifying the primary resource created.
+    headers = response.get("headers")
+    if not isinstance(headers, list) or not _is_location_reference(location):
+        return False
+    found = False
+    seen_status = False
+    for field in headers:
+        if not isinstance(field, dict):
+            return False
+        name, value = field.get("name"), field.get("value")
+        if not isinstance(name, str) or not isinstance(value, str) or _HEADER_CONTROL.search(value):
+            return False
+        if name == ":status":
+            if seen_status or value != "201":
+                return False
+            seen_status = True
+            continue
+        if not _HEADER_NAME.fullmatch(name):
+            return False
+        if name.lower() == "location":
+            if found or value != location:
+                return False
+            found = True
+    return found
 
 
 def _response_failure(method, response, body_sha256):
@@ -111,7 +185,7 @@ def _response_failure(method, response, body_sha256):
     redirect = response.get("redirectURL", "")
     if not isinstance(redirect, str):
         return "redirect_invalid"
-    if redirect:
+    if redirect and (status != 201 or not _created_location(response, redirect)):
         return "redirect_present"
     # RFC 9110 prohibits response content in these cases.
     return _body_failure(
