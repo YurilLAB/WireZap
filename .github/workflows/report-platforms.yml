@@ -11,6 +11,7 @@ on:
       - 'zap/src/main/resources/org/zaproxy/zap/extension/alert/Report*'
       - 'zap/src/test/java/org/zaproxy/zap/extension/alert/ReportPlatformHandoffUnitTest.java'
       - 'tests/check_wirezap_pdf_delivery.py'
+      - 'tests/report-recipient-requirements.txt'
   push:
     branches: [main]
     paths: *report_paths
@@ -45,10 +46,7 @@ jobs:
           python-version: '3.12'
       - name: Install the independent PDF reader
         shell: bash
-        run: |
-          python -m pip install --no-deps --only-binary=:all: --require-hashes -r - <<'REQ'
-          pypdf==6.21.4 --hash=sha256:33e4fb41ca352810eb4e9838aa0d82d6888a5f8bf682f43e99cce5faa666255c
-          REQ
+        run: python -m pip install --no-deps --only-binary=:all: --require-hashes -r tests/report-recipient-requirements.txt
       - name: Export the fixture and check the native clipboard
         shell: bash
         env:
