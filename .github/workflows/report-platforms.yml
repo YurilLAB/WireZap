@@ -48,7 +48,8 @@ jobs:
         shell: bash
         run: |
           python -m pip install --no-deps --only-binary=:all: --require-hashes -r tests/report-recipient-requirements.txt
-      - name: Export the fixture and check the native clipboard
+      - name: Export the fixture and check native metadata and clipboard handling
+        id: native_checks
         shell: bash
         env:
           WIREZAP_REPORT_FIXTURE: ${{ runner.temp }}/wirezap-report-platform
@@ -56,6 +57,25 @@ jobs:
           gradle=./gradlew
           if [[ "$RUNNER_OS" == Windows ]]; then gradle=./gradlew.bat; fi
           "$gradle" :zap:test --tests org.zaproxy.zap.extension.alert.ReportPlatformHandoffUnitTest --rerun
+      - name: Print native assertion traces
+        if: failure() && steps.native_checks.outcome == 'failure'
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          path = Path("zap/build/test-results/test/TEST-org.zaproxy.zap.extension.alert.ReportPlatformHandoffUnitTest.xml")
+          if not path.is_file():
+              print(f"Gradle did not produce {path}. See the build failure above.")
+          else:
+              for case in ET.parse(path).iter("testcase"):
+                  for issue in (*case.findall("failure"), *case.findall("error")):
+                      print(f"Failed test: {case.get('name')}")
+                      trace = issue.text or issue.get("message") or issue.get("type", "Unknown failure")
+                      for line in trace.splitlines():
+                          print(f"    {line}")
+          PY
       - name: Independently verify the PDF and the saved email draft
         shell: bash
         env:
@@ -66,6 +86,11 @@ jobs:
             "$folder/Case ü & 1/wirezap-reviewed-report.pdf" "$folder/drafts/wirezap-report-draft.eml"
           {
             echo 'The PDF and saved email draft passed the independent recipient check.'
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              echo 'Annotated PDF and draft checks passed for NTFS alternate data streams.'
+            else
+              echo 'Annotated PDF and draft checks passed for Finder tags and resource forks.'
+            fi
             cat "$folder/clipboard.txt"
             echo 'Mail-client rendering and delivery require separate live checks.'
           } | tee -a "$GITHUB_STEP_SUMMARY"

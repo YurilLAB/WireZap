@@ -30,18 +30,56 @@ import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 /** Native recipient handoff on a disposable runner with a separate OS clipboard reader. */
 @EnabledIfEnvironmentVariable(named = "WIREZAP_REPORT_FIXTURE", matches = ".+")
 class ReportPlatformHandoffUnitTest {
     private static final String CONTROL = "WireZap synthetic clipboard control";
+
+    // Use the native interfaces independently of the Java attribute view used by the product.
+    private static final String NATIVE_METADATA =
+            """
+            import os, pathlib, plistlib, subprocess, sys
+            path, kind, action = sys.argv[1:]
+            value = b'WireZap synthetic attribute marker'
+            if kind == 'Finder tag':
+                name = 'com.apple.metadata:_kMDItemUserTags'
+                value = plistlib.dumps([value.decode('ascii')], fmt=plistlib.FMT_BINARY)
+                if action == 'write':
+                    subprocess.run(['/usr/bin/xattr', '-wx', name, value.hex(), path], check=True)
+                hex_value = subprocess.check_output(['/usr/bin/xattr', '-px', name, path], text=True)
+                actual = bytes.fromhex(hex_value)
+            elif kind == 'Linux attribute':
+                name = 'user.wirezap-test'
+                if action == 'write':
+                    os.setxattr(path, name, value)
+                actual = os.getxattr(path, name)
+            else:
+                suffix = '/..namedfork/rsrc' if kind == 'resource fork' else ':WireZapTest'
+                stream = pathlib.Path(path + suffix)
+                if action == 'write':
+                    stream.write_bytes(value)
+                actual = stream.read_bytes()
+            if actual != value:
+                sys.exit('Native metadata marker mismatch.')
+            """;
 
     @Test
     void shouldExportTheReviewedFixtureAndHandOffOnlyItsPdf() throws Exception {
@@ -56,13 +94,69 @@ class ReportPlatformHandoffUnitTest {
                 "Platform review\nFirst [REDACTED]\nCafé and €7.50.\nSecond [REDACTED]", reviewed);
         Files.writeString(root.resolve("reviewed.txt"), reviewed);
         Path pdf = ReportReviewFiles.savePdf(folder, reviewed);
-        ReportReviewFiles.saveEmailDraft(drafts, reviewed);
+        Path draft = ReportReviewFiles.saveEmailDraft(drafts, reviewed);
         assertEquals(pdf, ReportReviewFiles.savePdf(folder, reviewed));
+        assertEquals(draft, ReportReviewFiles.saveEmailDraft(drafts, reviewed));
         assertThrows(IOException.class, () -> ReportReviewFiles.savePdf(folder, source));
 
         String result = checkClipboard(root, pdf);
         Files.writeString(root.resolve("clipboard.txt"), result + System.lineSeparator());
         System.out.println(result);
+    }
+
+    private static Stream<Arguments> metadataCases() {
+        List<String> kinds;
+        if (OS.current() == OS.MAC) {
+            kinds = List.of("Finder tag", "resource fork");
+        } else if (OS.current() == OS.WINDOWS) {
+            kinds = List.of("alternate data stream");
+        } else {
+            kinds = List.of("Linux attribute");
+        }
+        return kinds.stream()
+                .flatMap(kind -> Stream.of(Arguments.of(kind, false), Arguments.of(kind, true)));
+    }
+
+    @ParameterizedTest(name = "{0}, email draft = {1}")
+    @MethodSource("metadataCases")
+    @EnabledOnOs({OS.MAC, OS.WINDOWS, OS.LINUX})
+    void shouldPreserveAnnotatedFileAndRefuseHandoff(
+            String kind, boolean draft, @TempDir Path folder) throws Exception {
+        String reviewed = "Public reviewed fixture";
+        Path file = ReportReviewFiles.savePdfForSharing(folder, reviewed, draft).path();
+        byte[] expected = Files.readAllBytes(file);
+        FileTime modified = Files.getLastModifiedTime(file);
+        nativeMetadata(file, kind, "write");
+        // Isolate secondary data from the modified-time and primary-byte checks.
+        Files.setLastModifiedTime(file, modified);
+        assertEquals(modified, Files.getLastModifiedTime(file));
+        assertTrue(
+                Arrays.equals(expected, Files.readAllBytes(file)), "Fixture primary data changed.");
+
+        assertThrows(
+                FileAlreadyExistsException.class,
+                () -> ReportReviewFiles.savePdfForSharing(folder, reviewed, draft),
+                "WireZap must refuse to hand off a file with a " + kind + ".");
+
+        nativeMetadata(file, kind, "verify");
+        assertTrue(
+                Arrays.equals(expected, Files.readAllBytes(file)), "Existing file data changed.");
+    }
+
+    private static void nativeMetadata(Path file, String kind, String action) throws Exception {
+        Process process =
+                new ProcessBuilder("python", "-c", NATIVE_METADATA, file.toString(), kind, action)
+                        .inheritIO()
+                        .start();
+        try {
+            assertTrue(process.waitFor(30, TimeUnit.SECONDS), "Native metadata check timed out.");
+            assertEquals(
+                    0, process.exitValue(), "Native metadata " + action + " failed for " + kind);
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
     }
 
     private static String checkClipboard(Path root, Path pdf) throws Exception {

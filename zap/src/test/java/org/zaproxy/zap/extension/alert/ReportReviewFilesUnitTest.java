@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -40,6 +41,7 @@ import java.nio.file.attribute.UserDefinedFileAttributeView;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -220,6 +222,24 @@ class ReportReviewFilesUnitTest {
         Path pdf = ReportReviewFiles.savePdf(root, "Reviewed");
         Files.setLastModifiedTime(pdf, FileTime.fromMillis(1618963200000L));
         assertThrows(IOException.class, () -> ReportReviewFiles.savePdf(root, "Reviewed"));
+    }
+
+    @Test
+    void refusesToReuseAFileWhenTheProviderCannotVerifyItsAttributes() throws Exception {
+        String visible = "public";
+        Path original = ReportReviewFiles.savePdf(root, visible);
+        byte[] expected = Files.readAllBytes(original);
+        try (var archive =
+                FileSystems.newFileSystem(root.resolve("test.zip"), Map.of("create", "true"))) {
+            Path folder = archive.getPath("/");
+            Path old = Files.write(folder.resolve(ReportReviewFiles.PDF_NAME), expected);
+            Files.setLastModifiedTime(old, Files.getLastModifiedTime(original));
+            assertThrows(
+                    FileAlreadyExistsException.class,
+                    () -> ReportReviewFiles.savePdf(folder, visible));
+            assertArrayEquals(expected, Files.readAllBytes(old));
+            assertFalse(Files.exists(folder.resolve(".wirezap-review.pending")));
+        }
     }
 
     @Test
