@@ -10,6 +10,7 @@ class TestSpiderPolling(unittest.TestCase):
     def run_spider(self, engine_name, states, *, minutes=0, cancel_stop=False):
         self.engine = Mock()
         self.engine.option_max_duration = str(minutes)
+        self.engine.set_option_max_duration.return_value = "OK"
         self.engine.scan.return_value = "7"
         self.engine.status.side_effect = states
         if cancel_stop:
@@ -48,9 +49,61 @@ class TestSpiderPolling(unittest.TestCase):
     def test_final_sample_at_the_budget_can_finish_without_a_stop(self):
         for name in ("spider", "clientSpider"):
             with self.subTest(name=name):
-                self.run_spider(name, ["37"] * 11 + ["100"], minutes=1)
+                with patch.object(zap_common, "_spider_control_timeout",
+                                  wraps=zap_common._spider_control_timeout) as watchdog:
+                    self.run_spider(name, ["37"] * 11 + ["100"], minutes=1)
                 self.assertEqual(self.elapsed, 60)
+                self.assertEqual(watchdog.call_args.args, (1,))
                 self.engine.stop.assert_not_called()
+
+    def test_late_terminal_reply_is_not_accepted(self):
+        for name in ("spider", "clientSpider"):
+            with self.subTest(name=name):
+                def late_status():
+                    for _ in range(11):
+                        yield "47"
+                    self.elapsed += 10
+                    yield "100"
+
+                with self.assertRaises(TimeoutError):
+                    self.run_spider(name, late_status(), minutes=1)
+                self.engine.stop.assert_called_once_with("7")
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "requires POSIX interval timers")
+    def test_unacknowledged_start_is_bounded_and_never_retried_or_stopped(self):
+        gate = threading.Event()
+        for name in ("spider", "clientSpider"):
+            with self.subTest(name=name):
+                engine = Mock()
+                engine.set_option_max_duration.return_value = "OK"
+                engine.scan.side_effect = lambda *args, **kwargs: gate.wait(1)
+                zap = Mock(**{name: engine})
+                with patch.object(zap_common, "_SPIDER_CONTROL_SECONDS", 0.05), \
+                        self.assertRaises(TimeoutError):
+                    if name == "spider":
+                        zap_common.zap_spider(zap, "http://fixture.invalid/")
+                    else:
+                        zap_common.zap_client_spider(zap, "http://fixture.invalid/", 1)
+                self.assertEqual(engine.scan.call_count, 1)
+                engine.status.assert_not_called()
+                engine.stop.assert_not_called()
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "requires POSIX interval timers")
+    def test_unacknowledged_duration_change_prevents_start(self):
+        engine = Mock()
+        engine.set_option_max_duration.side_effect = lambda _: threading.Event().wait(1)
+        with patch.object(zap_common, "_SPIDER_CONTROL_SECONDS", 0.05), self.assertRaises(TimeoutError):
+            zap_common.zap_client_spider(Mock(clientSpider=engine), "http://fixture.invalid/", 1)
+        engine.scan.assert_not_called()
+        engine.stop.assert_not_called()
+
+    def test_rejected_duration_prevents_start(self):
+        engine = Mock()
+        engine.set_option_max_duration.return_value = "illegal_parameter"
+        with self.assertRaisesRegex(IOError, "time budget"):
+            zap_common.zap_client_spider(Mock(clientSpider=engine), "http://fixture.invalid/", 1)
+        engine.scan.assert_not_called()
+        engine.stop.assert_not_called()
 
     def test_invalid_budget_stops_an_active_run(self):
         for name in ("spider", "clientSpider"):
@@ -75,10 +128,19 @@ class TestSpiderPolling(unittest.TestCase):
                     self.run_spider(name, [state], cancel_stop=True)
                 self.engine.stop.assert_called_once_with("7")
 
+    def test_caller_exit_stops_only_the_started_run_and_preserves_exit_code(self):
+        for name in ("spider", "clientSpider"):
+            with self.subTest(name=name):
+                with self.assertRaises(SystemExit) as result:
+                    self.run_spider(name, [SystemExit(143)])
+                self.assertEqual(result.exception.code, 143)
+                self.engine.stop.assert_called_once_with("7")
+
     @unittest.skipUnless(hasattr(signal, "setitimer"), "requires POSIX interval timers")
     def test_silent_control_and_unresponsive_stop_both_return_to_caller(self):
         gate = threading.Event()
         engine = Mock()
+        engine.set_option_max_duration.return_value = "OK"
         engine.scan.return_value = "7"
         engine.status.side_effect = lambda _: gate.wait(2)
         engine.stop.side_effect = lambda _: gate.wait(2)

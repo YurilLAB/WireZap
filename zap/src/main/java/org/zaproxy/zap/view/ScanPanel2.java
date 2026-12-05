@@ -28,7 +28,10 @@ import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
@@ -38,6 +41,7 @@ import javax.swing.JPanel;
 import javax.swing.JProgressBar;
 import javax.swing.JToggleButton;
 import javax.swing.JToolBar;
+import org.apache.commons.text.StringEscapeUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.parosproxy.paros.Constant;
@@ -304,7 +308,7 @@ public abstract class ScanPanel2<GS extends GenericScanner2, SC extends ScanCont
         StringBuilder sb = new StringBuilder();
         sb.append("<html>");
         for (GS ascan : ascans) {
-            sb.append(ascan.getDisplayName());
+            sb.append(StringEscapeUtils.escapeHtml4(ascan.getDisplayName()));
             sb.append("<br>");
         }
         sb.append("</html>");
@@ -440,18 +444,32 @@ public abstract class ScanPanel2<GS extends GenericScanner2, SC extends ScanCont
     }
 
     public void clearFinishedScans() {
-        // Remove via controller
-        int count = controller.removeFinishedScans();
-        if (count > 0) {
-            // Some were removed - remove all and add back the remaining ones
-            progressModel.removeAllElements();
-            progressModel.addElement(selectScanEntry);
-            for (GS scan : controller.getAllScans()) {
-                progressModel.addElement(new ScanEntry<>(scan));
+        if (controller.removeFinishedScans() > 0) {
+            List<GS> scans = controller.getAllScans();
+            Set<GS> remaining = Collections.newSetFromMap(new IdentityHashMap<>());
+            remaining.addAll(scans);
+            GS selected = getSelectedScanner();
+            if (!remaining.contains(selected)) {
+                progressModel.setSelectedItem(selectScanEntry);
             }
-            updateScannerUI();
+            // Keep surviving entries in place so their result views and controls remain selected.
+            for (int i = progressModel.getSize() - 1; i > 0; i--) {
+                if (!remaining.remove(progressModel.getElementAt(i).getScan())) {
+                    progressModel.removeElementAt(i);
+                }
+            }
+            for (GS scan : scans) {
+                if (remaining.remove(scan)) {
+                    ScanEntry<GS> entry = new ScanEntry<>(scan);
+                    progressModel.addElement(entry);
+                    if (selected != null && selected.getScanId() == scan.getScanId()) {
+                        progressModel.setSelectedItem(entry);
+                    }
+                }
+            }
+            progressSelect.setEnabled(progressModel.getSize() > 1);
         }
-        clearScansButton.setEnabled(false);
+        setActiveScanLabelsEventHandler();
     }
 
     public GS getSelectedScanner() {
@@ -571,11 +589,14 @@ public abstract class ScanPanel2<GS extends GenericScanner2, SC extends ScanCont
 
     public void scannerStarted(GS scanner) {
         ScanEntry<GS> scanEntry = new ScanEntry<>(scanner);
-        this.progressModel.addElement(scanEntry);
+        // A history clear can already have loaded this run from the controller.
+        if (progressModel.getIndexOf(scanEntry) == -1) {
+            progressModel.addElement(scanEntry);
+        }
         this.getProgressSelect().setEnabled(true);
         this.getProgressSelect().setSelectedItem(scanEntry);
         this.trimProgressList();
-        this.scannerSelected(scanner);
+        setActiveScanLabelsEventHandler();
     }
 
     public void trimProgressList() {
@@ -608,7 +629,8 @@ public abstract class ScanPanel2<GS extends GenericScanner2, SC extends ScanCont
         progressModel.removeAllElements();
         progressSelect.addItem(selectScanEntry);
         progressSelect.setSelectedIndex(0);
-
+        progressSelect.setEnabled(false);
+        setActiveScanLabelsEventHandler();
         clearScansButton.setEnabled(false);
     }
 

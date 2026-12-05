@@ -422,6 +422,8 @@ def raise_scan_not_started():
 # The packaged Linux scripts run on the main thread. The Python ZAP client
 # supplies no HTTP read timeout, including when asking a stalled daemon to stop.
 _SPIDER_CONTROL_SECONDS = 30
+# Allow the last local status request at the configured deadline to finish.
+_SPIDER_FINAL_STATUS_SECONDS = 1
 
 
 @contextmanager
@@ -445,6 +447,25 @@ def _spider_control_timeout(seconds):
         signal.signal(signal.SIGALRM, previous)
 
 
+@contextmanager
+def _spider_start_acknowledgement(label):
+    try:
+        with _spider_control_timeout(_SPIDER_CONTROL_SECONDS):
+            yield
+    except (OSError, KeyboardInterrupt):
+        logging.warning('No run ID was received for the %s start request', label)
+        raise
+
+
+def _spider_status_timeout(deadline, label):
+    if deadline is None:
+        return _SPIDER_CONTROL_SECONDS
+    remaining = deadline + _SPIDER_FINAL_STATUS_SECONDS - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError(label + ' did not finish within its configured duration.')
+    return min(_SPIDER_CONTROL_SECONDS, remaining)
+
+
 def _wait_for_spider(spider, scan_id, label, max_minutes=None):
     # Both add-ons report a percentage for one scan ID. Poll it once per sample.
     started = time.monotonic()
@@ -454,12 +475,14 @@ def _wait_for_spider(spider, scan_id, label, max_minutes=None):
     try:
         while True:
             time.sleep(delay)
-            with _spider_control_timeout(_SPIDER_CONTROL_SECONDS):
+            with _spider_control_timeout(_spider_status_timeout(deadline, label)):
                 raw = str(spider.status(scan_id))
             if not re.fullmatch(r'[0-9]{1,3}', raw) or int(raw) > 100:
                 raise ValueError(label + ' returned an invalid progress value.')
             progress = int(raw)
             if progress == 100:
+                # Check elapsed time even when an embedding application owns the timer.
+                _spider_status_timeout(deadline, label)
                 logging.debug('%s reported its terminal status', label)
                 return
             logging.debug('%s progress: %s%%', label, progress)
@@ -476,7 +499,7 @@ def _wait_for_spider(spider, scan_id, label, max_minutes=None):
                 if remaining <= 0:
                     raise TimeoutError(label + ' did not finish within its configured duration.')
                 delay = min(5, remaining)
-    except (Exception, KeyboardInterrupt):
+    except (Exception, KeyboardInterrupt, SystemExit):
         try:
             with _spider_control_timeout(min(5, _SPIDER_CONTROL_SECONDS)):
                 if spider.stop(scan_id) != 'OK':
@@ -488,12 +511,13 @@ def _wait_for_spider(spider, scan_id, label, max_minutes=None):
 
 @hook(wrap=True)
 def zap_spider(zap, target):
-    if scan_user:
-        logging.debug('Spider %s as user %s', target, scan_user['name'])
-        spider_scan_id = zap.spider.scan_as_user(context_id, scan_user['id'])
-    else:
-        logging.debug('Spider %s', target)
-        spider_scan_id = zap.spider.scan(target, contextname=context_name)
+    with _spider_start_acknowledgement('Spider'):
+        if scan_user:
+            logging.debug('Spider %s as user %s', target, scan_user['name'])
+            spider_scan_id = zap.spider.scan_as_user(context_id, scan_user['id'])
+        else:
+            logging.debug('Spider %s', target)
+            spider_scan_id = zap.spider.scan(target, contextname=context_name)
 
     if not str(spider_scan_id).isdigit():
         raise_scan_not_started()
@@ -523,13 +547,17 @@ def zap_ajax_spider(zap, target, max_time):
 @hook(wrap=True)
 def zap_client_spider(zap, target, max_time):
     if max_time:
-        zap.clientSpider.set_option_max_duration(str(max_time))
-    if scan_user:
-        logging.debug('Client Spider %s as user %s', target, scan_user['name'])
-        spider_scan_id = zap.clientSpider.scan(url=target, contextname=context_name, username=scan_user['name'])
-    else:
-        logging.debug('Client Spider %s', target)
-        spider_scan_id = zap.clientSpider.scan(url=target, contextname=context_name)
+        with _spider_control_timeout(_SPIDER_CONTROL_SECONDS):
+            result = zap.clientSpider.set_option_max_duration(str(max_time))
+        if result != 'OK':
+            raise IOError('Client Spider did not accept its requested time budget.')
+    with _spider_start_acknowledgement('Client Spider'):
+        if scan_user:
+            logging.debug('Client Spider %s as user %s', target, scan_user['name'])
+            spider_scan_id = zap.clientSpider.scan(url=target, contextname=context_name, username=scan_user['name'])
+        else:
+            logging.debug('Client Spider %s', target)
+            spider_scan_id = zap.clientSpider.scan(url=target, contextname=context_name)
     if not str(spider_scan_id).isdigit():
         raise_scan_not_started()
     _wait_for_spider(zap.clientSpider, spider_scan_id, 'Client Spider', max_time or None)

@@ -73,7 +73,9 @@ class FixtureLifecycleTests(unittest.TestCase):
             site = server.return_value.__enter__.return_value
             site.server_port = 12345
 
-            def stall(*args, **kwargs):
+            def stall(command, **kwargs):
+                # Let ZAP bind its own ephemeral socket without a check-then-bind race.
+                self.assertIn("network.localServers.mainProxy.port=0", command)
                 site.visits.extend([("/", None), ("/chapter", None), ("/appendix", None)])
                 return "wall_timeout", None
 
