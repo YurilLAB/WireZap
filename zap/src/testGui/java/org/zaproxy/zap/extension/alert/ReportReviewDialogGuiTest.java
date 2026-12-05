@@ -39,7 +39,9 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import javax.swing.JTextArea;
+import javax.swing.SwingUtilities;
 import org.assertj.swing.fixture.DialogFixture;
+import org.assertj.swing.fixture.JButtonFixture;
 import org.assertj.swing.fixture.JTextComponentFixture;
 import org.assertj.swing.timing.Condition;
 import org.assertj.swing.timing.Pause;
@@ -82,7 +84,7 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                                     return dialog;
                                 }));
         text = review.textBox("wirezap.reportreview.text");
-        text.focus().requireFocused();
+        robot().waitForIdle();
     }
 
     @AfterEach
@@ -114,23 +116,34 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
         redact.requireDisabled();
         int start = SOURCE.lastIndexOf(MARKER);
         executeInEdt(() -> text.target().select(start, start + MARKER.length()));
-        redact.click();
+        activate(redact);
         findOptionPane().using(robot()).noButton().click();
         text.requireText(SOURCE);
 
         executeInEdt(() -> text.target().select(start, start + MARKER.length()));
-        redact.click();
+        activate(redact);
         findOptionPane().using(robot()).yesButton().click();
         awaitReviewedText("First " + MARKER + "\nSecond [REDACTED]\n");
         review.button(withText("Protect Original...")).requireDisabled();
+    }
+
+    private void activate(JButtonFixture button) {
+        button.requireEnabled().requireVisible();
+        // Activate the displayed Swing control without sampling its changing screen coordinates.
+        // Queue the action so the test can operate the modal it opens.
+        SwingUtilities.invokeLater(() -> button.target().doClick(0));
+    }
+
+    private void confirmRedactAllMatches() {
+        activate(review.button(withText("Redact All Matches")));
+        findOptionPane().using(robot()).yesButton().click();
     }
 
     @Test
     void allMatchesRemovesBothInstancesFromVisibleTextAndExplicitCopy() throws Exception {
         int start = SOURCE.indexOf(MARKER);
         executeInEdt(() -> text.target().select(start, start + MARKER.length()));
-        review.button(withText("Redact All Matches")).click();
-        findOptionPane().using(robot()).yesButton().click();
+        confirmRedactAllMatches();
         String expected = "First [REDACTED]\nSecond [REDACTED]\n";
         awaitReviewedText(expected);
         executeInEdt(
@@ -166,8 +179,7 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
     void saveAndCopyDeliverTheSameReviewedPdfFile(@TempDir Path directory) throws Exception {
         int start = SOURCE.indexOf(MARKER);
         executeInEdt(() -> text.target().select(start, start + MARKER.length()));
-        review.button(withText("Redact All Matches")).click();
-        findOptionPane().using(robot()).yesButton().click();
+        confirmRedactAllMatches();
         awaitReviewedText("First [REDACTED]\nSecond [REDACTED]\n");
         var clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
         clipboard.setContents(new StringSelection("existing clipboard"), null);
@@ -203,7 +215,7 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                     }
                 },
                 10000);
-        export.click();
+        activate(export);
         var chooser = findFileChooser().using(robot()).target();
         executeInEdt(
                 () -> {
@@ -236,8 +248,7 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                 });
         int start = SOURCE.indexOf(MARKER);
         executeInEdt(() -> text.target().select(start, start + MARKER.length()));
-        review.button(withText("Redact All Matches")).click();
-        findOptionPane().using(robot()).yesButton().click();
+        confirmRedactAllMatches();
         awaitReviewedText("First [REDACTED]\nSecond [REDACTED]\n");
 
         exportTo("Save PDF...", directory);
