@@ -104,7 +104,11 @@ The origin assigns an opaque receipt to each actual GET response. The benchmark 
 
 Two genuine captures from each packaged spider supplied 10 equivalent controls and 22 prespecified damaged or substituted variants. The previous grader at `f0bf092` passed 18 of the 22 damaged variants. In a separate 10-case challenge it also accepted altered lengths, MIME types, failed transfers or invalid seed placeholders. The revised grader accepted all 10 controls and rejected all 32 faulty variants. These related variations came from four captures. [Expected and observed decisions for all 42 cases](benchmarks/spider-export-challenge-2026-12-06.csv)
 
+A second replay used six genuine exports from the two packaged engines. Each export supplied seven equivalent variations and twelve damaged variations. At `f650d09` the benchmark accepted 66 of the 72 damaged variations and rejected six valid ones where every root request used an empty path. The corrected grader accepted all 42 equivalent variations and rejected all 72 damaged ones. The empty path and slash identify the same HTTP root for these GET requests. Failed or redirected seed entries now fail the comparison, as do range or encoding claims on the fixture’s known full, uncompressed responses. [Results by variation](benchmarks/spider-har-replay-2026-12-06.csv), [HTTP URI normalization](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.3)
+
 The packaged CI run also removes the chapter’s only link to the appendix while preserving the five-page inventory. A valid negative control reports successful engine exit, a matching HAR, and the appendix as the only missing required page. Traditional then reaches two pages and Client reaches four. A crash or an unreadable export fails the control even if the appendix is missing.
+
+A separate manual control replaced the root page’s button click handler with the HTML `disabled` attribute while keeping its destination in the inventory. Upstream ZAP 2.17.1 and WireZap each reached the same three pages with Traditional. Client reached four pages in both packages and reported only `/button-page` missing. The fixture recorded 7 upstream and 11 WireZap GETs for Client. All four launches exited successfully and their exports matched the server records.
 
 ## Review a recorded browser map
 
