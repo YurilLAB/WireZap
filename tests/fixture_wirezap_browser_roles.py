@@ -74,12 +74,13 @@ def observe(page, origin, nav, expected_role):
     observed = identity(page, origin)
     assert observed["role_id"] == expected_role
     navigation = {"location_id": location, "navigation_id": nav}
+    visibility, _ = observe_visibility(page, "h1")
     return [
         {"kind": "response", "location_id": location, "status": response.status, "in_scope": True},
         {"kind": "navigation", **navigation, "in_scope": True},
         {"kind": "visible", **navigation, "condition_id": "heading",
          "role_id": observed["role_id"], "identity_verified": observed["verified"],
-         **observe_visibility(heading)},
+         **visibility},
     ]
 
 

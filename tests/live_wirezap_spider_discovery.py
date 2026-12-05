@@ -1,13 +1,17 @@
 """Measure packaged spider discovery against five fixed, local documentation pages."""
 
 import argparse
+import base64
 import hashlib
 from collections import Counter
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import secrets
+import select
 import signal
 import subprocess
 import sys
@@ -18,7 +22,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.wirezap.har import MAX_HAR_BYTES, evaluate_har
-from tools.wirezap.json_input import read_bytes
+from tools.wirezap.json_input import decode_json, read_bytes
 
 
 PAGES = {
@@ -31,6 +35,14 @@ PAGES = {
     "/rendered-page": "Rendered link arrived",
     "/button-page": "Button arrived",
 }
+NOT_FOUND = "<!doctype html><title>Not found</title>"
+RECEIPT_HEADER = "X-WireZap-Fixture-Receipt"
+FETCH_HEADERS = {"sec-fetch-dest", "sec-fetch-mode", "sec-purpose", "purpose"}
+
+
+def fetch_metadata(headers):
+    return sorted((name.lower(), value.strip(" \t")) for name, value in headers
+                  if name.lower() in FETCH_HEADERS)
 
 
 class Site(BaseHTTPRequestHandler):
@@ -56,11 +68,13 @@ class Site(BaseHTTPRequestHandler):
                 destination = None
         self.server.visits.append((target, destination))
         path = target.partition("?")[0]
-        if path not in PAGES:
-            self.send_error(404)
-            return
-        body = PAGES[path].encode()
-        self.send_response(200)
+        status = 200 if path in PAGES else 404
+        text = PAGES.get(path, NOT_FOUND)
+        body = text.encode()
+        receipt = secrets.token_hex(16)
+        self.server.receipts[receipt] = (target, fetch_metadata(self.headers.items()), status, text)
+        self.send_response(status)
+        self.send_header(RECEIPT_HEADER, receipt)
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -80,7 +94,73 @@ def discovery_counts(engine, visits):
     return result
 
 
-def compare_export(path, base, visits):
+def har_headers(message):
+    fields = message.get("headers", [])
+    if not isinstance(fields, list) or any(
+        not isinstance(h, dict) or not isinstance(h.get("name"), str) or not isinstance(h.get("value"), str)
+        for h in fields
+    ):
+        raise ValueError("Invalid fixture export headers")
+    return [(h["name"].lower(), h["value"]) for h in fields]
+
+
+def exchange_error(entries, base, receipts):
+    """Check that each origin response is exported exactly once with its original request."""
+    seen = set()
+    for entry in entries:
+        request, response = entry["request"], entry.get("response")
+        if not isinstance(response, dict):
+            return "missing_response"
+        headers = har_headers(response)
+        markers = [value for name, value in headers if name == RECEIPT_HEADER.lower()]
+        status_code = response.get("status")
+        if type(status_code) is not int:
+            return "status_mismatch"
+        if status_code == 0 and not markers:
+            # The two packaged add-ons can export an empty seed placeholder.
+            content = response.get("content")
+            if (request["method"] == "GET" and request["url"] in (base, base + "/") and not headers
+                    and response.get("bodySize") == 0 and isinstance(content, dict)
+                    and content.get("size") == 0 and not content.get("text")):
+                continue
+            return "unexpected_placeholder"
+        if len(markers) != 1 or markers[0] not in receipts:
+            return "unknown_receipt"
+        marker = markers[0]
+        if marker in seen:
+            return "duplicate_receipt"
+        seen.add(marker)
+        target, metadata, status, text = receipts[marker]
+        url = request["url"]
+        if url == base:
+            url += "/"  # HTTP sends a slash for the empty origin path.
+        if request["method"] != "GET" or url != base + target or fetch_metadata(har_headers(request)) != metadata:
+            return "request_mismatch"
+        if status_code != status:
+            return "status_mismatch"
+        if any(response.get(field) not in (None, "") for field in ("_error", "_failureText")):
+            return "transfer_failed"
+        if response.get("redirectURL", "") != "":
+            return "response_headers_mismatch"
+        content = response.get("content")
+        if not isinstance(content, dict):
+            return "body_mismatch"
+        size = len(text.encode())
+        lengths = [value.strip(" \t") for name, value in headers if name == "content-length"]
+        types = [value.strip(" \t").lower() for name, value in headers if name == "content-type"]
+        if (lengths != [str(size)] or types != ["text/html"]
+                or str(content.get("mimeType")).lower() != "text/html"):
+            return "response_headers_mismatch"
+        if any(n not in (-1, size) for n in (response.get("bodySize", -1), content.get("size", -1))):
+            return "body_mismatch"
+        encoding = content.get("encoding", "")
+        expected = base64.b64encode(text.encode()).decode("ascii") if encoding == "base64" else text
+        if encoding not in ("", "base64") or content.get("text") != expected:
+            return "body_mismatch"
+    return None if len(seen) == len(receipts) else "missing_receipt"
+
+
+def compare_export(path, base, visits, receipts):
     """Compare the export with the fixture's own bodies and independent arrival log."""
     try:
         with path.open("rb") as capture:
@@ -96,6 +176,8 @@ def compare_export(path, base, visits):
             ]
             observations, _ = evaluate_har(raw, {"sha256": digest, "routes": rules}, list(PAGES))
             pages[kind] = sorted(row["route_id"] for row in observations)
+        entries = decode_json(raw, allow_bom=True)["log"]["entries"]
+        error = exchange_error(entries, base, receipts)
     except FileNotFoundError:
         return {"status": "missing"}
     except (OSError, ValueError, RecursionError):
@@ -103,24 +185,47 @@ def compare_export(path, base, visits):
     expected_http = {route for route, _ in visits if route in PAGES}
     expected_documents = {route for route, dest in visits if route in PAGES and dest == "document"}
     agrees = set(pages["http_pages"]) == expected_http and set(pages["document_pages"]) == expected_documents
-    return {"status": "matched" if agrees else "mismatch", **pages}
+    if error:
+        return {"status": "mismatch", **pages, "exchange_error": error}
+    # Every other entry has exactly one matching origin receipt at this point.
+    return {"status": "matched" if agrees else "mismatch", **pages, "seed_placeholders": len(entries) - len(receipts)}
+
+
+def observed_exit_by(pid, deadline):
+    """Leave the launcher waitable and require an exit observation within the budget."""
+    try:
+        fd = os.pidfd_open(pid)
+    except (AttributeError, OSError) as error:
+        if isinstance(error, OSError) and error.errno not in (errno.ENOSYS, errno.EPERM, errno.EACCES):
+            raise
+        # Older kernels and restricted containers can still observe without reaping.
+        while True:
+            exited = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+            remaining = deadline - time.monotonic()
+            if exited is not None or remaining <= 0:
+                return exited is not None and remaining >= 0
+            time.sleep(min(0.1, remaining / 2))
+    try:
+        observer = select.poll()
+        observer.register(fd, select.POLLIN)
+        ready = observer.poll(max(0.0, deadline - time.monotonic()) * 1000)
+        return bool(ready) and time.monotonic() <= deadline
+    finally:
+        os.close(fd)
 
 
 def run_fixture_job(command, *, cwd, env, timeout):
     """Bound a fixture job and clean up remaining workers in its private process group."""
+    deadline = time.monotonic() + timeout
     try:
         process = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True)
     except OSError:
         return "launch_error", None
-    deadline = time.monotonic() + timeout
     try:
         # Leave the leader waitable until cleanup. Its PID, also the process
         # group ID, cannot be reassigned to a different job in the meantime.
-        while os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return "wall_timeout", None
-            time.sleep(min(remaining, 0.1))
+        if not observed_exit_by(process.pid, deadline):
+            return "wall_timeout", None
     finally:
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
@@ -128,52 +233,69 @@ def run_fixture_job(command, *, cwd, env, timeout):
     return ("finished" if process.returncode == 0 else "process_error"), process.returncode
 
 
-def measure(engine, installation, firefox, *, timeout=130):
-    with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
-        site.visits = []
-        evidence = {"status": "unavailable"}
-        worker = Thread(target=site.serve_forever)
-        worker.start()
+@contextmanager
+def serving(site):
+    worker = Thread(target=site.serve_forever)
+    worker.start()
+    try:
+        yield
+    finally:
         try:
-            work = Path(tmp)
-            (work / "firefox").symlink_to(firefox)
-            base = f"http://127.0.0.1:{site.server_port}"
-            params = {"url": base + "/", "context": "docs", "maxDuration": 1}
-            if engine == "spiderClient":
-                params.update(browserId="firefox-headless", numberOfBrowsers=1, scopeCheck="Strict", shutdownTime=5)
-            plan = {
-                "env": {"contexts": [{"name": "docs", "urls": [base]}], "parameters": {"failOnError": True}},
-                "jobs": [
-                    {"type": engine, "parameters": params},
-                    {"type": "export", "parameters": {"type": "har", "source": "all", "context": "docs",
-                                                      "fileName": str(work / "spider.har")}},
-                ],
-            }
-            plan_file = work / "fixture.yaml"
-            plan_file.write_text(json.dumps(plan))
-            env = {**os.environ, "PATH": str(work) + os.pathsep + os.environ["PATH"],
-                   "MOZ_HEADLESS": "1", "SE_OFFLINE": "true"}
-            reason, exit_code = run_fixture_job([
-                str(installation / "zap.sh"), "-cmd", "-silent", "-dir", str(work / "profile"),
-                "-config", "network.localServers.mainProxy.port=0", "-config", "selenium.firefoxBinary=" + str(firefox),
-                "-autorun", str(plan_file),
-            ], cwd=installation, env=env, timeout=timeout)
-        except KeyboardInterrupt as interrupted:
-            reason = "terminated" if interrupted.args == (signal.SIGTERM,) else "cancelled"
-            exit_code = None
-        finally:
             site.shutdown()
             worker.join()
-        if reason == "finished":
-            evidence = compare_export(work / "spider.har", base, site.visits)
-    result = discovery_counts(engine, site.visits)
+        except KeyboardInterrupt:
+            # A signal can interrupt shutdown before the server acknowledges it.
+            # Finish releasing the listener before reporting the cancellation.
+            site.shutdown()
+            worker.join()
+            raise
+
+
+def measure(engine, installation, firefox, *, timeout=130):
+    visits = []
+    evidence = {"status": "unavailable"}
+    exit_code = None
+    try:
+        with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
+            site.visits = visits
+            site.receipts = {}
+            with serving(site):
+                work = Path(tmp)
+                (work / "firefox").symlink_to(firefox)
+                base = f"http://127.0.0.1:{site.server_port}"
+                params = {"url": base + "/", "context": "docs", "maxDuration": 1}
+                if engine == "spiderClient":
+                    params.update(browserId="firefox-headless", numberOfBrowsers=1, scopeCheck="Strict", shutdownTime=5)
+                plan = {
+                    "env": {"contexts": [{"name": "docs", "urls": [base]}], "parameters": {"failOnError": True}},
+                    "jobs": [
+                        {"type": engine, "parameters": params},
+                        {"type": "export", "parameters": {"type": "har", "source": "all", "context": "docs",
+                                                          "fileName": str(work / "spider.har")}},
+                    ],
+                }
+                plan_file = work / "fixture.yaml"
+                plan_file.write_text(json.dumps(plan))
+                env = {**os.environ, "PATH": str(work) + os.pathsep + os.environ["PATH"],
+                       "MOZ_HEADLESS": "1", "SE_OFFLINE": "true"}
+                reason, exit_code = run_fixture_job([
+                    str(installation / "zap.sh"), "-cmd", "-silent", "-dir", str(work / "profile"),
+                    "-config", "network.localServers.mainProxy.port=0", "-config", "selenium.firefoxBinary=" + str(firefox),
+                    "-autorun", str(plan_file),
+                ], cwd=installation, env=env, timeout=timeout)
+            if reason == "finished":
+                evidence = compare_export(work / "spider.har", base, visits, site.receipts)
+    except KeyboardInterrupt as interrupted:
+        reason = "terminated" if interrupted.args == (signal.SIGTERM,) else "cancelled"
+    result = discovery_counts(engine, visits)
     required = PAGES.keys() if engine == "spiderClient" else {"/", "/chapter", "/appendix"}
     result["missing_required"] = sorted(set(required).difference(result["reached"]))
     result["exported_evidence"] = evidence
     result["runner_stop"] = reason
     result["process_exit_code"] = exit_code
     result["fixture_status"] = (
-        "passed" if evidence["status"] == "matched" and not result["missing_required"] else "incomplete"
+        "passed" if reason == "finished" and evidence["status"] == "matched" and not result["missing_required"]
+        else "incomplete"
     )
     print(json.dumps(result), flush=True)
     return result
@@ -190,6 +312,29 @@ def compare_spiders(installation, firefox):
     return 0 if success else 1
 
 
+def check_removed_link(installation, firefox):
+    expected = {
+        "spider": ["/", "/chapter"],
+        "spiderClient": ["/", "/button-page", "/chapter", "/rendered-page"],
+    }
+    success = True
+    for engine, pages in expected.items():
+        result = measure(engine, installation, firefox)
+        if result["runner_stop"] in ("cancelled", "terminated"):
+            return 143 if result["runner_stop"] == "terminated" else 130
+        evidence = result["exported_evidence"]
+        correct = (
+            result["runner_stop"] == "finished" and result["process_exit_code"] == 0
+            and result["fixture_status"] == "incomplete" and result["missing_required"] == ["/appendix"]
+            and result["reached"] == pages and "/appendix" not in result["requests"]
+            and evidence["status"] == "matched" and evidence["http_pages"] == pages
+            and evidence["document_pages"] == (pages if engine == "spiderClient" else [])
+        )
+        print(json.dumps({"control": "removed_link", "engine": engine, "passed": correct}), flush=True)
+        success = success and correct
+    return 0 if success else 1
+
+
 def main():
     namespace = Path("/proc/self/ns/net")
     if not namespace.is_symlink() or os.environ.get("WIREZAP_LOOPBACK_NETNS") != os.readlink(namespace):
@@ -197,9 +342,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("installation", type=Path, help="extracted Linux distribution containing zap.sh")
     parser.add_argument("firefox", type=Path, help="installed Firefox executable")
+    parser.add_argument("--removed-link", action="store_true",
+                        help="check that both engines report the deliberately missing appendix")
     args = parser.parse_args()
     installation = args.installation.resolve(strict=True)
     firefox = args.firefox.resolve(strict=True)
+    if args.removed_link:
+        from unittest.mock import patch
+
+        # Keep the inventory intact while removing the only link to the appendix.
+        with patch.dict(PAGES, {"/chapter": "<p>End of chapter.</p>"}):
+            return check_removed_link(installation, firefox)
     return compare_spiders(installation, firefox)
 
 
