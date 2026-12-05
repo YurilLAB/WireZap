@@ -38,8 +38,10 @@ import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserDefinedFileAttributeView;
 import java.security.GeneralSecurityException;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.EnumSet;
 import java.util.Locale;
 import java.util.UUID;
@@ -50,6 +52,8 @@ import java.util.zip.ZipInputStream;
 final class ReportReviewFiles {
     static final int MAX_TEXT_BYTES = ReportRecovery.MAX_TEXT_BYTES;
     static final String SHARE_NAME = "wirezap-reviewed-report.txt";
+    static final String PDF_NAME = "wirezap-reviewed-report.pdf";
+    static final String DRAFT_NAME = "wirezap-report-draft.eml";
     static final String RECOVERY_NAME = "wirezap-private-recovery.wzr";
     private static final String STAGING_NAME = ".wirezap-review.pending";
     private static final FileTime NEUTRAL_TIME = FileTime.fromMillis(315532800000L);
@@ -192,7 +196,7 @@ final class ReportReviewFiles {
             throws IOException, GeneralSecurityException {
         byte[] envelope = ReportRecovery.seal(original, password);
         try {
-            publish(directory, RECOVERY_NAME, envelope, SHARE_NAME);
+            publish(directory, RECOVERY_NAME, envelope);
         } finally {
             Arrays.fill(envelope, (byte) 0);
         }
@@ -204,22 +208,55 @@ final class ReportReviewFiles {
             if (bytes.length > ReportRecovery.MAX_TEXT_BYTES) {
                 throw new IOException("Report exceeds the size limit.");
             }
-            publish(directory, SHARE_NAME, bytes, RECOVERY_NAME);
+            publish(directory, SHARE_NAME, bytes);
         } finally {
             Arrays.fill(bytes, (byte) 0);
         }
     }
 
-    static void writeSummary(Path directory, String text) throws IOException {
-        publish(
-                directory,
-                RedactedAlertSummary.FILE_NAME,
-                text.getBytes(StandardCharsets.UTF_8),
-                null);
+    static Path savePdf(Path directory, String visibleText) throws IOException {
+        return publish(directory, PDF_NAME, ReportReviewPdf.render(visibleText));
     }
 
-    private static void publish(Path directory, String name, byte[] bytes, String incompatible)
-            throws IOException {
+    static Path saveEmailDraft(Path directory, String visibleText) throws IOException {
+        byte[] pdf = ReportReviewPdf.render(visibleText);
+        // All message headers and filenames are fixed. Only the attachment carries report data.
+        String boundary = "wirezap-reviewed-attachment";
+        String headers =
+                "X-Unsent: 1\r\nSubject: Reviewed report\r\nMIME-Version: 1.0\r\n"
+                        + "Content-Type: multipart/mixed; boundary=\""
+                        + boundary
+                        + "\"\r\n\r\n"
+                        + "--"
+                        + boundary
+                        + "\r\nContent-Type: text/plain; charset=us-ascii\r\n\r\n"
+                        + "The reviewed report is attached.\r\n"
+                        + "--"
+                        + boundary
+                        + "\r\nContent-Type: application/pdf\r\n"
+                        + "Content-Disposition: attachment; filename=\""
+                        + PDF_NAME
+                        + "\"\r\n"
+                        + "Content-Transfer-Encoding: base64\r\n\r\n";
+        byte[] prefix = headers.getBytes(StandardCharsets.US_ASCII);
+        byte[] encoded = Base64.getMimeEncoder().encode(pdf);
+        byte[] footer = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII);
+        byte[] draft =
+                ByteBuffer.allocate(prefix.length + encoded.length + footer.length)
+                        .put(prefix)
+                        .put(encoded)
+                        .put(footer)
+                        .array();
+        return publish(directory, DRAFT_NAME, draft);
+    }
+
+    static void writeSummary(Path directory, String text) throws IOException {
+        publish(directory, RedactedAlertSummary.FILE_NAME, text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static Path publish(Path directory, String name, byte[] bytes) throws IOException {
+        boolean review = !name.equals(RedactedAlertSummary.FILE_NAME);
+        Path target = directory.resolve(name);
         if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Choose an existing directory.");
         }
@@ -234,10 +271,7 @@ final class ReportReviewFiles {
         // Public and recovery exports contend for the same staging name so concurrent processes
         // cannot both pass the directory separation check. Only its creator may clean it up.
         Path temporary =
-                directory.resolve(
-                        incompatible == null
-                                ? ".wirezap-" + UUID.randomUUID() + ".tmp"
-                                : STAGING_NAME);
+                directory.resolve(review ? STAGING_NAME : ".wirezap-" + UUID.randomUUID() + ".tmp");
         var channel =
                 FileChannel.open(
                         temporary,
@@ -245,8 +279,22 @@ final class ReportReviewFiles {
                         attributes);
         try {
             try (channel) {
-                if (incompatible != null) {
-                    requireAbsent(directory.resolve(incompatible));
+                if (name.equals(RECOVERY_NAME)) {
+                    requireAbsent(directory.resolve(SHARE_NAME));
+                    requireAbsent(directory.resolve(PDF_NAME));
+                    requireAbsent(directory.resolve(DRAFT_NAME));
+                } else if (review) {
+                    requireAbsent(directory.resolve(RECOVERY_NAME));
+                }
+                // Copying or emailing the same reviewed snapshot after saving it is common.
+                // Reuse only byte-identical regular files. An older report must never be handed
+                // off.
+                if ((name.equals(PDF_NAME) || name.equals(DRAFT_NAME))
+                        && Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    if (matchesFile(target, bytes)) {
+                        return target;
+                    }
+                    throw new FileAlreadyExistsException(name);
                 }
                 ByteBuffer buffer = ByteBuffer.wrap(bytes);
                 while (buffer.hasRemaining()) {
@@ -257,9 +305,42 @@ final class ReportReviewFiles {
             Files.getFileAttributeView(
                             temporary, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
                     .setTimes(NEUTRAL_TIME, NEUTRAL_TIME, null);
-            Files.createLink(directory.resolve(name), temporary);
+            Files.createLink(target, temporary);
+            return target;
         } finally {
             Files.deleteIfExists(temporary);
+        }
+    }
+
+    private static boolean matchesFile(Path target, byte[] expected) throws IOException {
+        BasicFileAttributes attrs =
+                Files.readAttributes(target, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attrs.isRegularFile()
+                || attrs.size() != expected.length
+                || !NEUTRAL_TIME.equals(attrs.lastModifiedTime())) {
+            return false;
+        }
+        // A clipboard file transfer can carry annotations added after the original export.
+        var userAttributes =
+                Files.getFileAttributeView(
+                        target, UserDefinedFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+        if (userAttributes != null
+                && Files.getFileStore(target)
+                        .supportsFileAttributeView(UserDefinedFileAttributeView.class)
+                && !userAttributes.list().isEmpty()) {
+            return false;
+        }
+        try (var input = Files.newInputStream(target, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] block = new byte[8192];
+            for (int offset = 0; offset < expected.length; ) {
+                int count = input.read(block, 0, Math.min(block.length, expected.length - offset));
+                if (count < 0
+                        || !Arrays.equals(block, 0, count, expected, offset, offset + count)) {
+                    return false;
+                }
+                offset += count;
+            }
+            return input.read() == -1;
         }
     }
 

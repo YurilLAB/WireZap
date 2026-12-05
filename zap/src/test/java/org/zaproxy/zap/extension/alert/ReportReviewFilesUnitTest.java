@@ -19,6 +19,7 @@
  */
 package org.zaproxy.zap.extension.alert;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -28,11 +29,15 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.UserDefinedFileAttributeView;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -126,6 +131,87 @@ class ReportReviewFilesUnitTest {
         try (var files = Files.list(root)) {
             assertEquals(List.of(file), files.toList());
         }
+    }
+
+    @Test
+    void aSavedPdfCanBeCopiedAndAttachedOnlyWithTheReviewedBytes() throws Exception {
+        String visible = "Public report [REDACTED]\nBcc: private@example.invalid";
+        Path pdf = ReportReviewFiles.savePdf(root, visible);
+        byte[] expected = Files.readAllBytes(pdf);
+        assertEquals(pdf, ReportReviewFiles.savePdf(root, visible));
+        Path draft = ReportReviewFiles.saveEmailDraft(root, visible);
+        assertEquals(draft, ReportReviewFiles.saveEmailDraft(root, visible));
+        String message = Files.readString(draft, StandardCharsets.US_ASCII);
+        assertFalse(message.contains("private@example.invalid"));
+        assertFalse(message.contains(root.toString()));
+        String marker = "Content-Transfer-Encoding: base64\r\n\r\n";
+        String attachment =
+                message.substring(
+                        message.indexOf(marker) + marker.length(), message.lastIndexOf("\r\n--"));
+        assertArrayEquals(expected, Base64.getMimeDecoder().decode(attachment));
+
+        assertThrows(IOException.class, () -> ReportReviewFiles.saveEmailDraft(root, "Changed"));
+        assertThrows(IOException.class, () -> ReportReviewFiles.savePdf(root, "Changed"));
+        assertArrayEquals(expected, Files.readAllBytes(pdf));
+        byte[] modified = expected.clone();
+        modified[modified.length / 2] ^= 1;
+        FileTime originalTime = Files.getLastModifiedTime(pdf);
+        Files.write(pdf, modified);
+        Files.setLastModifiedTime(pdf, originalTime);
+        assertThrows(IOException.class, () -> ReportReviewFiles.savePdf(root, visible));
+        assertArrayEquals(modified, Files.readAllBytes(pdf));
+    }
+
+    @Test
+    void pdfAndDraftDestinationsAreIncompatibleWithRecoveryInEitherOrder() throws Exception {
+        Path privateFolder = Files.createDirectory(root.resolve("private"));
+        Files.writeString(privateFolder.resolve(ReportReviewFiles.RECOVERY_NAME), "private");
+        assertThrows(IOException.class, () -> ReportReviewFiles.savePdf(privateFolder, "report"));
+        assertThrows(
+                IOException.class, () -> ReportReviewFiles.saveEmailDraft(privateFolder, "report"));
+        for (String name : List.of(ReportReviewFiles.PDF_NAME, ReportReviewFiles.DRAFT_NAME)) {
+            Path publicFolder = Files.createDirectory(root.resolve(name + "-folder"));
+            Files.writeString(publicFolder.resolve(name), "public");
+            assertThrows(
+                    IOException.class,
+                    () ->
+                            ReportReviewFiles.writeRecovery(
+                                    publicFolder,
+                                    "original",
+                                    "unit test passphrase".toCharArray()));
+            assertFalse(Files.exists(publicFolder.resolve(ReportReviewFiles.RECOVERY_NAME)));
+            assertFalse(Files.exists(publicFolder.resolve(".wirezap-review.pending")));
+        }
+    }
+
+    @Test
+    void refusesToReuseAFileWithAnExternalTimestamp() throws Exception {
+        Path pdf = ReportReviewFiles.savePdf(root, "Reviewed");
+        Files.setLastModifiedTime(pdf, FileTime.fromMillis(1618963200000L));
+        assertThrows(IOException.class, () -> ReportReviewFiles.savePdf(root, "Reviewed"));
+    }
+
+    @Test
+    void refusesToHandOffAFileAnnotatedAfterExport() throws Exception {
+        assumeTrue(
+                Files.getFileStore(root)
+                        .supportsFileAttributeView(UserDefinedFileAttributeView.class));
+        Path pdf = ReportReviewFiles.savePdf(root, "Reviewed");
+        var attributes = Files.getFileAttributeView(pdf, UserDefinedFileAttributeView.class);
+        attributes.write("wirezap-test-note", ByteBuffer.wrap(new byte[] {1}));
+        assertThrows(IOException.class, () -> ReportReviewFiles.savePdf(root, "Reviewed"));
+        assertTrue(attributes.list().contains("wirezap-test-note"));
+    }
+
+    @Test
+    void anIdenticalPdfBehindASymlinkCannotBeReused() throws Exception {
+        assumeTrue(
+                Files.getFileStore(root).supportsFileAttributeView(PosixFileAttributeView.class));
+        Path elsewhere = Files.createDirectory(root.resolve("elsewhere"));
+        Path original = ReportReviewFiles.savePdf(elsewhere, "Reviewed");
+        Path link = Files.createSymbolicLink(root.resolve(ReportReviewFiles.PDF_NAME), original);
+        assertThrows(IOException.class, () -> ReportReviewFiles.savePdf(root, "Reviewed"));
+        assertTrue(Files.isSymbolicLink(link));
     }
 
     @Test

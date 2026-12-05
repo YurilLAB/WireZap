@@ -131,8 +131,9 @@ def summarize(inventory_raw, capture_raw):
             if nav in used_navigations:
                 raise ValueError("Reused browser navigation identifier")
             used_navigations.add(nav)
-            current = (nav, location) if authorized and in_scope and location in locations else None
-            if current is not None:
+            # An in-scope sign-in page can establish identity loss even outside the inventory.
+            current = (nav, location) if authorized and in_scope else None
+            if current is not None and location in locations:
                 navigated.add(location)
         elif kind == "visible":
             (nav, location, condition, document, element, viewport,

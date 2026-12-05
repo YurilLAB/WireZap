@@ -26,6 +26,9 @@ and licensed under the Clarified Artistic License.
 In October 2014, imported files licensed under the GPL were relicensed with
 permission from the authors under Apache 2.0.
 
+The Liberation Sans font bundled in Apache PDFBox is licensed under the SIL Open Font License 1.1.
+The PDFBox JAR includes the font copyright notices and license in `META-INF/LICENSE`.
+
 The following components/libraries are distributed in this package,
 and subject to their respective licenses.
 
@@ -45,6 +48,7 @@ and subject to their respective licenses.
 | ezmorph-1.0.6.jar                   | Apache 2.0                |
 | flatlaf-3.8.jar                     | Apache 2.0                |
 | flatlaf-swingx-3.8.jar              | Apache 2.0                |
+| fontbox-3.0.8.jar                   | Apache 2.0                |
 | harlib-1.1.3.jar                    | Apache 2.0                |
 | hsqldb-2.7.4.jar                    | BSD                       |
 | jackson-core-asl-1.9.13.jar         | Apache 2.0                |
@@ -58,6 +62,8 @@ and subject to their respective licenses.
 | log4j-api-2.26.1.jar                | Apache 2.0                |
 | log4j-core-2.26.1.jar               | Apache 2.0                |
 | log4j-jul-2.26.1.jar                | Apache 2.0                |
+| pdfbox-3.0.8.jar                    | Apache 2.0                |
+| pdfbox-io-3.0.8.jar                 | Apache 2.0                |
 | rsyntaxtextarea-4.0.2.jar           | BSD-3 clause              |
 | swingx-all-1.6.5-1.jar              | LGPL 2.1                  |
 | xom-1.4.6.jar                       | LGPL                      |

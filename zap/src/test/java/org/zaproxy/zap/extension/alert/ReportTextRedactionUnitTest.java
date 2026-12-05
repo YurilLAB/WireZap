@@ -64,6 +64,37 @@ class ReportTextRedactionUnitTest {
     }
 
     @Test
+    void removesEveryPartOfLinkedIndicConsonantsAsOneSelection() {
+        for (String cluster : new String[] {"क्ष", "ক্ষ", "ત્ક", "क्‍ष", "क़‍्त", "क्त्य", "က္က"}) {
+            String text = "a" + cluster + "-" + cluster + "z";
+            for (int i = 1; i <= cluster.length(); i++) {
+                assertEquals(
+                        "a[REDACTED]-" + cluster + "z",
+                        ReportTextRedaction.apply(text, i, i + 1, false));
+                assertEquals(
+                        "a[REDACTED]-[REDACTED]z", ReportTextRedaction.apply(text, i, i + 1, true));
+            }
+        }
+    }
+
+    @Test
+    void aLinkerMayStartAClusterOrFollowPunctuation() {
+        assertEquals("[REDACTED]", ReportTextRedaction.apply("्त", 1, 2, false));
+        assertEquals("[REDACTED]", ReportTextRedaction.apply("?्त", 2, 3, false));
+        assertEquals("[REDACTED]", ReportTextRedaction.apply("ᳵক", 1, 2, false));
+    }
+
+    @Test
+    void leavesIndependentLettersIntactAcrossNonJoiningBoundaries() {
+        for (String prefix : new String[] {"क", "अ", "क् ", "क्‌", "क्a"}) {
+            assertEquals(
+                    prefix + "[REDACTED]",
+                    ReportTextRedaction.apply(
+                            prefix + "ष", prefix.length(), prefix.length() + 1, false));
+        }
+    }
+
+    @Test
     void agreesWithAllOverlappingLiteralRanges() {
         var random = new Random(39517);
         for (int run = 0; run < 3000; run++) {

@@ -25,6 +25,8 @@ import java.awt.GridLayout;
 import java.awt.Toolkit;
 import java.awt.Window;
 import java.awt.datatransfer.StringSelection;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
@@ -39,6 +41,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JDialog;
@@ -53,6 +56,7 @@ import javax.swing.SwingWorker;
 import javax.swing.text.BadLocationException;
 import javax.swing.text.DefaultEditorKit;
 import javax.swing.text.PlainDocument;
+import org.jdesktop.swingx.WrapLayout;
 import org.parosproxy.paros.Constant;
 
 /** Review a frozen report as plain text. The share writer can see only the current document. */
@@ -67,8 +71,12 @@ final class ReportReviewDialog extends JDialog {
     private final JButton protect = button("protect", this::protectOriginal);
     private final JButton redact = button("redact", () -> redact(false));
     private final JButton redactAll = button("redactall", () -> redact(true));
-    private final JButton save = button("save", this::saveShare);
+    private final JButton save = button("save", () -> export(Export.TEXT));
+    private final JButton savePdf = button("savepdf", () -> export(Export.PDF));
+    private final JButton copyPdf = button("copypdf", () -> export(Export.COPY_PDF));
+    private final JButton emailPdf = button("emailpdf", () -> export(Export.EMAIL_DRAFT));
     private final JButton close = button("close", this::closeReview);
+    private final Predicate<Path> openDraft;
     private final Set<Path> sharedFolders = new HashSet<>();
     private final Set<Path> recoveryFolders = new HashSet<>();
     private boolean originalProtected;
@@ -79,7 +87,12 @@ final class ReportReviewDialog extends JDialog {
     private boolean busy;
 
     ReportReviewDialog(Window owner, String snapshot) {
+        this(owner, snapshot, ReportPdfHandoff::openDraft);
+    }
+
+    ReportReviewDialog(Window owner, String snapshot, Predicate<Path> openDraft) {
         super(owner, msg("title"), ModalityType.DOCUMENT_MODAL);
+        this.openDraft = openDraft;
         setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
         addWindowListener(
                 new WindowAdapter() {
@@ -89,7 +102,7 @@ final class ReportReviewDialog extends JDialog {
                     }
                 });
 
-        var fileActions = new JPanel(new FlowLayout(FlowLayout.LEADING));
+        var fileActions = actionRow();
         fileActions.add(open);
         fileActions.add(protect);
         fileActions.add(recover);
@@ -100,15 +113,29 @@ final class ReportReviewDialog extends JDialog {
         text.setName("wirezap.reportreview.text");
         source.setLabelFor(text);
         text.addCaretListener(event -> refreshActions());
-        var editActions = new JPanel(new FlowLayout(FlowLayout.TRAILING));
+        var editActions = actionRow();
         editActions.add(redact);
         editActions.add(redactAll);
-        editActions.add(save);
-        editActions.add(close);
+        var exportActions = actionRow();
+        exportActions.add(save);
+        String pdfDescription = msg("pdfformat");
+        savePdf.setToolTipText(pdfDescription);
+        copyPdf.setToolTipText(pdfDescription);
+        emailPdf.setToolTipText(pdfDescription);
+        exportActions.add(savePdf);
+        exportActions.add(copyPdf);
+        exportActions.add(emailPdf);
+        var footer = new JPanel(new BorderLayout());
+        footer.add(exportActions, BorderLayout.CENTER);
+        var closeAction = new JPanel(new FlowLayout(FlowLayout.TRAILING));
+        closeAction.add(close);
+        footer.add(closeAction, BorderLayout.LINE_END);
         var bottom = new JPanel(new BorderLayout());
         bottom.add(status, BorderLayout.PAGE_START);
-        bottom.add(editActions, BorderLayout.PAGE_END);
+        bottom.add(editActions, BorderLayout.CENTER);
+        bottom.add(footer, BorderLayout.PAGE_END);
         status.setName("wirezap.reportreview.status");
+        status.addPropertyChangeListener("text", event -> status.setToolTipText(status.getText()));
 
         var content = new JPanel(new BorderLayout(0, 8));
         content.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
@@ -123,8 +150,31 @@ final class ReportReviewDialog extends JDialog {
         } else {
             load(snapshot, "snapshot");
         }
-        pack();
-        setLocationRelativeTo(owner);
+        packForScreen(this, owner);
+    }
+
+    private static void packForScreen(JDialog dialog, Window owner) {
+        dialog.pack();
+        var screen = dialog.getGraphicsConfiguration();
+        var bounds = screen.getBounds();
+        var insets = Toolkit.getDefaultToolkit().getScreenInsets(screen);
+        dialog.setSize(
+                Math.min(dialog.getWidth(), bounds.width - insets.left - insets.right),
+                Math.min(dialog.getHeight(), bounds.height - insets.top - insets.bottom));
+        dialog.setLocationRelativeTo(owner);
+    }
+
+    private static JPanel actionRow() {
+        var row = new JPanel(new WrapLayout(FlowLayout.LEADING));
+        row.addComponentListener(
+                new ComponentAdapter() {
+                    @Override
+                    public void componentResized(ComponentEvent event) {
+                        // The preferred height of a wrapping row depends on its current width.
+                        row.revalidate();
+                    }
+                });
+        return row;
     }
 
     private static String msg(String key) {
@@ -178,6 +228,9 @@ final class ReportReviewDialog extends JDialog {
         redact.setEnabled(!busy && selected);
         redactAll.setEnabled(!busy && selected);
         save.setEnabled(!busy && hasReport);
+        savePdf.setEnabled(!busy && hasReport);
+        copyPdf.setEnabled(!busy && hasReport);
+        emailPdf.setEnabled(!busy && hasReport);
         close.setEnabled(!busy);
     }
 
@@ -259,8 +312,7 @@ final class ReportReviewDialog extends JDialog {
         content.add(actions, BorderLayout.PAGE_END);
         dialog.setContentPane(content);
         dialog.setDefaultCloseOperation(DISPOSE_ON_CLOSE);
-        dialog.pack();
-        dialog.setLocationRelativeTo(this);
+        packForScreen(dialog, this);
         try {
             dialog.setVisible(true);
         } finally {
@@ -302,8 +354,15 @@ final class ReportReviewDialog extends JDialog {
                 "editfailed");
     }
 
-    private void saveShare() {
-        if (imported && !edited && !confirm("unmarked", "save")) {
+    private enum Export {
+        TEXT,
+        PDF,
+        COPY_PDF,
+        EMAIL_DRAFT
+    }
+
+    private void export(Export format) {
+        if (imported && !edited && !confirm("unmarked", "sharetitle")) {
             return;
         }
         Path directory = choose("sharedir", true);
@@ -314,13 +373,35 @@ final class ReportReviewDialog extends JDialog {
         runTask(
                 () -> {
                     checkSeparate(directory, recoveryFolders);
-                    ReportReviewFiles.writeShare(directory, visible);
-                    return directory;
+                    return switch (format) {
+                        case TEXT -> {
+                            ReportReviewFiles.writeShare(directory, visible);
+                            yield directory.resolve(ReportReviewFiles.SHARE_NAME);
+                        }
+                        case PDF, COPY_PDF -> ReportReviewFiles.savePdf(directory, visible);
+                        case EMAIL_DRAFT -> ReportReviewFiles.saveEmailDraft(directory, visible);
+                    };
                 },
                 saved -> {
-                    sharedFolders.add(saved);
+                    sharedFolders.add(directory);
                     dirty = false;
-                    status.setText(msg("saved"));
+                    switch (format) {
+                        case TEXT -> status.setText(msg("saved"));
+                        case PDF -> status.setText(msg("pdfsaved"));
+                        case COPY_PDF -> {
+                            try {
+                                ReportPdfHandoff.copy(saved);
+                                status.setText(msg("pdfcopied"));
+                            } catch (IOException e) {
+                                status.setText(msg("copyfailed"));
+                            }
+                        }
+                        case EMAIL_DRAFT -> runTask(
+                                () -> openDraft.test(saved),
+                                opened ->
+                                        status.setText(msg(opened ? "draftopened" : "draftsaved")),
+                                "draftsaved");
+                    }
                 },
                 "writefailed");
     }
@@ -437,6 +518,8 @@ final class ReportReviewDialog extends JDialog {
                         message = "separate";
                     } else if (cause instanceof FileAlreadyExistsException) {
                         message = "exists";
+                    } else if (cause instanceof ReportReviewPdf.UnsupportedTextException) {
+                        message = "pdfunsupported";
                     }
                     status.setText(msg(message));
                 }
