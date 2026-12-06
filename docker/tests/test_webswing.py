@@ -52,31 +52,37 @@ class TestWebswing(unittest.TestCase):
         self.assertEqual(docker_build["with"]["build-contexts"].strip(),
                          "addons=" + download["with"]["path"])
 
+    def prepare_launcher(self, tmp):
+        root = Path(tmp)
+        webswing = root / "webswing"
+        (webswing / "server").mkdir(parents=True)
+        (webswing / "webswing-server.war").touch()
+        (webswing / "server" / "webswing-jetty-launcher.jar").touch()
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        for name, script in {"xvfb-run": "exit 0", "java": ('printf "%s" "$WEBSWING_LAUNCH_ARGS" > "$TEST_CAPTURE"\n'
+                                                      'printf "%s\\n" "$@" > "$TEST_CAPTURE.args"'),
+                             "ldconfig": "echo 'libXext libXi libXtst libXrender'"}.items():
+            exe = bin_dir / name
+            exe.write_text("#!/bin/sh\n" + script + "\n")
+            exe.chmod(0o755)
+
+        # Relocate the container's fixed installation path for the host-side smoke test.
+        launcher = root / "zap-webswing.sh"
+        launcher.write_text((DOCKER / launcher.name).read_text().replace(
+            "export HOME=/zap/webswing", 'export HOME="$TEST_WEBSWING_DIR"'))
+        capture = root / "capture"
+        (webswing / "webswing.properties").write_text((DOCKER / "webswing.properties").read_text())
+        template = (DOCKER / "webswing.config").read_text()
+        config = webswing / "webswing.config"
+        env = {**os.environ, "PATH": os.pathsep.join([str(bin_dir), os.environ["PATH"]]),
+               "JAVA_HOME": str(root), "TEST_WEBSWING_DIR": str(webswing),
+               "TEST_CAPTURE": str(capture)}
+        return launcher, webswing, capture, template, config, env
+
     def test_launcher_keeps_options_out_of_output(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            webswing = root / "webswing"
-            (webswing / "server").mkdir(parents=True)
-            (webswing / "webswing-server.war").touch()
-            (webswing / "server" / "webswing-jetty-launcher.jar").touch()
-            bin_dir = root / "bin"
-            bin_dir.mkdir()
-            for name, script in {"xvfb-run": "exit 0", "java": 'printf "%s" "$WEBSWING_LAUNCH_ARGS" > "$TEST_CAPTURE"',
-                                 "ldconfig": "echo 'libXext libXi libXtst libXrender'"}.items():
-                exe = bin_dir / name
-                exe.write_text("#!/bin/sh\n" + script + "\n")
-                exe.chmod(0o755)
-
-            # Relocate the container's fixed installation path for the host-side smoke test.
-            launcher = root / "zap-webswing.sh"
-            launcher.write_text((DOCKER / launcher.name).read_text().replace(
-                "export HOME=/zap/webswing", 'export HOME="$TEST_WEBSWING_DIR"'))
-            capture = root / "capture"
-            template = (DOCKER / "webswing.config").read_text()
-            config = webswing / "webswing.config"
-            env = {**os.environ, "PATH": os.pathsep.join([str(bin_dir), os.environ["PATH"]]),
-                   "JAVA_HOME": str(root), "TEST_WEBSWING_DIR": str(webswing),
-                   "TEST_CAPTURE": str(capture)}
+            launcher, webswing, capture, template, config, env = self.prepare_launcher(tmp)
             variable = "${WEBSWING_LAUNCH_ARGS}"
             for original_arg, expected_arg in ((variable, variable), ("ZAP_OPTS", variable),
                                                ("-port 9099", "-port 9099")):
@@ -97,3 +103,46 @@ class TestWebswing(unittest.TestCase):
                             self.assertEqual(config.read_text(), initial)
                         self.assertNotIn("fixture-only-value", config.read_text() + result.stdout
                                          + result.stderr + (webswing / "webswing.out").read_text())
+
+    def test_only_authenticated_bridge_configuration_can_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher, webswing, capture, template, config, env = self.prepare_launcher(tmp)
+            accounts = Path(tmp) / "accounts"
+            accounts.write_text("user.operator=fixture-only-password\n")
+            properties = webswing / "webswing.properties"
+            fresh_properties = properties.read_text()
+            bridge = {"ZAP_WEBSWING_BIND_ADDRESS": "0.0.0.0",
+                      "ZAP_WEBSWING_USERS_FILE": str(accounts)}
+
+            def launch(config_text, options, signing=fresh_properties):
+                config.write_text(config_text)
+                properties.write_text(signing)
+                capture.unlink(missing_ok=True)
+                p = subprocess.run(["sh", str(launcher), "run"], env={**env, **options},
+                                   capture_output=True, text=True)
+                self.assertEqual(p.returncode == 0, capture.exists())
+                self.assertNotIn("fixture-only-password", p.stdout + p.stderr)
+                return p.returncode
+
+            for options, expected_host in (({}, "127.0.0.1"), (bridge, "0.0.0.0")):
+                self.assertEqual(launch(template, options), 0)
+                args = Path(str(capture) + ".args").read_text().splitlines()
+                self.assertEqual(args[args.index("-h") + 1], expected_host)
+            self.assertNotEqual(launch(template, {"ZAP_WEBSWING_BIND_ADDRESS": "0.0.0.0"}), 0)
+            self.assertNotEqual(launch(template, {**bridge, "ZAP_WEBSWING_USERS_FILE": str(accounts) + ".missing"}), 0)
+            self.assertNotEqual(launch(template, {**bridge, "ZAP_WEBSWING_BIND_ADDRESS": "bad address"}), 0)
+            for bad in (template.replace('"PROPERTIES"', '"NONE"'),
+                        template.replace('"allowedCorsOrigins" : [ ]', '"allowedCorsOrigins" : ["*"]'),
+                        template.replace('"/zap" : {', '"/another" : {}, "/zap" : {')):
+                self.assertNotEqual(launch(bad, bridge), 0)
+            self.assertNotEqual(launch(template.replace('"PROPERTIES"', '"NONE"'), {}), 0)
+            self.assertNotEqual(launch(template, bridge, "webswing.connection.secret=custom"), 0)
+            self.assertNotEqual(launch(template, {}, "webswing.connection.secret=" + ("01" * 50)), 0)
+
+    def test_packaged_desktop_requires_its_own_user_store(self):
+        cfg = json.loads((DOCKER / "webswing.config").read_text())
+        self.assertEqual(cfg["/zap"]["security"], {"module": "PROPERTIES",
+                         "config": {"file": "${ZAP_WEBSWING_USERS_FILE}"}})
+        properties = (DOCKER / "webswing.properties").read_text().splitlines()
+        self.assertEqual([line for line in properties if line and not line.startswith("#")],
+                         ["webswing.connection.secret.random=true"])

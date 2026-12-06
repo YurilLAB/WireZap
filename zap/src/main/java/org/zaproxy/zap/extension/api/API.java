@@ -110,6 +110,8 @@ public class API {
     private static final String STATUS_BAD_REQUEST = "400 Bad Request";
     private static final String STATUS_INTERNAL_SERVER_ERROR = "500 Internal Server Error";
 
+    static final int MAX_UNAUTHENTICATED_BODY_BYTES = 1024 * 1024;
+
     private static final String STATS_PREFIX = "stats.api.";
 
     private Map<String, ApiImplementor> implementors = new HashMap<>();
@@ -349,7 +351,7 @@ public class API {
             // Callback by their very nature are on the target domain
             return new HttpMessage();
         }
-        if (getOptionsParamApi().isSecureOnly() && !requestHeader.isSecure()) {
+        if (getOptionsParamApi().isSecureOnly() && !requestHeader.isTransportSecure()) {
             // Insecure request with secure only set, always ignore
             LOGGER.debug("handleApiRequest rejecting insecure request");
             return new HttpMessage();
@@ -361,6 +363,20 @@ public class API {
         HttpMessage msg = new HttpMessage();
         msg.setRequestHeader(requestHeader);
         if (requestHeader.getContentLength() > 0) {
+            String rejection =
+                    getBodyRejection(
+                            requestHeader,
+                            callbackImpl != null && shortcutImpl == null,
+                            shortcutImpl != null);
+            if (rejection != null) {
+                msg.setResponseHeader(getDefaultResponseHeader(rejection, null, 0));
+                msg.getResponseHeader().setHeader(HttpHeader.CONNECTION, "close");
+                httpOut.write(msg.getResponseHeader());
+                httpOut.flush();
+                httpOut.close();
+                httpIn.close();
+                return msg;
+            }
             msg.setRequestBody(httpIn.readRequestBody(requestHeader));
         }
         String component = null;
@@ -638,6 +654,32 @@ public class API {
         }
 
         return msg;
+    }
+
+    private String getBodyRejection(HttpRequestHeader header, boolean callback, boolean shortcut) {
+        if (callback) {
+            return null;
+        }
+        // Decoding compressed forms could expand even a small body before its key is available.
+        boolean encoded =
+                header.getHeaderValues(HttpHeader.CONTENT_ENCODING).stream()
+                        .anyMatch(value -> !HttpHeader.IDENTITY.equalsIgnoreCase(value.trim()));
+        if (!encoded && header.getContentLength() <= MAX_UNAUTHENTICATED_BODY_BYTES) {
+            return null;
+        }
+        try {
+            // Form POSTs replace their query parameters, while shortcuts always use the query.
+            JSONObject params =
+                    shortcut || !HttpRequestHeader.POST.equalsIgnoreCase(header.getMethod())
+                            ? getParams(header)
+                            : new JSONObject();
+            if (hasValidKey(header, params, false)) {
+                return null;
+            }
+        } catch (ApiException ignored) {
+            // Credentials could not be read before buffering the body.
+        }
+        return encoded ? "415 Unsupported Media Type" : "413 Content Too Large";
     }
 
     private void incStatistic(
@@ -1057,6 +1099,11 @@ public class API {
      * @since 2.6.0
      */
     public boolean hasValidKey(HttpRequestHeader reqHeader, JSONObject params) {
+        return hasValidKey(reqHeader, params, true);
+    }
+
+    private boolean hasValidKey(
+            HttpRequestHeader reqHeader, JSONObject params, boolean consumeNonce) {
         try {
             String apiPath;
             try {
@@ -1071,14 +1118,18 @@ public class API {
             }
 
             if (nonceParam != null) {
-                Nonce nonce = nonces.get(nonceParam);
+                Nonce nonce;
+                synchronized (nonces) {
+                    nonce = nonces.get(nonceParam);
+                    if (consumeNonce && nonce != null && nonce.isOneTime()) {
+                        nonces.remove(nonceParam);
+                    }
+                }
                 if (nonce == null) {
                     LOGGER.warn(
                             "Unknown API nonce in request from {}",
                             reqHeader.getSenderAddress().getHostAddress());
                     return false;
-                } else if (nonce.isOneTime()) {
-                    nonces.remove(nonceParam);
                 }
                 if (!nonce.isValid()) {
                     LOGGER.warn(
@@ -1099,7 +1150,8 @@ public class API {
                 if (keyParam == null && params.has(API_KEY_PARAM)) {
                     keyParam = params.getString(API_KEY_PARAM);
                 }
-                if (!getOptionsParamApi().getKey().equals(keyParam)) {
+                if ((!consumeNonce && (keyParam == null || keyParam.isEmpty()))
+                        || !getOptionsParamApi().getKey().equals(keyParam)) {
                     LOGGER.warn(
                             "API key incorrect or not supplied in request from {}",
                             reqHeader.getSenderAddress().getHostAddress());

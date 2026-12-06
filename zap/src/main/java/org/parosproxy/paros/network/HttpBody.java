@@ -493,6 +493,18 @@ public abstract class HttpBody {
     }
 
     /**
+     * Gets the decoded size without running content decoders or copying body bytes.
+     *
+     * @return the decoded length in bytes, or {@code -1} when decoding would be required
+     */
+    public int getKnownDecodedLength() {
+        if (bodyDecoded != null) {
+            return bodyDecoded.length;
+        }
+        return encodings.isEmpty() ? pos : -1;
+    }
+
+    /**
      * Gets the current length of the body.
      *
      * @return the current length of the body.
