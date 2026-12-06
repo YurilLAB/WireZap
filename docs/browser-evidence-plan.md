@@ -121,6 +121,10 @@ On 7 December 2026 the local runs used WireZap `2ad7d11`, Firefox 153.8 ESR, Tra
 
 Traditional missed the button-generated trail. Client reached the trail and missed the teachers' pack. Together their HTTP receipts cover all 16 pages. Across all three jobs, browser document requests covered 15 pages. No job requested the unlinked brochure.
 
+In a second independent run of the same package with the same scope and budgets, Client missed the trail as well. It made 54 successful page GETs, including 40 repeats, and reached 14 routes. Traditional and native AJAX repeated their first results. The combined second trial reached 15/16 HTTP routes and had browser document receipts for 14/16. The first trial used an earlier version of the grader. The repeat and both controls used the final grader, which also requires a document receipt from browser providers. Both trials met that condition. [Per-engine results for all four trials](benchmarks/museum-independent-2026-12-07.jsonl)
+
+When only the museum origin was allowed, the independent jobs together reached all 11 eligible pages and recorded document requests for all 11. Removing the object link gave 15/15 for both measures across the independent jobs. Across the four trials, all 12 provider runs recorded zero out-of-scope origin requests and zero requests for disconnected controls.
+
 | Shared-session case | Routes reached in Traditional stage | New HTTP routes in Client stage | Verified Client document routes | Client page GETs to previously reached routes / all Client page GETs | First-stage and fresh receipts retained in final export |
 | --- | ---: | ---: | ---: | ---: | --- |
 | Both origins, 16 pages | 15 | 1 | 13 | 52 / 54 | 19 / 19 and 64 / 64 |
