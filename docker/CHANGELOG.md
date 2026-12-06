@@ -3,11 +3,14 @@ All notable changes to the docker containers will be documented in this file.
 
 ### 2026-12-07
 
+- The three packaged scans accept UTF-8 `-u` rule files over HTTP or HTTPS, including explicitly selected internal hosts. Downloads have a 1 MiB limit and a 30-second total deadline. Supply the final URL directly. The downloader rejects all redirects. Use `-c` for local files. Rule-file errors identify the failing line without logging its contents or the remote URL.
+- Packaged API, baseline and full scans authenticate their daemon with a fresh key. Local daemons listen on loopback. Standalone containers publish the selected port on host loopback and permit API access from the Docker bridge gateway. Hooks receive the authenticated client. Packaged daemons use error-level Java logging because upstream startup and authentication diagnostics can include credentials.
 - Legacy baseline and full scans preserve the requested start URL when a context is supplied, including authenticated Traditional Spider runs. A failed or ambiguous context import stops the scan.
 - The native AJAX wrapper checks that the add-on accepted its duration and reported its terminal state. An invalid reply or expired explicit deadline fails the packaged run. The passive baseline uses one status call per poll.
 - Baseline, full and API console summaries keep the same target URL filter on every alert page and when counting session URLs. The legacy HTML, JSON, Markdown and XML exporters read the session as a whole.
 - Executed Automation Framework baselines use a private plan and summary per invocation. A failed process or a missing or invalid current summary yields exit code 3.
 - A packaged legacy scan with a positive passive-processing deadline exits with code 3 if its queue fails to drain in time. The summary is generated after a confirmed empty queue.
+- Standalone wrappers pin the upstream weekly image index and expose only the selected context file to Docker, using a read-only bind. [Image and context details](../BUILDING.md#standalone-docker-wrapper-image)
 
 ### 2026-10-28
 - Updated to use Webswing 26.

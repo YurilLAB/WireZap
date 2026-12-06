@@ -19,26 +19,37 @@
 
 # This script provides a set of common functions for other scripts
 
+import csv
+import io
+import ipaddress
 import json
 import logging
 import os
 import posixpath
 import re
+import secrets
 import shlex
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
+import tarfile
+import tempfile
 import threading
 import traceback
 import errno
 import zapv2
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from pathlib import Path
 from types import ModuleType
 from importlib.machinery import SourceFileLoader
 from random import randint
+from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit
+from urllib.request import HTTPRedirectHandler, build_opener
 from six.moves.urllib.request import urlopen
 from six import binary_type
 
@@ -58,6 +69,11 @@ class UserInputException(Exception):
 OLD_ZAP_CLIENT_WARNING = '''A newer version of zaproxy is available.
  Please run \'pip install -U zaproxy\' to update to
  the latest version.'''.replace('\n', '')
+
+# Upstream 20261203-weekly OCI index (linux/amd64 and linux/arm64).
+STANDALONE_ZAP_IMAGE = 'ghcr.io/zaproxy/zaproxy@sha256:291e3fde81b6f4d6ee840e1d01d92bbe28eb153a263183c34b2caa6981651e3d'
+STANDALONE_CONTEXT_PATH = '/zap/wrk/wirezap-selected.context'
+_MAX_CONTEXT_BYTES = 64 * 1024 * 1024
 
 zap_conf_lvls = ["PASS", "IGNORE", "INFO", "WARN", "FAIL"]
 zap_hooks = None
@@ -149,6 +165,83 @@ def trigger_hook(name, *args, **kwargs):
     return response
 
 
+_CONFIG_MAX_BYTES = 1024 * 1024
+_CONFIG_TIMEOUT_SECONDS = 30
+_CONFIG_TIMEOUT_MESSAGE = 'The remote rule configuration download timed out.'
+
+
+class RuleConfigError(ValueError):
+    """A rule configuration error safe to show to the operator."""
+
+
+class _ConfigRedirectHandler(HTTPRedirectHandler):
+    # Return the redirect without following it or reading its response body.
+    def http_error_302(self, req, fp, code, msg, headers):
+        return fp
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _remote_config_lines(url):
+    if any(ord(ch) <= 32 or ord(ch) == 127 or ch == '\\' for ch in url):
+        raise RuleConfigError('Invalid remote rule configuration URL.')
+    parts = urlsplit(url)
+    if parts.scheme not in ('http', 'https') or not parts.hostname or parts.username is not None or parts.port == 0:
+        raise RuleConfigError('Use an HTTP or HTTPS configuration URL without embedded user information.')
+
+    deadline = time.monotonic() + _CONFIG_TIMEOUT_SECONDS
+
+    def time_left():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuleConfigError(_CONFIG_TIMEOUT_MESSAGE)
+        return remaining
+
+    opener = build_opener(_ConfigRedirectHandler())
+    with _spider_control_timeout(_CONFIG_TIMEOUT_SECONDS, _CONFIG_TIMEOUT_MESSAGE):
+        with opener.open(url, timeout=time_left()) as response:
+            if 300 <= response.status < 400:
+                raise RuleConfigError('The remote rule configuration redirected. Supply the final URL directly.')
+            if response.status != 200:
+                raise RuleConfigError('The remote rule configuration did not return HTTP 200.')
+            length = response.headers.get('Content-Length')
+            if length is not None:
+                if not re.fullmatch(r'[0-9]+', length):
+                    raise RuleConfigError('Invalid remote rule configuration length.')
+                length = int(length)
+                if length > _CONFIG_MAX_BYTES:
+                    raise RuleConfigError('The remote rule configuration exceeds the size limit.')
+            body = bytearray()
+            while True:
+                time_left()
+                chunk = response.read1(min(65536, _CONFIG_MAX_BYTES + 1 - len(body)))
+                time_left()
+                if not chunk:
+                    break
+                body.extend(chunk)
+                if len(body) > _CONFIG_MAX_BYTES:
+                    raise RuleConfigError('The remote rule configuration exceeds the size limit.')
+            if length is not None and len(body) != length:
+                raise RuleConfigError('The remote rule configuration download is incomplete.')
+            return body.decode('utf-8').splitlines()
+
+
+def load_remote_config(url, config_dict, config_msg, out_of_scope_dict):
+    try:
+        lines = _remote_config_lines(url)
+        load_config(lines, config_dict, config_msg, out_of_scope_dict)
+    except RuleConfigError:
+        raise
+    except HTTPError as error:
+        error.close()
+        raise RuleConfigError('The remote rule configuration returned an HTTP error.') from None
+    except TimeoutError:
+        raise RuleConfigError(_CONFIG_TIMEOUT_MESSAGE) from None
+    except Exception:
+        # Network, decoder and hook errors can contain the URL or configuration text.
+        raise RuleConfigError('Could not read the remote rule configuration.') from None
+
+
 @hook()
 def load_config(config, config_dict, config_msg, out_of_scope_dict):
     """ Loads the config file specified into:
@@ -156,29 +249,29 @@ def load_config(config, config_dict, config_msg, out_of_scope_dict):
     config_msg - a dictionary which maps plugin_ids to optional user specified descriptions
     out_of_scope_dict - a dictionary which maps plugin_ids to out of scope regexes
     """
-    for line in config:
-        if line.startswith('#') or len(line.strip()) == 0:
-          # Ignore
-          pass
-        elif line.count('\t') < 2:
-          raise ValueError("Unexpected number of tokens on line - there should be at least 3, tab separated: {0}".format(line))
+    for number, line in enumerate(config, 1):
+        if line.startswith('#') or not line.strip():
+            continue
+        fields = line.rstrip().split('\t', 2)
+        if len(fields) != 3:
+            raise RuleConfigError(f'Expected three tab-separated fields on configuration line {number}.')
+        key, val, optional = fields
+        if val == 'OUTOFSCOPE':
+            try:
+                pattern = re.compile(optional)
+            except re.error:
+                raise RuleConfigError(f'Invalid scope expression on configuration line {number}.') from None
+            for plugin_id in key.split(','):
+                out_of_scope_dict.setdefault(plugin_id, []).append(pattern)
+        elif val not in zap_conf_lvls:
+            raise RuleConfigError(f'Unsupported rule level on configuration line {number}.')
         else:
-            (key, val, optional) = line.rstrip().split('\t', 2)
-            if val == 'OUTOFSCOPE':
-                for plugin_id in key.split(','):
-                    if plugin_id not in out_of_scope_dict:
-                        out_of_scope_dict[plugin_id] = []
-                    out_of_scope_dict[plugin_id].append(re.compile(optional))
-            elif val not in zap_conf_lvls:
-                raise ValueError("Level {0} is not a supported level: {1}".format(val, zap_conf_lvls))
-            else:
-                config_dict[key] = val
-                if '\t' in optional:
-                    (ignore, usermsg) = optional.rstrip().split('\t')
-                    config_msg[key] = usermsg
-                else:
-                    config_msg[key] = ''
-    logging.debug('Loaded config: {0}'.format(config_dict))
+            parts = optional.split('\t')
+            if len(parts) > 2:
+                raise RuleConfigError(f'Too many fields on configuration line {number}.')
+            config_dict[key] = val
+            config_msg[key] = parts[1] if len(parts) == 2 else ''
+    logging.debug('Loaded %d rule overrides', len(config_dict))
 
 
 def is_in_scope(plugin_id, url, out_of_scope_dict):
@@ -282,25 +375,51 @@ def add_zap_options(params, zap_options):
             params.append(zap_opt)
 
 
-def create_start_options(mode, port, extra_params):
-    params = [
-        '/zap/zap-x.sh', mode,
-        '-port', str(port),
-        '-host', '0.0.0.0',
-        '-config', 'database.recoverylog=false',
-        '-config', 'api.disablekey=true',
-        '-config', 'api.addrs.addr.name=.*',
-        '-config', 'api.addrs.addr.regex=true']
+_packaged_api = ContextVar('packaged_api', default=None)
+
+
+@contextmanager
+def packaged_api_session():
+    """Give one CLI invocation its own credential, outside argv and the work mount."""
+    with tempfile.TemporaryDirectory(prefix='wirezap-control-') as directory:
+        key = secrets.token_hex(32)
+        keyfile = Path(directory, 'control.properties')
+        with os.fdopen(
+                os.open(keyfile, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
+            stream.write('api.key=' + key + '\n')
+        token = _packaged_api.set(keyfile)
+        try:
+            yield key
+        finally:
+            _packaged_api.reset(token)
+
+
+def create_start_options(mode, port, extra_params, *, docker_gateway=None, keyfile=None):
+    host = '0.0.0.0' if docker_gateway else '127.0.0.1'
+    params = ['/zap/zap-x.sh', mode, '-port', str(port), '-config', 'database.recoverylog=false']
     params.extend(extra_params)
-    logging.debug('Params: ' + str(params))
+    params.extend(['-host', host, '-config', 'api.disablekey=false',
+                   '-config', 'api.nokeyforsafeops=false', '-config', 'api.autofillkey=false'])
+    if docker_gateway:
+        # The API checks both the socket peer and the virtual API host.
+        for index, address in enumerate((docker_gateway, 'zap', '127.0.0.1', 'localhost')):
+            field = 'api.addrs.addr(' + str(index) + ')'
+            params.extend(['-config', field + '.name=' + address,
+                           '-config', field + '.regex=false', '-config', field + '.enabled=true'])
+    if mode == '-daemon':
+        keyfile = keyfile or _packaged_api.get()
+        if keyfile:
+            # Stock releases log configuration values at INFO and rejected keys at WARN.
+            params.extend(['-configfile', str(keyfile), '-loglevel', 'ERROR'])
     return params
+
 
 def _launch_zap(port, extra_zap_params, new_session):
     logging.debug('Starting ZAP')
     with open('zap.out', 'w') as outfile:
         return subprocess.Popen(
             create_start_options('-daemon', port, extra_zap_params),
-            stdout=outfile, stderr=subprocess.DEVNULL, start_new_session=new_session)
+            stdout=outfile, stderr=subprocess.DEVNULL, start_new_session=new_session, umask=0o077)
 
 
 @hook()
@@ -366,8 +485,40 @@ def wait_for_zap_start(zap, timeout_in_secs = 600):
           'Failed to connect to ZAP after {0} seconds'.format(timeout_in_secs))
 
 
+@contextmanager
+def staged_docker_context(context_file):
+    """Keep a private, read-only snapshot of the selected file for the container's lifetime."""
+    if not context_file:
+        yield ''
+        return
+
+    def open_nonblocking(path, flags):
+        return os.open(path, flags | getattr(os, 'O_NONBLOCK', 0))
+
+    with tempfile.TemporaryDirectory(prefix='wirezap-context-') as directory:
+        snapshot = os.path.join(directory, 'selected.context')
+        with open(context_file, 'rb', opener=open_nonblocking) as source:
+            attrs = os.fstat(source.fileno())
+            if not stat.S_ISREG(attrs.st_mode):
+                raise OSError(errno.EINVAL, 'Select a regular file for the Docker context.')
+            if attrs.st_size > _MAX_CONTEXT_BYTES:
+                raise OSError(errno.EFBIG, 'Docker context exceeds 64 MiB.')
+            with open(snapshot, 'xb') as output:
+                remaining = _MAX_CONTEXT_BYTES
+                while chunk := source.read(min(65536, remaining + 1)):
+                    if len(chunk) > remaining:
+                        raise OSError(errno.EFBIG, 'Docker context exceeds 64 MiB.')
+                    output.write(chunk)
+                    remaining -= len(chunk)
+        # The host directory is owner-only. The non-root container user sees just this file.
+        os.chmod(snapshot, 0o444)
+        yield snapshot
+
+
 @hook(wrap=True)
-def start_docker_zap(docker_image, port, extra_zap_params, mount_dir):
+def start_docker_zap(docker_image, port, extra_zap_params, context_file):
+    if context_file and not os.path.isfile(context_file):
+        raise OSError(errno.EINVAL, 'Expected a staged Docker context file.')
     try:
         logging.debug('Pulling ZAP Docker image: ' + docker_image)
         ls_output = subprocess.check_output(['docker', 'pull', docker_image])
@@ -376,28 +527,43 @@ def start_docker_zap(docker_image, port, extra_zap_params, mount_dir):
         raise err
 
     logging.debug('Starting ZAP')
-    params = ['docker', 'run']
+    gateway = subprocess.check_output(
+        ['docker', 'network', 'inspect', 'bridge', '--format', '{{(index .IPAM.Config 0).Gateway}}'],
+        text=True).strip()
+    gateway = str(ipaddress.ip_address(gateway))
+    params = ['docker', 'create']
 
-    if mount_dir:
-        params.extend(['-v', mount_dir + ':/zap/wrk/:rw'])
+    if context_file:
+        # Docker parses --mount as CSV, including on hosts with commas in the temp path.
+        mount = io.StringIO()
+        csv.writer(mount).writerow(
+            ('type=bind', 'source=' + os.path.abspath(context_file), 'target=' + STANDALONE_CONTEXT_PATH, 'readonly'))
+        params.extend(['--mount', mount.getvalue().removesuffix('\r\n')])
 
-    params.extend([
-            '-u', 'zap',
-            '-p', str(port) + ':' + str(port),
-            '-d', docker_image,
-            'zap-x.sh', '-daemon',
-            '-port', str(port),
-            '-host', '0.0.0.0',
-            '-config', 'database.recoverylog=false',
-            '-config', 'api.disablekey=true',
-            '-config', 'api.addrs.addr.name=.*',
-            '-config', 'api.addrs.addr.regex=true'])
-
-    params.extend(extra_zap_params)
-
-    logging.debug('Params: ' + str(params))
-
+    keyfile = _packaged_api.get()
+    container_keyfile = '/tmp/wirezap-control.properties' if keyfile else None
+    params.extend(['-u', 'zap', '-p', '127.0.0.1:' + str(port) + ':' + str(port), docker_image])
+    params.extend(create_start_options('-daemon', port, extra_zap_params,
+                                       docker_gateway=gateway, keyfile=container_keyfile))
     cid = subprocess.check_output(params).rstrip().decode('utf-8')
+    try:
+        if keyfile:
+            # docker cp reads an in-memory archive. Numeric ownership lets the
+            # non-root image user read its private file regardless of the host UID.
+            archive = io.BytesIO()
+            data = keyfile.read_bytes()
+            with tarfile.open(fileobj=archive, mode='w') as tar:
+                entry = tarfile.TarInfo('wirezap-control.properties')
+                entry.size = len(data)
+                entry.uid = entry.gid = 1000
+                entry.mode = 0o600
+                tar.addfile(entry, io.BytesIO(data))
+            subprocess.run(['docker', 'cp', '-a', '-', cid + ':/tmp/'],
+                           input=archive.getvalue(), check=True)
+        subprocess.check_output(['docker', 'start', cid])
+    except BaseException:
+        subprocess.run(['docker', 'rm', '-f', cid], check=False)
+        raise
     logging.debug('Docker CID: ' + cid)
     return cid
 

@@ -56,10 +56,9 @@ class TestZapBaselinePlan(unittest.TestCase):
                     with patch.object(zap_baseline, "check_zap_client_version"):
                         with patch.object(zap_baseline, "running_in_docker", return_value=False):
                             with patch.object(zap_baseline.Path, "home", return_value=Path(home_dir)):
-                                urlopen_patch = patch.object(
-                                    zap_baseline,
-                                    "urlopen",
-                                    return_value=Mock(read=lambda: url_content.encode("utf-8"))
+                                urlopen_patch = patch(
+                                    "zap_common._remote_config_lines",
+                                    return_value=url_content.splitlines() if url_content is not None else [],
                                 )
                                 if url_content is not None:
                                     with urlopen_patch:

@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import io
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import MagicMock, patch
@@ -36,9 +37,12 @@ class TestLegacyContextSeed(unittest.TestCase):
             args += ["-j", "--client-spider"]
         if script == "zap-baseline":
             args.append("--autooff")
-        if context:
-            args += ["-n", "reading.context"]
         with contextlib.ExitStack() as stack:
+            if context:
+                directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+                selected = directory / "spring reading, room.context"
+                selected.write_bytes(b"<context/>")
+                args += ["-n", str(selected)]
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             stack.enter_context(patch.multiple(zap_common, context_name=None, context_id=None,
                                                context_users=None, scan_user=None, zap_hooks=None))
@@ -55,8 +59,22 @@ class TestLegacyContextSeed(unittest.TestCase):
             calls["zap_get_alerts"].return_value = {}
             if rejected_seed:
                 calls["zap_spider"].side_effect = zap_common.ScanNotStartedException()
+            def check_launch(image, port, params, staged):
+                self.assertEqual(image, zap_common.STANDALONE_ZAP_IMAGE)
+                if context:
+                    self.assertEqual(Path(staged).read_bytes(), selected.read_bytes())
+                    self.assertNotEqual(Path(staged).parent, selected.parent)
+                else:
+                    self.assertFalse(staged)
+                return "fixture-container"
+
+            cli.start_docker_zap.side_effect = check_launch
             with self.assertRaises(SystemExit) as result:
                 cli.main(args)
+            cli.start_docker_zap.assert_called_once()
+            if context:
+                self.assertFalse(Path(cli.start_docker_zap.call_args.args[3]).exists())
+                zap.context.import_context.assert_called_once_with(zap_common.STANDALONE_CONTEXT_PATH)
             return result.exception.code, zap, calls, zap_common.context_name
 
     def test_context_seed_reaches_each_stage_while_no_context_uses_host(self):
@@ -92,7 +110,7 @@ class TestLegacyContextSeed(unittest.TestCase):
                 with self.subTest(script=script, imported=imported, records=records):
                     code, zap, calls, selected = self.exercise(script, context=True, imported=imported, records=records)
                     self.assertEqual((code, selected), (3, None))
-                    zap.context.import_context.assert_called_once_with("/zap/wrk/reading.context")
+                    zap.context.import_context.assert_called_once_with(zap_common.STANDALONE_CONTEXT_PATH)
                     zap.script.load.assert_not_called()
                     zap.openapi.import_url.assert_not_called()
                     for name in ("zap_access_target", "zap_spider", "zap_client_spider", "zap_active_scan", "zap_get_alerts"):

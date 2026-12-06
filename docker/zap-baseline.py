@@ -42,6 +42,7 @@
 # You can also add your own messages for the rules by appending them after a tab
 # at the end of each line.
 
+from contextlib import ExitStack
 import getopt
 import json
 import logging
@@ -81,7 +82,7 @@ def usage():
     print('Options:')
     print('    -h                print this help message')
     print('    -c config_file    config file to use to INFO, IGNORE or FAIL warnings')
-    print('    -u config_url     URL of config file to use to INFO, IGNORE or FAIL warnings')
+    print('    -u config_url     final HTTP(S) rule config URL (no redirects, 1 MiB, 30 seconds)')
     print('    -g gen_file       generate default config file (all rules set to WARN)')
     print('    -m mins           the number of minutes to spider for (default 1)')
     print('    -r report_html    file to write the full ZAP HTML report')
@@ -254,6 +255,12 @@ def af_summary_exit_code(summary_file, ignore_warn):
 
 
 def main(argv):
+    with ExitStack() as resources:
+        api_key = resources.enter_context(packaged_api_session())
+        return _run(argv, resources, api_key)
+
+
+def _run(argv, resources, api_key):
     global min_level
     global in_progress_issues
     cid = ''
@@ -276,7 +283,7 @@ def main(argv):
     ajax = False
     ajax_spider = False
     base_dir = ''
-    zap_ip = 'localhost'
+    zap_ip = '127.0.0.1'
     zap_options = ''
     delay = 0
     timeout = 0
@@ -435,15 +442,10 @@ def main(argv):
                 logging.warning("Failed to load config file " + config_file + " " + str(e))
                 sys.exit(3)
     elif config_url:
-        # load config file from url
         try:
-            config_data = urlopen(config_url).read().decode('UTF-8').splitlines()
-            load_config(config_data, config_dict, config_msg, out_of_scope_dict)
-        except ValueError as e:
-            logging.warning("Failed to read configs from " + config_url + " " + str(e))
-            sys.exit(3)
-        except:
-            logging.warning('Failed to read configs from ' + config_url)
+            load_remote_config(config_url, config_dict, config_msg, out_of_scope_dict)
+        except RuleConfigError as error:
+            logging.warning('%s', error)
             sys.exit(3)
 
     if progress_file:
@@ -544,24 +546,21 @@ def main(argv):
 
     else:
         # Not running in docker, so start one
-        mount_dir = ''
-        if context_file:
-            mount_dir = os.path.dirname(os.path.abspath(context_file))
-
         params = ['-config', 'spider.maxDuration=' + str(mins), '-config', 'stats.pkg.baseline-api=1']
         params.extend(install_options)
         add_zap_options(params, zap_options)
 
         try:
-            cid = start_docker_zap('ghcr.io/zaproxy/zaproxy:weekly', port, params, mount_dir)
-            zap_ip = ipaddress_for_cid(cid)
-            logging.debug('Docker ZAP IP Addr: ' + zap_ip)
-        except OSError:
-            logging.warning('Failed to start ZAP in docker :(')
+            snapshot = resources.enter_context(staged_docker_context(context_file))
+            cid = start_docker_zap(STANDALONE_ZAP_IMAGE, port, params, snapshot)
+            if context_file:
+                context_file = STANDALONE_CONTEXT_PATH
+        except OSError as err:
+            logging.warning('Failed to prepare or start the Docker container: %s', err)
             sys.exit(3)
 
     try:
-        zap = ZAPv2(proxies={'http': 'http://' + zap_ip + ':' + str(port), 'https': 'http://' + zap_ip + ':' + str(port)})
+        zap = ZAPv2(apikey=api_key, proxies={'http': 'http://' + zap_ip + ':' + str(port), 'https': 'http://' + zap_ip + ':' + str(port)})
 
         wait_for_zap_start(zap, timeout * 60)
         trigger_hook('zap_started', zap, target)

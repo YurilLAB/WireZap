@@ -186,14 +186,14 @@ class TestZapHooks(unittest.TestCase):
         docker_image = "docker_image"
         port = 1234
         extra_zap_params = ["-config", "key=value"]
-        mount_dir = "/some/dir"
+        context_file = ""
 
         cid = "123"
 
-        with patch('subprocess.check_output', new=Mock(return_value=cid.encode())):
-            zap_common.start_docker_zap(docker_image, port, extra_zap_params, mount_dir)
+        with patch('subprocess.check_output', side_effect=[b'', '172.17.0.1', cid.encode(), b'']):
+            zap_common.start_docker_zap(docker_image, port, extra_zap_params, context_file)
 
-        hooks.start_docker_zap.assert_called_once_with(docker_image, port, extra_zap_params, mount_dir)
+        hooks.start_docker_zap.assert_called_once_with(docker_image, port, extra_zap_params, context_file)
         hooks.start_docker_zap_wrap.assert_called_once_with(cid)
 
     def test_zap_access_target_triggers_hook(self):
