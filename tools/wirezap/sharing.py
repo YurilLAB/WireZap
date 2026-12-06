@@ -22,6 +22,7 @@ _PUBLIC_LIMITS = frozenset({
     "authentication_requirement_changed", "evidence_source_changed",
     "har_route_rules_changed", "har_capture_reused", "finding_set_changed",
     "comparison_context_missing", "environment_changed", "role_changed", "policy_changed",
+    "spider_provider_changed", "spider_provider_unknown",
 })
 
 

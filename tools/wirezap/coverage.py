@@ -8,6 +8,26 @@ _STOP_REASONS = {
     "cancelled": "crawl_cancelled",
 }
 
+# Automation job names and add-on IDs are different namespaces. Client Side
+# Integration can also register the legacy job when the AJAX add-on is absent.
+_JOB_PROVIDERS = {
+    "spider": ("spider",),
+    "spiderAjax": ("spiderAjax", "client"),
+    "spiderClient": ("client",),
+}
+
+
+def observed_spider_provider(coverage):
+    run = coverage.get("spider_run", {})
+    if not isinstance(run, dict) or run.keys() - {"job", "started_by"}:
+        raise ValueError("Invalid spider run fields")
+    job, provider = run.get("job"), run.get("started_by")
+    if "job" in run and (not isinstance(job, str) or job not in _JOB_PROVIDERS):
+        raise ValueError("Invalid spider job")
+    if "started_by" in run and provider not in ("spider", "spiderAjax", "client"):
+        raise ValueError("Invalid spider provider")
+    return provider if provider in _JOB_PROVIDERS.get(job, ()) else None
+
 
 def _optional_boolean(data: dict, key: str) -> bool | None:
     if key not in data:
@@ -48,7 +68,7 @@ def _verified_routes(observations: list) -> set[str]:
     return reached
 
 
-def evaluate_coverage(data: dict) -> dict:
+def evaluate_coverage(data: dict, *, require_spider_run=False) -> dict:
     """Summarize verified, in-scope responses for the declared route inventory.
 
     Readiness, authentication, and response evidence come from the caller.
@@ -74,9 +94,14 @@ def evaluate_coverage(data: dict) -> dict:
     reasons = []
     if not expected:
         reasons.append("no_expected_routes")
-    if not _optional_boolean(data, "browser_ready"):
+    browser = _optional_boolean(data, "browser_ready")
+    extension = _optional_boolean(data, "extension_ready")
+    provider = observed_spider_provider(data) if require_spider_run else None
+    if require_spider_run and provider is None:
+        reasons.append("spider_start_unverified")
+    if provider != "spider" and not browser:
         reasons.append("browser_not_ready")
-    if not _optional_boolean(data, "extension_ready"):
+    if provider in (None, "client") and not extension:
         reasons.append("extension_not_ready")
     if authentication_required is None:
         reasons.append("authentication_requirement_unknown")

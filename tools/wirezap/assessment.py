@@ -1,6 +1,6 @@
 """Validate private assessment inputs and produce shareable evidence."""
 
-from .coverage import evaluate_coverage
+from .coverage import evaluate_coverage, observed_spider_provider
 from .har import MAX_HAR_BYTES, evaluate_har
 from .json_input import decode_json, read_bytes
 from .report import build_report
@@ -55,7 +55,7 @@ def assessment_reports(record, *, har=None):
     if not isinstance(record, dict):
         raise ValueError("Assessment must be an object")
     version = record.get("schema_version")
-    if type(version) is not int or version not in (1, 2, 3):
+    if type(version) is not int or version not in (1, 2, 3, 4):
         raise ValueError("Unsupported assessment schema")
     project_id = record.get("project_id")
     run_id = record.get("run_id")
@@ -92,11 +92,13 @@ def assessment_reports(record, *, har=None):
         row = {key: finding[key] for key in fields if key in finding}
         row["verification"] = verify_finding(evidence_for_finding(finding))
         reviewed.append(row)
-    coverage_result = evaluate_coverage(coverage)
+    coverage_result = evaluate_coverage(coverage, require_spider_run=version == 4)
     report = build_report(project_id, run_id, coverage_result, reviewed)
     if route_diagnostics is None:
         return report, None
     document_rules = any(rule.get("require_document_request") for rule in record["har"]["routes"])
+    if version == 4 and document_rules and observed_spider_provider(coverage) == "spider":
+        raise ValueError("A Traditional Spider run cannot attest to browser document requests")
     return report, {
         "schema_version": 2 if document_rules else 1,
         "assessment_id": report["assessment_id"],

@@ -19,6 +19,10 @@ WireZap can now summarize a private recording of which screens a particular brow
 
 The upstream references were checked on 6 December 2026.
 
+Demir and colleagues compared 24 web-measurement setups and found that configuration choices affected the results. Zeber and colleagues measured differences between automated crawls and human browsing of the same domains. For WireZap this motivates recording the provider that ran and measuring HTTP arrivals and browser document requests separately. The five-page fixture measures those events on that site. [Demir et al., WWW 2022](https://doi.org/10.1145/3485447.3512214), [Zeber et al., WWW 2020](https://doi.org/10.1145/3366423.3380104)
+
+The isolated package check exercises the Traditional and Client jobs, then runs the legacy AJAX job on the default installation and checks the Client compatibility warning. A final fresh-profile run uses a temporary installation with the separately pinned native AJAX add-on. Its native URL statistic, browser document requests and matching HAR exchanges provide independent checks. The paired package benchmark continues to compare the two default engines. [Assessment readiness by provider](assessment-evidence.md#coverage-and-finding-prerequisites)
+
 | Engine | WireZap Linux preview | What to use as evidence |
 | --- | --- | --- |
 | Traditional Spider | Spider 0.20.0 is installed. | It parses HTTP responses for references. Use the HTTP capture to check a declared method, URL and expected body. Use a browser observer if the question concerns a rendered screen. |

@@ -7,7 +7,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from live_wirezap_spider_discovery import NOT_FOUND, PAGES, RECEIPT_HEADER, Site, compare_export, discovery_counts
+from live_wirezap_spider_discovery import (
+    CLIENT_ALIAS_WARNING, NOT_FOUND, PAGES, RECEIPT_HEADER, Site, compare_export, confirmed_client_alias, discovery_counts,
+)
 
 
 class DiscoveryCountsTest(unittest.TestCase):
@@ -62,6 +64,24 @@ class DiscoveryCountsTest(unittest.TestCase):
         self.assertEqual(browser["reached"], ["/", "/button-page"])
         self.assertEqual(browser["document_requests"], {"/": 1, "/button-page": 2, "/missing": 1})
         self.assertEqual(sum(browser["requests"].values()), len(visits))
+        self.assertEqual(discovery_counts("spiderAjax", visits)["reached"], browser["reached"])
+        with self.assertRaises(ValueError):
+            discovery_counts("unrecognized", visits)
+
+    def test_legacy_job_requires_the_specific_provider_warning_and_job_start(self):
+        title = "Automation plan warnings:"
+        lines = ["Job spiderAjax started", title, "\t" + CLIENT_ALIAS_WARNING]
+        for log, reason, code, expected in (
+            (lines, "process_error", 2, True),
+            (lines, "finished", 0, False),
+            (lines, "wall_timeout", None, False),
+            (lines[1:], "process_error", 2, False),
+            (lines[:-1], "process_error", 2, False),
+            (lines + ["\tAdditional warning"], "process_error", 2, False),
+            (["Automation plan failures:", *lines], "process_error", 2, False),
+            (lines + [title], "process_error", 2, False),
+        ):
+            self.assertEqual(confirmed_client_alias("\n".join(log), reason, code), expected)
 
     def test_http_spider_counts_distinct_inventory_gets_without_browser_metadata(self):
         result = discovery_counts("spider", [("/", None), ("/", None), ("/appendix", None), ("/robots.txt", None)])
