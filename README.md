@@ -17,7 +17,7 @@ From a checkout of this repository, use a JDK supported by the build (Java 17 an
 ./gradlew :zap:run
 ```
 
-On Windows, run `gradlew.bat :zap:run` from Command Prompt. The first build downloads dependencies and checks the pinned add-ons before staging the desktop in `zap/build/run/`. Open **Help > WireZap Walkthrough...** to practice reviewing and redacting a sample report. [Build instructions](BUILDING.md) · [Walkthrough](docs/desktop-walkthrough.md) · [Desktop appearance](docs/desktop-appearance.md)
+On Windows, run `gradlew.bat :zap:run` from Command Prompt. The first build downloads dependencies and checks the pinned add-ons before staging the desktop in `zap/build/run/`. Open **Help > WireZap Walkthrough...** to practice reviewing and redacting a sample report. [Build instructions](BUILDING.md) · [Walkthrough](docs/desktop-walkthrough.md) · [Desktop appearance](docs/desktop-appearance.md) · [API file transfer](docs/api-file-transfer.md)
 
 ## Work with an assessment
 
