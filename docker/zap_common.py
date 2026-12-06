@@ -29,6 +29,7 @@ import posixpath
 import re
 import secrets
 import shlex
+import select
 import signal
 import socket
 import stat
@@ -41,7 +42,8 @@ import threading
 import traceback
 import errno
 import zapv2
-from contextlib import contextmanager, nullcontext
+from zap_control_profile import protect_profile_config
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
 from types import ModuleType
@@ -379,15 +381,17 @@ _packaged_api = ContextVar('packaged_api', default=None)
 
 
 @contextmanager
-def packaged_api_session():
+def packaged_api_session(resources=None):
     """Give one CLI invocation its own credential, outside argv and the work mount."""
-    with tempfile.TemporaryDirectory(prefix='wirezap-control-') as directory:
+    with ExitStack() as own_resources:
+        cleanup = resources if resources is not None else own_resources
+        directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix='wirezap-control-'))
         key = secrets.token_hex(32)
         keyfile = Path(directory, 'control.properties')
         with os.fdopen(
                 os.open(keyfile, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
             stream.write('api.key=' + key + '\n')
-        token = _packaged_api.set(keyfile)
+        token = _packaged_api.set((keyfile, resources))
         try:
             yield key
         finally:
@@ -407,8 +411,11 @@ def create_start_options(mode, port, extra_params, *, docker_gateway=None, keyfi
             params.extend(['-config', field + '.name=' + address,
                            '-config', field + '.regex=false', '-config', field + '.enabled=true'])
     if mode == '-daemon':
-        keyfile = keyfile or _packaged_api.get()
+        session = _packaged_api.get()
+        keyfile = keyfile or (session[0] if session is not None else None)
         if keyfile:
+            if not docker_gateway:
+                protect_profile_config(extra_params)
             # Stock releases log configuration values at INFO and rejected keys at WARN.
             params.extend(['-configfile', str(keyfile), '-loglevel', 'ERROR'])
     return params
@@ -418,7 +425,7 @@ def _launch_zap(port, extra_zap_params, new_session):
     logging.debug('Starting ZAP')
     with open('zap.out', 'w') as outfile:
         return subprocess.Popen(
-            create_start_options('-daemon', port, extra_zap_params),
+            _owned_job_prefix() + create_start_options('-daemon', port, extra_zap_params),
             stdout=outfile, stderr=subprocess.DEVNULL, start_new_session=new_session, umask=0o077)
 
 
@@ -440,7 +447,20 @@ def stop_zap_process_group(process):
     try:
         os.killpg(process.pid, signal.SIGTERM)
         try:
-            time.sleep(5)  # The JVM and any browser processes have time to exit.
+            if hasattr(os, 'pidfd_open'):
+                try:
+                    pidfd = os.pidfd_open(process.pid)
+                except OSError:
+                    time.sleep(5)
+                else:
+                    try:
+                        ready = select.poll()
+                        ready.register(pidfd, select.POLLIN)
+                        ready.poll(5000)
+                    finally:
+                        os.close(pidfd)
+            else:
+                time.sleep(5)
         finally:
             os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
@@ -452,6 +472,118 @@ def stop_zap_process_group(process):
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             logging.warning('The packaged ZAP launcher did not exit after cancellation')
+
+
+class PackagedJobInterrupted(BaseException):
+    """Abort the CLI without entering a provider's diagnostic or retry loop."""
+
+
+# Windows uses unsigned millisecond waits. Reserve the cleanup allowance and
+# keep the sum strictly below the special infinite wait value.
+_JOB_CLEANUP_ALLOWANCE = 25
+_MAX_JOB_SECONDS = (2**32 - 2) // 1000 - _JOB_CLEANUP_ALLOWANCE
+
+
+def packaged_job_seconds():
+    value = os.environ.get('ZAP_JOB_TIMEOUT_SECONDS', '3600')
+    if not re.fullmatch(r'[0-9]{1,10}', value) or not 1 <= int(value) <= _MAX_JOB_SECONDS:
+        raise PackagedJobInterrupted(f'ZAP_JOB_TIMEOUT_SECONDS must be a whole number from 1 to {_MAX_JOB_SECONDS}.')
+    return int(value)
+
+
+def _job_signal_available():
+    return (hasattr(signal, 'pthread_kill') and threading.current_thread() is threading.main_thread()
+            and signal.getsignal(signal.SIGUSR1) == signal.SIG_DFL
+            and signal.SIGUSR1 not in signal.pthread_sigmask(signal.SIG_BLOCK, []))
+
+
+_worker_cleanup = ContextVar('worker_cleanup', default=None)
+_owned_job_expires = ContextVar('owned_job_expires', default=None)
+
+
+def run_packaged_cli(script, argv, run, *, standalone):
+    # A separate interpreter lets a watchdog stop a blocked worker on hosts
+    # without POSIX signals and leaves an embedding caller's handlers intact.
+    worker_marker = '_WIREZAP_STANDALONE_DEADLINE_WORKER'
+    worker = standalone and os.environ.pop(worker_marker, None) == '1'
+    try:
+        if not worker and not _job_signal_available():
+            environment = dict(os.environ, **{worker_marker: '1'})
+            try:
+                result = subprocess.run([sys.executable, script, *argv], env=environment,
+                                        timeout=packaged_job_seconds() + _JOB_CLEANUP_ALLOWANCE)
+            except subprocess.TimeoutExpired as error:
+                raise PackagedJobInterrupted('The packaged worker did not exit after its cleanup allowance.') from error
+            sys.exit(result.returncode if result.returncode >= 0 else 3)
+        with ExitStack() as resources, ExitStack() as deadlines:
+            token = _worker_cleanup.set(resources.close if worker else None)
+            try:
+                run(argv, resources, deadlines)
+            finally:
+                _worker_cleanup.reset(token)
+    except PackagedJobInterrupted as error:
+        logging.warning('%s', error)
+        sys.exit(3)
+
+
+def _owned_job_prefix():
+    # The worker retains its own deadline when the controlling CLI or Docker
+    # connection disappears. All supported ZAP images include GNU coreutils.
+    expires = _owned_job_expires.get()
+    if expires is None:
+        return []
+    remaining = expires - time.monotonic()
+    if remaining <= 0:
+        raise PackagedJobInterrupted('The packaged ZAP job expired before its daemon started.')
+    return ['/usr/bin/timeout', '--signal=KILL', '{:.6f}s'.format(max(.000001, remaining))]
+
+
+@contextmanager
+def packaged_job_deadline(seconds):
+    # SIGALRM belongs to the shorter, nested control API timers. A distinct
+    # signal interrupts a blocked provider read without disabling those timers.
+    deadline = time.monotonic() + seconds
+    message = 'The packaged ZAP job exceeded its {}-second lifetime.'.format(seconds)
+    active = True
+
+    def interrupt(signum, _frame):
+        if active:
+            if cleanup is None and signum == signal.SIGUSR1:
+                raise PackagedJobInterrupted(message)
+            raise PackagedJobInterrupted('The packaged ZAP job was cancelled.')
+
+    cleanup = _worker_cleanup.get()
+    handlers = {}
+    if cleanup is None:
+        timer = threading.Timer(seconds, signal.pthread_kill, args=(threading.get_ident(), signal.SIGUSR1))
+    else:
+        def stop_worker():
+            try:
+                logging.warning('%s', message)
+                cleanup()
+            except (PackagedJobInterrupted, Exception):
+                logging.warning('Could not confirm complete cleanup of the expired packaged job.')
+            finally:
+                os._exit(3)  # This interpreter belongs solely to the packaged CLI.
+        timer = threading.Timer(seconds, stop_worker)
+    timer.daemon = True
+    token = _owned_job_expires.set(deadline)
+    try:
+        signals = (signal.SIGTERM, signal.SIGINT) if cleanup else (signal.SIGUSR1, signal.SIGTERM, signal.SIGINT)
+        for signum in signals:
+            handlers[signum] = signal.signal(signum, interrupt)
+        timer.start()
+        yield
+    finally:
+        active = False
+        _owned_job_expires.reset(token)
+        timer.cancel()
+        if timer.ident is not None:
+            timer.join()
+        for signum, previous in handlers.items():
+            signal.signal(signum, previous)
+        if time.monotonic() >= deadline:
+            raise PackagedJobInterrupted(message)
 
 
 def run_zap_inline(port, extra_zap_params, *, allowed_exit_codes=None):
@@ -540,29 +672,41 @@ def start_docker_zap(docker_image, port, extra_zap_params, context_file):
             ('type=bind', 'source=' + os.path.abspath(context_file), 'target=' + STANDALONE_CONTEXT_PATH, 'readonly'))
         params.extend(['--mount', mount.getvalue().removesuffix('\r\n')])
 
-    keyfile = _packaged_api.get()
+    session = _packaged_api.get()
+    keyfile, resources = session if session is not None else (None, None)
     container_keyfile = '/tmp/wirezap-control.properties' if keyfile else None
     params.extend(['-u', 'zap', '-p', '127.0.0.1:' + str(port) + ':' + str(port), docker_image])
+    params.extend(_owned_job_prefix())
+    params.extend(['sh', '-c', 'umask 077; exec "$@"', 'zap-launch'])
+    if keyfile:
+        params.extend(['python3', '/tmp/wirezap-control-profile.py'])
     params.extend(create_start_options('-daemon', port, extra_zap_params,
                                        docker_gateway=gateway, keyfile=container_keyfile))
     cid = subprocess.check_output(params).rstrip().decode('utf-8')
+    # Own the container before copying credentials or starting the service.
+    if resources is not None:
+        resources.callback(stop_docker, cid, owned_job=True)
     try:
         if keyfile:
             # docker cp reads an in-memory archive. Numeric ownership lets the
             # non-root image user read its private file regardless of the host UID.
             archive = io.BytesIO()
-            data = keyfile.read_bytes()
             with tarfile.open(fileobj=archive, mode='w') as tar:
-                entry = tarfile.TarInfo('wirezap-control.properties')
-                entry.size = len(data)
-                entry.uid = entry.gid = 1000
-                entry.mode = 0o600
-                tar.addfile(entry, io.BytesIO(data))
+                for name, source in (
+                        ('wirezap-control.properties', keyfile),
+                        ('wirezap-control-profile.py', Path(__file__).with_name('zap_control_profile.py'))):
+                    data = source.read_bytes()
+                    entry = tarfile.TarInfo(name)
+                    entry.size = len(data)
+                    entry.uid = entry.gid = 1000
+                    entry.mode = 0o600
+                    tar.addfile(entry, io.BytesIO(data))
             subprocess.run(['docker', 'cp', '-a', '-', cid + ':/tmp/'],
                            input=archive.getvalue(), check=True)
         subprocess.check_output(['docker', 'start', cid])
     except BaseException:
-        subprocess.run(['docker', 'rm', '-f', cid], check=False)
+        if resources is None:
+            stop_docker(cid, owned_job=True)
         raise
     logging.debug('Docker CID: ' + cid)
     return cid
@@ -583,7 +727,20 @@ def ipaddress_for_cid(cid):
     return str(insp_json[0]['NetworkSettings']['IPAddress'])
 
 
-def stop_docker(cid):
+def stop_docker(cid, *, owned_job=False):
+    if owned_job:
+        try:
+            subprocess.run(['docker', 'stop', '--time=5', cid], check=True, timeout=10,
+                           stdout=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            logging.warning('Graceful stop of the owned container was not confirmed.')
+        try:
+            subprocess.run(['docker', 'rm', '--force', cid], check=True, timeout=10,
+                           stdout=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise PackagedJobInterrupted('Could not confirm removal of the owned ZAP container.') from error
+        return
+
     # Close container - ignore failures
     try:
         logging.debug('Stopping Docker container')

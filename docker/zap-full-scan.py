@@ -99,6 +99,7 @@ def usage():
     print('    -p progress_file  progress file which specifies issues that are being addressed')
     print('    -s                short output format - dont show PASSes or example URLs')
     print('    -T                max time in minutes to wait for ZAP to start and the passive scan to run')
+    print('    ZAP_JOB_TIMEOUT_SECONDS limits the owned ZAP job (default 3600 seconds, positive integers only).')
     print('    -U user           username to use for authenticated scans - must be defined in the given context file')
     print('    -z zap_options    ZAP command line options e.g. -z "-config aaa=bbb -config ccc=ddd"')
     print('    --hook            path to python file that define your custom hooks')
@@ -109,17 +110,19 @@ def usage():
 
 
 def main(argv):
-    with ExitStack() as resources:
-        api_key = resources.enter_context(packaged_api_session())
-        return _run(argv, resources, api_key)
+    run_packaged_cli(__file__, argv, run, standalone=__name__ == "__main__")
 
 
-def _run(argv, resources, api_key):
+def run(argv, resources, deadlines):
+    with packaged_api_session(resources) as api_key:
+        return _run_authenticated(argv, resources, deadlines, api_key)
+
+
+def _run_authenticated(argv, resources, deadlines, api_key):
 
     global min_level
     global in_progress_issues
     cid = ''
-    ajax_process = None
     context_file = ''
     progress_file = ''
     config_file = ''
@@ -297,16 +300,15 @@ def _run(argv, resources, api_key):
         if zap_alpha:
             install_options.extend(['-addoninstall', 'pscanrulesAlpha', '-addoninstall', 'ascanrulesAlpha'])
 
+    deadlines.enter_context(packaged_job_deadline(packaged_job_seconds()))
     if running_in_docker():
         try:
             params = ['-config', 'spider.maxDuration=' + str(mins), '-config', 'stats.pkg.fullscan-api=1']
             params.extend(install_options)
             add_zap_options(params, zap_options)
 
-            if ajax and ajax_spider:
-                ajax_process = start_zap_in_own_session(port, params)
-            else:
-                start_zap(port, params)
+            process = start_zap_in_own_session(port, params)
+            resources.callback(stop_zap_process_group, process)
 
         except OSError:
             logging.warning('Failed to start ZAP :(')
@@ -499,16 +501,14 @@ def _run(argv, resources, api_key):
         logging.warning('I/O error: ' + str(e))
         dump_log_file(cid)
 
+    except PackagedJobInterrupted:
+        raise
+
     except:
         exception_raised = True
         print("ERROR " + str(sys.exc_info()[0]))
         logging.warning('Unexpected error: ' + str(sys.exc_info()[0]))
         dump_log_file(cid)
-
-    if ajax_process is not None and exception_raised:
-        stop_zap_process_group(ajax_process)
-    if not running_in_docker():
-        stop_docker(cid)
 
     trigger_hook('pre_exit', fail_count, warn_count, pass_count)
 

@@ -1,5 +1,6 @@
 """Verify the standalone launcher with a real Docker daemon and a synthetic context."""
 
+from contextlib import ExitStack
 import hashlib
 import json
 from pathlib import Path
@@ -39,7 +40,8 @@ def verify_authentication(port, key, incorrect_key=None):
                 raise RuntimeError("The authenticated control API did not become ready") from None
             time.sleep(0.5)
             continue
-        if not isinstance(version, str) or not version[:1].isdigit():
+        release = r"(?:[0-9]+(?:\.[0-9]+)+(?:-[\w.-]+)?|D-[0-9]{4}-[0-9]{2}-[0-9]{2})"
+        if not isinstance(version, str) or not re.fullmatch(release, version):
             raise RuntimeError("The authenticated control API did not return a version")
         break
 
@@ -98,8 +100,9 @@ def main():
         sibling = Path(tmp, "private-sibling.txt")
         sibling.write_text("synthetic control")
         with (
+            ExitStack() as resources,
             zap_common.staged_docker_context(context) as staged,
-            zap_common.packaged_api_session() as key,
+            zap_common.packaged_api_session(resources) as key,
         ):
             port = zap_common.get_free_port()
             incorrect_key = secrets.token_hex(32)
@@ -111,20 +114,19 @@ def main():
                 )
             except subprocess.SubprocessError:
                 raise RuntimeError("The standalone image could not be pulled or started") from None
-            try:
-                verify_container(cid, port, key, staged, sibling, context_digest)
-                client = verify_authentication(port, key, incorrect_key)
-                app_log = docker("exec", "-u", "zap", cid, "cat", profile + "/zap.log")
-                if any(token in app_log for token in credentials):
-                    raise RuntimeError("A synthetic credential appeared in the application log")
-                if client.core.shutdown() != "OK" or docker("wait", cid).strip() != b"0":
-                    raise RuntimeError("The authenticated shutdown did not exit cleanly")
-                # Docker sends container stderr and stdout to separate streams.
-                logs = subprocess.run(["docker", "logs", cid], capture_output=True, timeout=30)
-                if logs.returncode or any(token in logs.stdout + logs.stderr for token in credentials):
-                    raise RuntimeError("Container startup log privacy check failed")
-            finally:
-                docker("rm", "--force", cid)
+            verify_container(cid, port, key, staged, sibling, context_digest)
+            client = verify_authentication(port, key, incorrect_key)
+            app_log = docker("exec", "-u", "zap", cid, "cat", profile + "/zap.log")
+            if any(token in app_log for token in credentials):
+                raise RuntimeError("A synthetic credential appeared in the application log")
+            if client.core.shutdown() != "OK" or docker("wait", cid).strip() != b"0":
+                raise RuntimeError("The authenticated shutdown did not exit cleanly")
+            # Docker sends container stderr and stdout to separate streams.
+            logs = subprocess.run(["docker", "logs", cid], capture_output=True, timeout=30)
+            if logs.returncode or any(token in logs.stdout + logs.stderr for token in credentials):
+                raise RuntimeError("Container startup log privacy check failed")
+        if docker("ps", "--all", "--quiet", "--filter", f"id={cid}").strip():
+            raise RuntimeError("The managed API session left its container behind")
     print("Verified loopback publication, private context mount, authenticated version and shutdown.")
 
 

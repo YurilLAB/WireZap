@@ -255,8 +255,7 @@ def af_summary_exit_code(summary_file, ignore_warn):
 
 
 def main(argv):
-    with ExitStack() as resources:
-        api_key = resources.enter_context(packaged_api_session())
+    with ExitStack() as resources, packaged_api_session() as api_key:
         return _run(argv, resources, api_key)
 
 
