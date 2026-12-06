@@ -2,6 +2,11 @@
 
 <p align="center"><img src="docs/images/wirezap-logo.png" width="600" alt="WireZap logo"></p>
 
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+[![Java CI](https://github.com/YurilLAB/WireZap/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/YurilLAB/WireZap/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
+[![CodeQL](https://github.com/YurilLAB/WireZap/actions/workflows/codeql.yml/badge.svg?branch=main&event=push)](https://github.com/YurilLAB/WireZap/actions/workflows/codeql.yml?query=branch%3Amain+event%3Apush)
+[![Report platform compatibility](https://github.com/YurilLAB/WireZap/actions/workflows/report-platforms.yml/badge.svg?branch=main&event=push)](https://github.com/YurilLAB/WireZap/actions/workflows/report-platforms.yml?query=branch%3Amain+event%3Apush)
+
 WireZap is YurilLAB’s fork of the Zed Attack Proxy for inspecting web and API traffic. It combines a desktop proxy and a pinned set of add-ons with tools for answering two questions after an assessment: which parts of the application did we actually reach, and what evidence can we share with the team?
 
 ## Run the desktop
