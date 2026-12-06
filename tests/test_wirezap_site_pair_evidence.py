@@ -102,6 +102,18 @@ class EvidenceTest(unittest.TestCase):
                 with self.assertRaises(EvidenceError):
                     self.grade([row], site)
 
+    def test_site_tree_placeholders_never_substitute_for_origin_responses(self):
+        with site_pair("good") as site:
+            placeholders = [seed(site.base + path) for path in ("/guide", "/api", "/dashboard", "/private/unlinked")]
+            real = exchange(site, "/guide")
+            verified, missing = self.grade([*placeholders, real], site)
+            self.assertEqual(verified["http"], {"guide"})
+            self.assertFalse(verified["control_arrivals"] or verified["blocked"] or verified["documents"] or missing)
+            with self.assertRaisesRegex(EvidenceError, "^missing_exchange$"):
+                self.grade(placeholders, site)
+            with self.assertRaisesRegex(EvidenceError, "^invalid_seed$"):
+                self.grade([seed("http://elsewhere.invalid/guide"), real], site)
+
     def test_reject_partial_swapped_aliased_and_corrupted_exports(self):
         with site_pair("good") as site:
             rows = [exchange(site, "/guide", headers=DOC), exchange(site, "/api/catalog"),

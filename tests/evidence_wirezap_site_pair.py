@@ -107,9 +107,10 @@ def _grade(log, base, arrivals):
             raise EvidenceError("transfer_failed", details)
         headers = har_headers(response)
         if status == 0 and not headers:
-            # ZAP can include an empty seed in the export in addition to the actual GET.
+            # SiteMap.createReference also makes empty GETs for intermediate nodes.
+            # They supply no evidence and never consume an origin receipt.
             sizes = response.get("bodySize"), response["content"].get("size")
-            if (request["method"] != "GET" or url not in (base, base + "/")
+            if (request["method"] != "GET" or not on_site
                     or any(type(n) not in (int, float) or n != 0 for n in sizes)
                     or response.get("redirectURL", "") or _response_body(response) != b""):
                 raise EvidenceError("invalid_seed", details)
