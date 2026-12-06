@@ -26,6 +26,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.text.SimpleDateFormat;
@@ -992,13 +993,17 @@ public class CoreAPI extends ApiImplementor implements SessionListener {
      * @throws ApiException is a path traversal attack is used
      */
     protected static Path getChildPath(String parent, String child) throws ApiException {
-        Path childPath = Paths.get(parent, child).normalize();
-        Path parentPath = Paths.get(parent).normalize();
-        if (!childPath.startsWith(parentPath)) {
-            LOGGER.error("Detected path traversal attack {}", childPath);
-            throw new ApiException(ApiException.Type.ILLEGAL_PARAMETER, PARAM_FILENAME);
+        try {
+            Path childPath = Paths.get(parent, child).normalize();
+            Path parentPath = Paths.get(parent).toAbsolutePath().normalize();
+            Path absolute = childPath.toAbsolutePath();
+            if (!absolute.equals(parentPath) && absolute.startsWith(parentPath)) {
+                return childPath;
+            }
+        } catch (InvalidPathException e) {
+            throw new ApiException(ApiException.Type.ILLEGAL_PARAMETER, PARAM_FILENAME, e);
         }
-        return childPath;
+        throw new ApiException(ApiException.Type.ILLEGAL_PARAMETER, PARAM_FILENAME);
     }
 
     private static Path getSessionPath(String path) throws ApiException {
@@ -1617,15 +1622,11 @@ public class CoreAPI extends ApiImplementor implements SessionListener {
                 throw new ApiException(ApiException.Type.BAD_OTHER, "File transfer not enabled");
             }
 
-            Path filePath =
-                    getChildPath(apiParam.getTransferDir(), getParam(params, PARAM_FILENAME, ""));
+            String transferDir = apiParam.getTransferDir();
+            Path filePath = getChildPath(transferDir, getParam(params, PARAM_FILENAME, ""));
 
             try {
-                if (!filePath.toFile().canRead()) {
-                    LOGGER.error("Cannot access specified file {}", filePath);
-                    throw new ApiException(ApiException.Type.ILLEGAL_PARAMETER, PARAM_FILENAME);
-                }
-                msg.setResponseBody(Files.readAllBytes(filePath));
+                msg.setResponseBody(TransferFiles.read(Paths.get(transferDir), filePath));
                 try {
                     msg.setResponseHeader(
                             API.getDefaultResponseHeader(null, msg.getResponseBody().length()));
@@ -1635,8 +1636,11 @@ public class CoreAPI extends ApiImplementor implements SessionListener {
                 LOGGER.debug("Downloaded file {}", filePath);
                 return msg;
 
+            } catch (TransferFiles.UnavailableException e) {
+                LOGGER.warn("API file transfer unavailable: {}", e.getMessage());
+                throw new ApiException(ApiException.Type.BAD_OTHER, e.getMessage(), e);
             } catch (IOException e) {
-                LOGGER.error("Failed to create file {}", filePath, e);
+                LOGGER.error("Failed to download file {}", filePath, e);
                 throw new ApiException(ApiException.Type.ILLEGAL_PARAMETER, PARAM_FILENAME, e);
             }
         } else if (OTHER_FILE_UPLOAD.equals(name)) {
@@ -1648,13 +1652,18 @@ public class CoreAPI extends ApiImplementor implements SessionListener {
             if (!HttpRequestHeader.POST.equals(msg.getRequestHeader().getMethod())) {
                 throw new ApiException(ApiException.Type.BAD_OTHER, "File upload must use POST");
             }
-            Path filePath =
-                    getChildPath(apiParam.getTransferDir(), getParam(params, PARAM_FILENAME, ""));
+            String transferDir = apiParam.getTransferDir();
+            Path filePath = getChildPath(transferDir, getParam(params, PARAM_FILENAME, ""));
 
             try {
-                Files.createDirectories(filePath.getParent());
-                Files.writeString(filePath, getParam(params, PARAM_CONTENTS, ""));
+                TransferFiles.write(
+                        Paths.get(transferDir),
+                        filePath,
+                        getParam(params, PARAM_CONTENTS, "").getBytes(StandardCharsets.UTF_8));
                 LOGGER.debug("Uploaded file to {}", filePath);
+            } catch (TransferFiles.UnavailableException e) {
+                LOGGER.warn("API file transfer unavailable: {}", e.getMessage());
+                throw new ApiException(ApiException.Type.BAD_OTHER, e.getMessage(), e);
             } catch (IOException e) {
                 LOGGER.error("Failed to upload file {}", filePath, e);
                 throw new ApiException(ApiException.Type.ILLEGAL_PARAMETER, PARAM_FILENAME, e);
