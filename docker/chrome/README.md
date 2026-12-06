@@ -1,5 +1,3 @@
-# Chrome Docker Test Files
+# Chrome container fixture
 
-This directory contains files for testing adding Chrome to a ZAP Docker image, as detailed 
-in the FAQ: https://www.zaproxy.org/faq/how-do-i-use-chrome-with-zap-in-docker/
-
+The [Dockerfile](Dockerfile) installs Chrome on the upstream ZAP nightly image. Use this directory to inspect that container configuration. WireZap desktop and Linux package checks build from this repository using the [build guide](../../BUILDING.md).

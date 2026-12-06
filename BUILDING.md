@@ -1,15 +1,11 @@
-# Building
-ZAP is built with [Gradle], the following sections explain how to use it to build and run ZAP.
-The Gradle tasks are expected to be executed with the provided [Gradle Wrapper].
+# Building WireZap
 
-## IDEs
-The following page provides in depth guides on how to import, build, and run ZAP (core and add-ons) with commonly used IDEs:
-https://www.zaproxy.org/docs/developer/
+Run the Gradle wrapper from the repository root. Windows Command Prompt users can substitute `gradlew.bat` for `./gradlew`. The core Gradle module is named `:zap`.
 
-## Run ZAP
-To run this fork directly from source, use `./gradlew :zap:run` with a JDK 17 or later.
+## Run WireZap
+To run WireZap directly from source, use `./gradlew :zap:run` with a JDK 17 or later.
 The build downloads the [pinned default add-ons], verifies their SHA-256 hashes, and stages an installation in
-`zap/build/run/`. The add-ons are already present when ZAP starts. Downloaded binaries are build outputs and are not committed to Git.
+`zap/build/run/`. The add-ons are already present when WireZap starts. Downloaded binaries are build outputs and are not committed to Git.
 
 For local add-on development, use `./gradlew :zap:run -PuseLocalAddOns=true`. This explicitly selects the add-ons in
 [zap/src/main/dist/plugin/] instead of the pinned default bundle. Populate that directory with the mandatory add-ons and
@@ -32,7 +28,7 @@ Inherited upstream publishing, service uploads, scheduled external-target checks
 Configure release destinations and integration targets for this project before adapting those jobs.
 
 ## Distributions
-The distributions bundle ZAP and its dependencies. Standard snapshot and release distributions use the same
+The distributions bundle WireZap and its dependencies. Standard snapshot and release distributions use the same
 [pinned default add-ons], downloaded and verified at build time. This applies to daily, cross-platform, Linux, macOS,
 and installer inputs. `-PuseLocalAddOns=true` selects locally built add-ons instead.
 The explicit weekly source-build channel is described separately below.
@@ -50,12 +46,12 @@ To build it run the task `:zap:distDaily`.
 ### Weekly
 A zip package with a day stamped version, does not target any specific OS, it bundles only [weekly add-ons] (built automatically from
 source when the distribution is built).
-This distribution is used for weekly releases.
+This task prepares the weekly source-build package.
 
 To build it run the task `:zap:distWeekly`.
 
 The build also provides the task `:zap:copyWeeklyAddOns` which builds and copies the weekly add-ons into the plugin directory,
-using existing repositories in the file system at the same level as zaproxy.
+using existing repositories in the file system at the same level as the WireZap checkout.
 
 ### Cross Platform
 A zip package, does not target any specific OS.
@@ -90,8 +86,6 @@ Once the build is finished the installers will be located in the directory `zap/
  - `install4jHomeDir` - install4j installation directory;
  - `install4jLicense` - install4j license key.
 
-[Gradle]: https://gradle.org/
-[Gradle Wrapper]: https://docs.gradle.org/current/userguide/gradle_wrapper.html
 [zap/src/main/dist/plugin/]: zap/src/main/dist/plugin/
 [pinned default add-ons]: zap/src/main/main-add-ons.yml
 [weekly add-ons]: zap/src/main/weekly-add-ons.json

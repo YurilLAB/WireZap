@@ -1,26 +1,5 @@
-# Testing
-`suite.py` automatically loads all `test_*.py` files and adds them to the test suite
-and runs the test suite
+# WireZap packaged-script tests
 
+From the repository root, run `python3 docker/tests/suite.py` in an environment with the Docker scripts’ Python test dependencies. The runner discovers `test_*.py` in this directory, adds the parent directory to the Python import path and returns a failing exit code if a test fails. See the [packaged-scan CI workflow](../../.github/workflows/test-packaged-scans.yml) for the environment used in CI.
 
-#### Adding a test
-
-Below is an example test for the `cat_meower` module. In the tests folder create the filename `test_cat_meower.py`
-
-
-```python
-import unittest
-
-class TestCatMeower(unittest.TestCase):
-   # Tests for `cat_meower.py`
-
-    def setUp(self):
-        pass
-
-    def test_cats_meow(self):
-        pass
-       
-    # If you want the test to occur sooner
-    # lower the priority - defaults to 1000 
-    priority = 88
-```
+To add coverage, match the existing naming convention. For example, `test_spider_polling.py` defines `TestSpiderPolling`. The runner derives that class name from the filename.

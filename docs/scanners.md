@@ -1,6 +1,6 @@
-ZAP Scan Rules
+WireZap scan rule IDs
 ==============
-The registry of scan rules' (passive, active, custom...) IDs.
+WireZap retains upstream rule IDs so reports can be compared across builds. See the [bundle manifest guide](default-addons.md) to identify the add-ons shipped with this fork.
 
 Format: `<ID> <NAME>`
 
