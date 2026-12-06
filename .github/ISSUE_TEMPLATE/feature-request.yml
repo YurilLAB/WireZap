@@ -1,10 +1,10 @@
 name: Feature Request
-description: Suggest an idea for ZAP.
+description: Suggest an idea for WireZap.
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
-      value: Thanks for taking the time to suggest a way to enhance ZAP! Fill out the form below to provide us with info to help implement the idea.
+      value: Thanks for taking the time to suggest a way to enhance WireZap! Fill out the form below to provide us with info to help implement the idea.
   - type: textarea
     id: description
     attributes:

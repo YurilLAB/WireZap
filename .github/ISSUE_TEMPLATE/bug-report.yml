@@ -1,15 +1,11 @@
 name: Bug Report
-description: Report a bug impacting ZAP.
+description: Report a bug impacting WireZap.
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report a ZAP bug! Fill out the form below to provide us with info to help fix the bug. 
-        Only use this if you're 100% sure you've found a bug and can reproduce it. If you're looking for general help with ZAP, try the [User Group](https://groups.google.com/g/zaproxy-users).
-        
-        > [!CAUTION] 
-        > Please do not ask questions as issues - these will be closed.
+        Describe the WireZap build and the smallest example that shows the problem. Remove private data before attaching files.
   - type: textarea
     id: description
     attributes:
@@ -47,7 +43,7 @@ body:
       value: |
         ---
         > [!IMPORTANT]
-        > Please add version information from ZAPs menu Help > Support Info, or from the CLI using the -suppinfo switch.
+        > Please add version information from the desktop menu Help > Support Info, or from the CLI using the -suppinfo switch.
 
         > [!NOTE]
         > If you're reporting a docker issue please ensure you include the image ID.
