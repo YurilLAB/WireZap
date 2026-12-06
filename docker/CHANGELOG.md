@@ -1,6 +1,10 @@
 # Changelog
 All notable changes to the docker containers will be documented in this file.
 
+### 2026-12-06
+
+- The Webswing launcher reads ZAP arguments from its environment. Previously it printed the arguments and saved them in `webswing.config`. If you reused a configuration volume, stop the container and check the `args` value under `/zap → swingConfig → launcherConfig`. If the old launcher wrote a credential there, replace that value with `"${WEBSWING_LAUNCH_ARGS}"`, set the intended options through `ZAP_WEBSWING_OPTS`, and restart. Keep intentional custom arguments as configured. Rotate credentials that appeared in earlier container logs or configuration backups and restrict or remove the affected copies according to your retention requirements.
+
 ### 2026-10-28
 - Updated to use Webswing 26.
 

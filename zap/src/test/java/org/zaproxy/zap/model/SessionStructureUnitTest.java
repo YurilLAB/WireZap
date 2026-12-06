@@ -658,7 +658,7 @@ class SessionStructureUnitTest {
             // Then
             assertThat(
                     SessionStructure.getNodeName(model, msg),
-                    is(equalTo("https://www.example.com/ccc (aa,cc)(<a)")));
+                    is(equalTo("https://www.example.com/ccc (aa,cc)(<...>)")));
         }
 
         @Test
@@ -670,7 +670,44 @@ class SessionStructureUnitTest {
             // Then
             assertThat(
                     SessionStructure.getNodeName(model, msg),
-                    is(equalTo("https://www.example.com/ccc (aa,cc)({a)")));
+                    is(equalTo("https://www.example.com/ccc (aa,cc)({...})")));
+        }
+
+        @ParameterizedTest
+        @CsvSource({"application/json, {...}", "text/xml, <...>"})
+        void shouldOmitValuesFromRejectedBodyNames(String contentType, String label)
+                throws URIException {
+            int depth = SessionStructure.MAX_BODY_STRUCTURE_DEPTH;
+            String body =
+                    contentType.equals("text/xml")
+                            ? "<r><sample>private-value</sample>"
+                                    + "<n>".repeat(depth)
+                                    + "</n>".repeat(depth)
+                                    + "</r>"
+                            : "{\"sample\":\"private-value\",\"nested\":"
+                                    + "[".repeat(depth)
+                                    + "]".repeat(depth)
+                                    + "}";
+            HttpMessage msg = getPostMsg("https://www.example.com/ccc", "aa=bb", body, contentType);
+
+            assertThat(
+                    SessionStructure.getNodeName(model, msg),
+                    is(equalTo("https://www.example.com/ccc (aa)(" + label + ")")));
+
+            msg.getRequestHeader().setHeader(HttpHeader.CONTENT_TYPE, null);
+            assertThat(
+                    SessionStructure.getNodeName(model, msg),
+                    is(equalTo("https://www.example.com/ccc (aa)(" + label + ")")));
+        }
+
+        @Test
+        void shouldKeepHeaderlessFormParameterNames() throws URIException {
+            HttpMessage msg =
+                    getPostMsg("https://www.example.com/ccc", "aa=bb", "[filter]=tag", null);
+
+            assertThat(
+                    SessionStructure.getNodeName(model, msg),
+                    is(equalTo("https://www.example.com/ccc (aa)([filter])")));
         }
 
         String getLeafName2(HttpMessage msg) throws Exception {

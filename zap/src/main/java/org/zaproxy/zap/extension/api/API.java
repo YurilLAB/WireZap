@@ -269,14 +269,12 @@ public class API {
                 return true;
             }
             LOGGER.warn(
-                    "Request to API URL {} with host header {} not permitted",
-                    requestHeader.getURI(),
-                    requestHeader.getHostName());
+                    "API request with an unpermitted host header from {}",
+                    requestHeader.getSenderAddress().getHostAddress());
             return false;
         }
         LOGGER.warn(
-                "Request to API URL {} from {} not permitted",
-                requestHeader.getURI(),
+                "API request from {} not permitted",
                 requestHeader.getSenderAddress().getHostAddress());
         return false;
     }
@@ -306,7 +304,7 @@ public class API {
 
         // Check for callbacks
         if (url.contains(CALL_BACK_URL)) {
-            LOGGER.debug("handleApiRequest Callback: {}", url);
+            LOGGER.debug("Handling an API callback request");
             for (Entry<String, ApiImplementor> callback : callBacks.entrySet()) {
                 if (url.startsWith(callback.getKey())) {
                     callbackImpl = callback.getValue();
@@ -326,8 +324,7 @@ public class API {
             }
             if (callbackImpl == null) {
                 LOGGER.warn(
-                        "Request to callback URL {} from {} not found - this could be a callback url from a previous session or possibly an attempt to attack ZAP",
-                        requestHeader.getURI(),
+                        "Unknown API callback requested from {}",
                         requestHeader.getSenderAddress().getHostAddress());
                 return new HttpMessage();
             }
@@ -358,7 +355,8 @@ public class API {
             return new HttpMessage();
         }
 
-        LOGGER.debug("handleApiRequest {}", url);
+        // A request URI can contain an API key, nonce, or bearer callback path.
+        LOGGER.debug("Handling an API request");
 
         HttpMessage msg = new HttpMessage();
         msg.setRequestHeader(requestHeader);
@@ -851,7 +849,7 @@ public class API {
             return sw.toString();
 
         } catch (Exception e) {
-            LOGGER.error("Failed to convert API response to XML: {}", e.getMessage(), e);
+            LOGGER.error("Failed to convert API response to XML ({})", e.getClass().getName());
             throw new ApiException(ApiException.Type.INTERNAL_ERROR, e);
         }
     }
@@ -906,14 +904,11 @@ public class API {
                     jp.put(key, JsonUtil.getJsonFriendlyString(value));
                 } catch (UnsupportedEncodingException | IllegalArgumentException e) {
                     // Carry on anyway
-                    Exception apiException =
-                            new ApiException(ApiException.Type.ILLEGAL_PARAMETER, params, e);
-                    LOGGER.error(apiException.getMessage(), apiException);
+                    LOGGER.error("Could not decode API parameter at position {}", i + 1);
                 }
             } else {
                 // Carry on anyway
-                Exception e = new ApiException(ApiException.Type.ILLEGAL_PARAMETER, params);
-                LOGGER.error(e.getMessage(), e);
+                LOGGER.error("Missing key or separator in API parameter at position {}", i + 1);
             }
         }
         return jp;
@@ -941,7 +936,7 @@ public class API {
     public String getCallBackUrl(ApiImplementor impl, String site) {
         String url = site + CALL_BACK_URL + random.nextLong();
         this.callBacks.put(url, impl);
-        LOGGER.debug("Callback {} registered for {}", url, impl.getClass().getCanonicalName());
+        LOGGER.debug("Callback registered for {}", impl.getClass().getCanonicalName());
         return url;
     }
 
@@ -955,7 +950,7 @@ public class API {
      * @see #removeApiImplementor(ApiImplementor)
      */
     public void removeCallBackUrl(String url) {
-        LOGGER.debug("Callback {} removed", url);
+        LOGGER.debug("Callback removed");
         this.callBacks.remove(url);
     }
 
@@ -1018,7 +1013,7 @@ public class API {
      */
     public String getOneTimeNonce(String apiUrl) {
         String nonce = Long.toHexString(random.nextLong());
-        this.nonces.put(nonce, new Nonce(nonce, apiUrl, true));
+        this.nonces.put(nonce, new Nonce(apiUrl, true));
         return nonce;
     }
 
@@ -1032,7 +1027,7 @@ public class API {
      */
     public String getLongLivedNonce(String apiUrl) {
         String nonce = Long.toHexString(random.nextLong());
-        this.nonces.put(nonce, new Nonce(nonce, apiUrl, false));
+        this.nonces.put(nonce, new Nonce(apiUrl, false));
         return nonce;
     }
 
@@ -1048,7 +1043,7 @@ public class API {
             HttpRequestHeader requestHeader = msg.getRequestHeader();
             return this.hasValidKey(requestHeader, getParams(requestHeader));
         } catch (ApiException e) {
-            LOGGER.error(e.getMessage(), e);
+            LOGGER.error("Could not read credentials from the API request ({})", e.getType());
             return false;
         }
     }
@@ -1067,7 +1062,7 @@ public class API {
             try {
                 apiPath = reqHeader.getURI().getPath();
             } catch (URIException e) {
-                LOGGER.error(e.getMessage(), e);
+                LOGGER.error("Could not read the path for API authentication");
                 return false;
             }
             String nonceParam = reqHeader.getHeader(HttpHeader.X_ZAP_API_NONCE);
@@ -1079,8 +1074,7 @@ public class API {
                 Nonce nonce = nonces.get(nonceParam);
                 if (nonce == null) {
                     LOGGER.warn(
-                            "API nonce {} not found in request from {}",
-                            nonceParam,
+                            "Unknown API nonce in request from {}",
                             reqHeader.getSenderAddress().getHostAddress());
                     return false;
                 } else if (nonce.isOneTime()) {
@@ -1088,8 +1082,7 @@ public class API {
                 }
                 if (!nonce.isValid()) {
                     LOGGER.warn(
-                            "API nonce {} expired at {} in request from {}",
-                            nonce.getNonceKey(),
+                            "API nonce expired at {} in request from {}",
                             nonce.getExpires(),
                             reqHeader.getSenderAddress().getHostAddress());
                     return false;
@@ -1097,9 +1090,7 @@ public class API {
 
                 if (!apiPath.equals(nonce.getApiPath())) {
                     LOGGER.warn(
-                            "API nonce path was {} but call was for {} in request from {}",
-                            nonce.getApiPath(),
-                            apiPath,
+                            "API nonce does not match the path in request from {}",
                             reqHeader.getSenderAddress().getHostAddress());
                     return false;
                 }
@@ -1110,8 +1101,7 @@ public class API {
                 }
                 if (!getOptionsParamApi().getKey().equals(keyParam)) {
                     LOGGER.warn(
-                            "API key incorrect or not supplied: {} in request from {}",
-                            keyParam,
+                            "API key incorrect or not supplied in request from {}",
                             reqHeader.getSenderAddress().getHostAddress());
                     return false;
                 }
@@ -1193,7 +1183,7 @@ public class API {
                     case BAD_VIEW:
                     case BAD_OTHER:
                         responseStatus = STATUS_BAD_REQUEST;
-                        logBadRequest(msg, cause);
+                        logBadRequest(msg, ((ApiException) cause).getType());
                         logError = false;
                         break;
                     default:
@@ -1201,7 +1191,7 @@ public class API {
             }
 
             if (logError) {
-                LOGGER.error("API 'other' endpoint didn't handle exception:", cause);
+                LOGGER.error("API 'other' endpoint failed ({})", cause.getClass().getName());
             }
         } else {
             ApiException exception;
@@ -1209,11 +1199,12 @@ public class API {
                 exception = (ApiException) cause;
                 if (!ApiException.Type.INTERNAL_ERROR.equals(exception.getType())) {
                     responseStatus = STATUS_BAD_REQUEST;
-                    logBadRequest(msg, cause);
+                    logBadRequest(msg, exception.getType());
                 }
             } else {
                 exception = new ApiException(ApiException.Type.INTERNAL_ERROR, cause);
-                LOGGER.error("Exception while handling API request:", cause);
+                LOGGER.error(
+                        "Exception while handling API request ({})", cause.getClass().getName());
             }
             String response =
                     exception.toString(
@@ -1229,16 +1220,16 @@ public class API {
                     getDefaultResponseHeader(
                             responseStatus, contentType, msg.getResponseBody().length()));
         } catch (HttpMalformedHeaderException e) {
-            LOGGER.warn("Failed to build API error response:", e);
+            LOGGER.warn("Failed to build API error response ({})", e.getClass().getName());
         }
     }
 
-    private static void logBadRequest(HttpMessage msg, Exception cause) {
+    private static void logBadRequest(HttpMessage msg, ApiException.Type type) {
+        // Exception details can include request parameters supplied by callers or add-ons.
         LOGGER.warn(
-                "Bad request to API endpoint [{}] from [{}]:",
-                msg.getRequestHeader().getURI().getEscapedPath(),
-                msg.getRequestHeader().getSenderAddress().getHostAddress(),
-                cause);
+                "Bad API request ({}) from {}",
+                type,
+                msg.getRequestHeader().getSenderAddress().getHostAddress());
     }
 
     private static String getCharset(String contentType) {
@@ -1250,22 +1241,16 @@ public class API {
     }
 
     private class Nonce {
-        private final String nonceKey;
         private final String apiPath;
         private final boolean oneTime;
         private final Date expires;
 
-        public Nonce(String nonceKey, String apiStr, boolean oneTime) {
-            this.nonceKey = nonceKey;
+        public Nonce(String apiStr, boolean oneTime) {
             this.apiPath = apiStr;
             this.oneTime = oneTime;
             this.expires =
                     DateUtils.addSeconds(
                             new Date(), getOptionsParamApi().getNonceTimeToLiveInSecs());
-        }
-
-        public String getNonceKey() {
-            return nonceKey;
         }
 
         public String getApiPath() {

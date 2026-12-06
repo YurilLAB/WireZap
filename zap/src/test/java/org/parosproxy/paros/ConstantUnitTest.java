@@ -24,7 +24,9 @@ import static org.hamcrest.Matchers.emptyString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -32,6 +34,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Stream;
@@ -108,6 +112,68 @@ class ConstantUnitTest {
         assertHomeFile(".homelock", "");
         assertHomeDirs();
         assertThat(Files.walk(zapHomeDir).count(), is(equalTo(9L)));
+    }
+
+    @Test
+    void shouldCreatePrivateProfileUnderPermissiveParent() throws IOException {
+        assumeTrue(
+                Files.getFileStore(zapHomeDir)
+                        .supportsFileAttributeView(PosixFileAttributeView.class));
+        var parent = zapHomeDir.getParent();
+        Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("rwxrwxrwx"));
+        Files.delete(zapHomeDir);
+        Constant.setZapInstall(zapInstallDir.toString());
+        Constant.setZapHome(zapHomeDir.toString());
+
+        new Constant();
+
+        assertThat(
+                Files.getPosixFilePermissions(zapHomeDir),
+                is(PosixFilePermissions.fromString("rwx------")));
+        assertThat(
+                Files.getPosixFilePermissions(parent),
+                is(PosixFilePermissions.fromString("rwxrwxrwx")));
+        assertTrue(Files.isRegularFile(zapHomeDir.resolve("config.xml")));
+        assertHomeDirs();
+    }
+
+    @Test
+    void shouldMigrateOnlyDefaultProfileAndPreserveOwnerAccess() throws IOException {
+        assumeTrue(
+                Files.getFileStore(zapHomeDir)
+                        .supportsFileAttributeView(PosixFileAttributeView.class));
+        var shared = PosixFilePermissions.fromString("r-xr-xr-x");
+        Files.setPosixFilePermissions(zapHomeDir, shared);
+
+        try {
+            Constant.checkHomePermissions(zapHomeDir, false);
+            assertThat(Files.getPosixFilePermissions(zapHomeDir), is(shared));
+            Constant.checkHomePermissions(zapHomeDir, true);
+            assertThat(
+                    Files.getPosixFilePermissions(zapHomeDir),
+                    is(PosixFilePermissions.fromString("r-x------")));
+            Constant.checkHomePermissions(zapHomeDir, true);
+            assertThat(
+                    Files.getPosixFilePermissions(zapHomeDir),
+                    is(PosixFilePermissions.fromString("r-x------")));
+        } finally {
+            Files.setPosixFilePermissions(zapHomeDir, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    @Test
+    void shouldLeaveLinkedProfileTargetPermissionsToItsOwner() throws IOException {
+        assumeTrue(
+                Files.getFileStore(zapHomeDir)
+                        .supportsFileAttributeView(PosixFileAttributeView.class));
+        var link = Files.createSymbolicLink(zapHomeDir.resolveSibling("profile-link"), zapHomeDir);
+        var shared = PosixFilePermissions.fromString("rwxr-xr-x");
+        Files.setPosixFilePermissions(zapHomeDir, shared);
+
+        assertThrows(IOException.class, () -> Constant.checkHomePermissions(link, true));
+        assertThat(Files.getPosixFilePermissions(zapHomeDir), is(shared));
+        Files.setPosixFilePermissions(zapHomeDir, PosixFilePermissions.fromString("rwx------"));
+        Constant.checkHomePermissions(link, true);
     }
 
     @Test

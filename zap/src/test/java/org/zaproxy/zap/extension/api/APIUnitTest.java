@@ -22,9 +22,11 @@ package org.zaproxy.zap.extension.api;
 import static org.hamcrest.CoreMatchers.notNullValue;
 import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.BDDMockito.given;
@@ -35,15 +37,23 @@ import static org.mockito.Mockito.withSettings;
 import java.net.Inet4Address;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import net.sf.json.JSON;
 import net.sf.json.JSONObject;
 import org.apache.commons.httpclient.URI;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.quality.Strictness;
+import org.parosproxy.paros.Constant;
 import org.parosproxy.paros.model.Model;
 import org.parosproxy.paros.model.OptionsParam;
 import org.parosproxy.paros.network.HttpHeader;
@@ -55,6 +65,8 @@ import org.parosproxy.paros.view.View;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.zaproxy.zap.network.DomainMatcher;
+import org.zaproxy.zap.testutils.Log4jTestAppender;
+import org.zaproxy.zap.utils.I18N;
 import org.zaproxy.zap.utils.ZapXmlConfiguration;
 
 /** Unit test for {@link API}. */
@@ -804,6 +816,98 @@ class APIUnitTest {
         API api = new API();
         api.setOptionsParamApi(options);
         return api;
+    }
+
+    @Nested
+    class RequestLogging {
+
+        private static final String PRIVATE = "synthetic-private-value";
+        private final byte[] address = {127, 0, 0, 1};
+        private final API api = new API();
+        private final Logger logger = LoggerContext.getContext().getLogger(API.class.getName());
+        private final Log4jTestAppender appender = new Log4jTestAppender();
+        private Level previousLevel;
+        private I18N previousMessages;
+
+        @BeforeEach
+        void captureLogs() {
+            previousMessages = Constant.messages;
+            Constant.messages = new I18N(Locale.ROOT);
+            previousLevel = logger.getLevel();
+            logger.addAppender(appender);
+            logger.setLevel(Level.DEBUG);
+            OptionsParamApi options = createOptionsParamApi();
+            options.setKey(PRIVATE);
+            options.setReportPermErrors(true);
+            api.setOptionsParamApi(options);
+        }
+
+        @AfterEach
+        void restoreLogger() {
+            logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+            Constant.messages = previousMessages;
+        }
+
+        private void assertPrivateLogs(String sensitive) {
+            assertThat(appender.getLogEvents().isEmpty(), is(false));
+            for (var event : appender.getLogEvents()) {
+                assertThat(event.getMessage(), not(containsString(sensitive)));
+                assertThat(event.getException(), is(nullValue()));
+            }
+        }
+
+        @Test
+        void shouldKeepKeysOutOfLogsForAcceptedAndDeniedRequests() throws Exception {
+            TestApiImplementor impl = new TestApiImplementor();
+            impl.addApiShortcut("shortcut");
+            api.registerApiImplementor(impl);
+            String url = "/shortcut?apikey=" + PRIVATE;
+            api.handleApiRequest(
+                    createApiRequest(address, API.API_DOMAIN, url),
+                    createMockedHttpInputStream(),
+                    createMockedHttpOutputStream());
+            assertThat(impl.wasUsed(), is(true));
+            HttpRequestHeader denied = createApiRequest(address, API.API_DOMAIN, url);
+            denied.setHeader(HttpHeader.X_ZAP_API_KEY, PRIVATE + "-wrong");
+            assertThat(api.hasValidKey(denied, new JSONObject()), is(false));
+            denied.setHeader(HttpHeader.X_ZAP_API_NONCE, PRIVATE + "-nonce");
+            assertThat(api.hasValidKey(denied, new JSONObject()), is(false));
+            api.handleApiRequest(
+                    createApiRequest(new byte[] {10, 0, 0, 2}, API.API_DOMAIN, url),
+                    createMockedHttpInputStream(),
+                    createMockedHttpOutputStream());
+            assertPrivateLogs(PRIVATE);
+        }
+
+        @Test
+        void shouldKeepMalformedParameterValuesOutOfLogs() throws Exception {
+            JSONObject parsed = API.getParams("apikey=" + PRIVATE + "&bad=%GG&missing-separator");
+            assertThat(parsed.getString("apikey"), is(PRIVATE));
+            assertPrivateLogs(PRIVATE);
+        }
+
+        @Test
+        void shouldKeepCallbackTokensAndExceptionDetailsOutOfLogs() throws Exception {
+            ApiImplementor impl = mock(ApiImplementor.class);
+            given(impl.handleCallBack(Mockito.any()))
+                    .willThrow(new ApiException(ApiException.Type.ILLEGAL_PARAMETER, PRIVATE))
+                    .willThrow(new IllegalStateException(PRIVATE));
+            String callback = api.getCallBackUrl(impl, "http://example.com");
+            for (int expected : List.of(400, 500)) {
+                HttpMessage result =
+                        api.handleApiRequest(
+                                createApiRequest(
+                                        address, "example.com", callback + "?key=" + PRIVATE),
+                                createMockedHttpInputStream(),
+                                createMockedHttpOutputStream());
+                assertThat(result.getResponseHeader().getStatusCode(), is(expected));
+            }
+            api.removeCallBackUrl(callback);
+            assertPrivateLogs(callback);
+            assertPrivateLogs(PRIVATE);
+        }
     }
 
     private static class TestApiImplementor extends ApiImplementor {

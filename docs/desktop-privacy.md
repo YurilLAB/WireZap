@@ -4,10 +4,22 @@ WireZap starts with usage telemetry turned off when it creates a profile from th
 
 ## Table of contents
 
+- [Protect local profile data](#protect-local-profile-data)
+- [Read request labels in the Sites tree](#read-request-labels-in-the-sites-tree)
 - [Choose a profile preference](#choose-a-profile-preference)
 - [Choose a launch option](#choose-a-launch-option)
 - [Use a dedicated local review profile](#use-a-dedicated-local-review-profile)
 - [What the desktop tests measured](#what-the-desktop-tests-measured)
+
+## Protect local profile data
+
+A profile can contain credentials, session traffic and logs. Place it under a parent directory you control. On POSIX filesystems WireZap creates a new profile directory with owner-only access (mode 0700). At startup it removes group and other permissions from an existing default directory owned by the current account. This restricts access through the directory while preserving its contents and the owner's permissions.
+
+An existing directory selected with `-dir` keeps its access settings. WireZap reports group or other permission bits so the operator can select a private directory. A default profile linked to a directory with those bits requires the operator to secure the target or choose a different profile. On filesystems without POSIX modes, the new directory inherits the parent's access controls. Check inherited ACLs on filesystems that enforce them alongside POSIX modes.
+
+## Read request labels in the Sites tree
+
+WireZap uses JSON field names and XML element names to label structured requests in the Sites tree. It reads up to 32 nesting levels for these labels. When a request declares JSON or XML and its structure is invalid or exceeds that limit, the tree shows `{...}` or `<...>` respectively. The History tab retains the captured request body, which may contain sensitive values.
 
 ## Choose a profile preference
 

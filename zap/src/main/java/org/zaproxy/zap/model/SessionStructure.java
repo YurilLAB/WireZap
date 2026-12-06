@@ -53,6 +53,9 @@ public class SessionStructure {
 
     public static final int MAX_NODE_NAME_SIZE = 512;
 
+    /** Maximum nesting of request body containers considered for a Sites tree node name. */
+    public static final int MAX_BODY_STRUCTURE_DEPTH = 32;
+
     public static final String DATA_DRIVEN_NODE_PREFIX = "\u00AB";
     public static final String DATA_DRIVEN_NODE_POSTFIX = "\u00BB";
     public static final String DATA_DRIVEN_NODE_REGEX = "(.+?)";
@@ -675,14 +678,15 @@ public class SessionStructure {
             try {
                 return JsonUtil.getJsonKeyString(body);
             } catch (JSONException e) {
-                return body.substring(0, Math.min(body.length(), MAX_NODE_NAME_SIZE));
+                // Body values can be sensitive, including when structure extraction fails.
+                return "{...}";
             }
         }
         if (msg.getRequestHeader().hasContentType("xml")) {
             try {
                 return XmlUtils.getXmlKeyString(body);
             } catch (Exception e) {
-                return body.substring(0, Math.min(body.length(), MAX_NODE_NAME_SIZE));
+                return "<...>";
             }
         }
         return null;
@@ -708,6 +712,8 @@ public class SessionStructure {
             if (!str.isEmpty()) {
                 return str;
             }
+        } catch (JsonUtil.StructureDepthException e) {
+            return "{...}";
         } catch (Exception e) {
             // Ignore
         }
@@ -741,6 +747,10 @@ public class SessionStructure {
             }
         } catch (Exception e) {
             // Ignore
+        }
+        // A headerless structured body can otherwise become a URL-encoded parameter name.
+        if (body.stripLeading().startsWith("<")) {
+            return "<...>";
         }
         return null;
     }
