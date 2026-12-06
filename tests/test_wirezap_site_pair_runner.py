@@ -10,15 +10,17 @@ import unittest
 from unittest.mock import patch
 
 import benchmark_wirezap_site_pair as benchmark
-from fixture_wirezap_site_pair import FINDING_ROUTES
-from score_wirezap_site_pair import ENGINES, score_site_pair
+from fixture_wirezap_site_pair import DOCUMENT_ROUTES, FINDING_ROUTES, PROTECTED
+from score_wirezap_site_pair import ENGINES, HTTP_INVENTORY, score_site_pair
 
 
 BASE = "http://127.0.0.1:49123"
 
 
-def observed(variant):
-    return {"status": "complete", "http": {"home", "archive", "catalog"}, "documents": set(),
+def observed(variant, engine="spider"):
+    browser = engine != "spider"
+    return {"status": "complete", "http": set(HTTP_INVENTORY) if browser else {"home", "archive", "catalog"},
+            "documents": set(DOCUMENT_ROUTES) if browser else set(),
             "blocked": {"dashboard"}, "control_arrivals": set(),
             "findings": set(FINDING_ROUTES.items()) if variant == "bad" else set()}
 
@@ -32,7 +34,7 @@ def report():
 
 class PairedSiteRunnerTest(unittest.TestCase):
     def test_gate_checks_both_clean_failures_and_bad_misses(self):
-        runs = {(v, e): observed(v) for v in ("good", "bad") for e in ENGINES}
+        runs = {(v, e): observed(v, e) for v in ("good", "bad") for e in ENGINES}
         self.assertEqual(benchmark.acceptance_issues(score_site_pair(ENGINES, runs)), [])
         runs["good", "spider"]["findings"].add(("nosniff-missing", "home"))
         runs["good", "spider"]["control_arrivals"].add("unlinked")
@@ -46,6 +48,16 @@ class PairedSiteRunnerTest(unittest.TestCase):
         self.assertCountEqual(benchmark.acceptance_issues(score_site_pair(ENGINES, runs)),
                               ["missing_run_evidence", "good_unlinked_control_reached", "good_unexpected_finding",
                                "bad_unexpected_finding"])
+
+    def test_gate_rejects_lost_coverage_even_if_every_finding_was_found(self):
+        runs = {(v, e): observed(v, e) for v in ("good", "bad") for e in ENGINES}
+        for engine in ENGINES:
+            runs["good", engine]["documents"].discard("guide")
+            runs["bad", engine]["http"] -= PROTECTED
+            runs["bad", engine]["documents"] -= PROTECTED
+        issues = benchmark.acceptance_issues(score_site_pair(ENGINES, runs))
+        self.assertCountEqual(issues, ["good_public_documents_incomplete", "bad_protected_http_incomplete",
+                                       "bad_protected_documents_incomplete"])
 
     def test_parser_validates_report_instead_of_converting_malformed_instances_to_no_findings(self):
         valid = report()
@@ -123,7 +135,7 @@ class PairedSiteRunnerTest(unittest.TestCase):
         calls = []
         def completed(engine, variant, installation, firefox):
             calls.append((engine, variant, installation.name))
-            return observed(variant), {"engine": engine, "variant": variant, "runner_stop": "finished"}
+            return observed(variant, engine), {"engine": engine, "variant": variant, "runner_stop": "finished"}
 
         def interrupted_after_one(engine, variant, installation, firefox):
             if calls:

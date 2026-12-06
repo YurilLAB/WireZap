@@ -120,7 +120,13 @@ def acceptance_issues(scores):
             issues.append(variant + "_unlinked_control_reached")
         if any(row["findings"]["fp"] for row in verified):
             issues.append(variant + "_unexpected_finding")
-        if variant == "bad" and team["status"] == "complete" and team["findings"]["tp"] != len(FINDING_ROUTES):
+        if team["status"] != "complete":
+            continue
+        for metric in ("http", "documents"):
+            for group, coverage in team[metric].items():
+                if coverage["missed"]:
+                    issues.append(f"{variant}_{group}_{metric}_incomplete")
+        if variant == "bad" and team["findings"]["tp"] != len(FINDING_ROUTES):
             issues.append("bad_seed_not_detected")
     return issues
 

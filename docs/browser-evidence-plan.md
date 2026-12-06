@@ -58,6 +58,17 @@ Java 17 CI runs Traditional, Client and native AJAX against both sites inside a 
 
 The CI summary shows each engine and the union of its site's three runs. The JSON also lists misses, routes and findings unique to each engine, and differences between site variants. Duplicate visits earn credit once. The team result is available only after all three runs for that site have complete evidence. It measures how the engines complement each other when they start independently from the same seed.
 
+The first complete packaged run reached the same routes on both variants. The CI gate expects the team to retrieve all 11 eligible routes and navigate to all nine HTML pages on each site. Individual engine scores remain visible. [Packaged run and scorecard](https://github.com/YurilLAB/WireZap/actions/runs/47609626963/job/145956084572)
+
+| Engine | Public routes | Protected routes | Bad-site labels found | Observed gap |
+| --- | ---: | ---: | ---: | --- |
+| Traditional | 6/8 | 0/3 | 3/3 | Missed the button-opened resources, release notes and authenticated routes. |
+| Client | 8/8 | 3/3 | 3/3 | Reached the full eligible inventory. |
+| Native AJAX | 7/8 | 3/3 | 2/3 | Missed the archive behind the collapsed disclosure and its credential marker. |
+| Combined | 8/8 | 3/3 | 3/3 | Matched Client alone on this pair. |
+
+All three engines produced zero scored findings on the clean site and left the unlinked control untouched. All three supplied traffic that triggered the missing-header rule on the bad catalog.
+
 To reproduce the six runs, use the Linux archive, its expected digest, Firefox and the pinned native AJAX add-on from the [Java CI workflow](../.github/workflows/ci.yml). Supply a new output filename:
 
 ```sh
