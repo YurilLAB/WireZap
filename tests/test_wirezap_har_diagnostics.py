@@ -143,6 +143,22 @@ class HarDiagnosticsTest(unittest.TestCase):
                 with self.subTest(method=method, status=status, reason=reason, content=content):
                     self.assert_body_evidence(method, status, content, expected_body, reason)
 
+    def test_no_content_status_rejects_conflicting_declared_lengths(self):
+        # Some exporters record zero even on 204. It agrees with the empty capture.
+        for status in (204, 205):
+            for lengths, reason in (([], None), (["0"], None), (["00, 0", "0"], None),
+                                    (["7"], "body_inconsistent"), (["0", "7"], "headers_invalid"),
+                                    (["empty"], "headers_invalid")):
+                with self.subTest(status=status, lengths=lengths):
+                    self.assert_body_evidence(
+                        "GET", status, {"size": 0}, b"", reason, bodySize=0,
+                        headers=[{"name": "Content-Length", "value": value} for value in lengths],
+                    )
+
+    def test_successful_connect_cannot_use_tunnel_data_as_response_content(self):
+        self.assert_body_evidence("CONNECT", 200, {"text": BODY}, BODY.encode(), "body_inconsistent")
+        self.assert_body_evidence("CONNECT", 200, {"size": 0}, b"", bodySize=0)
+
     def test_bodyless_with_omitted_text_requires_two_recorded_zero_sizes(self):
         for method, status in (("HEAD", 200), ("GET", 204), ("GET", 205)):
             for content, response, reason in (

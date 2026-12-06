@@ -45,7 +45,7 @@ The first fork bundle was validated at `3a1fd80`. Commit `4d158f4` added the Lin
 
 | Check | Status | Evidence required |
 | --- | --- | --- |
-| Packaged desktop and browser startup with outbound isolation | Pending | Extend the successful daemon-only namespace check to the packaged desktop/browser workflow. |
+| Packaged desktop and browser startup with outbound isolation | In progress | Java 17 CI runs Firefox and the packaged spiders in a loopback-only namespace. The full packaged desktop workflow still needs an equivalent check. [Java CI on the reviewed main revision](https://github.com/YurilLAB/WireZap/actions/runs/47593407183) |
 | Real mail-client composition | Pending | Open a saved draft in a named Windows and macOS mail client, check its addressing fields, inspect the attachment, and close without sending. The automated checks exercise native file transfer and parse the draft. |
 | First-run privacy during desktop report review | In progress | Fresh profiles start with usage telemetry disabled. Existing preferences, explicit opt-in and startup flags were checked through a normal Linux desktop shutdown. Update and news requests have separate controls. Windows and macOS validation remains open. [Desktop privacy](desktop-privacy.md) |
 | Packaged authenticated Client Spider | In progress | Record a browser launch and extension handshake, prove the expected start and role-specific routes, and verify completion reasons against fixture behavior. |
