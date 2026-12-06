@@ -137,9 +137,24 @@ def har_headers(message):
     return [(h["name"].lower(), h["value"]) for h in fields]
 
 
-def exchange_error(entries, base, receipts):
+def _tree_reference_urls(base, receipts, inventory):
+    # SiteMap.createReference synthesizes GETs for the site root and intermediate
+    # path components. A real successful fixture receipt must establish a descendant.
+    urls = {base, base + "/"}
+    for target, _, status, _ in receipts.values():
+        if status != 200 or target not in inventory:
+            continue
+        parent = target.rpartition("/")[0]
+        while parent:
+            urls.add(base + parent)
+            parent = parent.rpartition("/")[0]
+    return urls
+
+
+def exchange_error(entries, base, receipts, inventory):
     """Check that each origin response is exported exactly once with its original request."""
     seen = set()
+    tree_urls = _tree_reference_urls(base, receipts, inventory)
     for entry in entries:
         request, response = entry["request"], entry.get("response")
         if not isinstance(response, dict):
@@ -154,11 +169,13 @@ def exchange_error(entries, base, receipts):
         if response.get("redirectURL", "") != "":
             return "response_headers_mismatch"
         if status_code == 0 and not markers:
-            # The two packaged add-ons can export an empty seed placeholder.
+            # An empty generated tree reference supplies no evidence and consumes no receipt.
             content = response.get("content")
-            if (request["method"] == "GET" and request["url"] in (base, base + "/") and not headers
+            if (request["method"] == "GET" and request["url"] in tree_urls and not headers
                     and isinstance(content, dict) and content.get("text", "") == ""
-                    and all(type(n) in (int, float) and n == 0 for n in (response.get("bodySize"), content.get("size")))):
+                    and content.get("encoding", "") in ("", "base64")
+                    and all(type(n) in (int, float) and n == 0 for n in
+                            (response.get("bodySize"), content.get("size"), content.get("compression", 0)))):
                 continue
             return "unexpected_placeholder"
         if len(markers) != 1 or markers[0] not in receipts:
@@ -216,7 +233,7 @@ def compare_export(path, base, visits, receipts, inventory=PAGES):
             observations, _ = evaluate_har(raw, {"sha256": digest, "routes": rules}, list(routes))
             pages[kind] = sorted({routes[row["route_id"]] for row in observations})
         entries = decode_json(raw, allow_bom=True)["log"]["entries"]
-        error = exchange_error(entries, base, receipts)
+        error = exchange_error(entries, base, receipts, inventory)
     except FileNotFoundError:
         return {"status": "missing"}
     except (OSError, ValueError, RecursionError):
@@ -226,8 +243,14 @@ def compare_export(path, base, visits, receipts, inventory=PAGES):
     agrees = set(pages["http_pages"]) == expected_http and set(pages["document_pages"]) == expected_documents
     if error:
         return {"status": "mismatch", **pages, "exchange_error": error}
-    # Every other entry has exactly one matching origin receipt at this point.
-    return {"status": "matched" if agrees else "mismatch", **pages, "seed_placeholders": len(entries) - len(receipts)}
+    # Every actual response has a consumed receipt; all remaining entries are validated empty references.
+    placeholders = len(entries) - len(receipts)
+    roots = sum(entry["response"]["status"] == 0 and entry["request"]["url"] in (base, base + "/")
+                for entry in entries) if placeholders else 0
+    result = {"status": "matched" if agrees else "mismatch", **pages, "seed_placeholders": roots}
+    if NOTEBOOK_PATHS <= inventory.keys() or placeholders > roots:
+        result["directory_placeholders"] = placeholders - roots
+    return result
 
 
 def observed_exit_by(pid, deadline):

@@ -145,12 +145,12 @@ class DiscoveryCountsTest(unittest.TestCase):
         self.assertEqual(result["requests"], {"/": 2, "/appendix": 1, "/robots.txt": 1})
         self.assertNotIn("document_requests", result)
 
-    def export_rows(self, base, visits):
+    def export_rows(self, base, visits, inventory=PAGES):
         entries, receipts = [], {}
         for i, (route, destination) in enumerate(visits):
             marker = f"origin-{i}"
-            body = PAGES.get(route, NOT_FOUND)
-            status = 200 if route in PAGES else 404
+            body = inventory.get(route, NOT_FOUND)
+            status = 200 if route in inventory else 404
             metadata = [("sec-fetch-dest", destination)]
             receipts[marker] = (route, metadata, status, body)
             entries.append({
@@ -233,6 +233,51 @@ class DiscoveryCountsTest(unittest.TestCase):
                     self.assertEqual(actual["status"], "mismatch" if error else "matched")
                     if error is None:
                         self.assertEqual(actual["seed_placeholders"], 2)
+
+    def test_only_empty_ancestors_of_observed_inventory_pages_are_ignored(self):
+        base = "http://fixture.invalid"
+        leaf = "/field-notes/editions/winter-survey"
+        visits = [(leaf, "document")]
+        entries, receipts = self.export_rows(base, visits, FIELD_GUIDE)
+
+        def placeholder(url):
+            return {"request": {"method": "GET", "url": url},
+                    "response": {"status": 0, "headers": [], "bodySize": 0, "content": {"size": 0}}}
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "capture.har"
+
+            def grade(extra, include_real=True):
+                rows = extra + (entries if include_real else [])
+                path.write_text(json.dumps({"log": {"version": "1.2", "entries": rows}}))
+                return compare_export(path, base, visits, receipts, FIELD_GUIDE)
+
+            nodes = [placeholder(base + parent) for parent in ("/field-notes", "/field-notes/editions")]
+            self.assertEqual(grade(nodes), {"status": "matched", "http_pages": [leaf], "document_pages": [leaf],
+                                            "seed_placeholders": 0, "directory_placeholders": 2})
+            mixed = grade([placeholder(base), *nodes, placeholder(base + "/")])
+            self.assertEqual((mixed["seed_placeholders"], mixed["directory_placeholders"]), (2, 2))
+            self.assertEqual(grade([])["directory_placeholders"], 0)
+            self.assertEqual(grade(nodes, include_real=False)["exchange_error"], "missing_receipt")
+            for bad in ("/field-notes/access", leaf, "/other", "/field-notes/editions/", "/field-notes?x",
+                        "/field-notes#top", "/field-notes//editions"):
+                with self.subTest(url=bad):
+                    self.assertEqual(grade([placeholder(base + bad)])["exchange_error"], "unexpected_placeholder")
+            for section, change, error in (
+                ("request", {"method": "POST"}, "unexpected_placeholder"),
+                ("request", {"url": "http://other.invalid/field-notes"}, "unexpected_placeholder"),
+                ("response", {"status": 200}, "unknown_receipt"),
+                ("response", {"headers": [{"name": "Content-Length", "value": "0"}]}, "unexpected_placeholder"),
+                ("response", {"_failureText": "aborted"}, "transfer_failed"),
+                ("response", {"redirectURL": base + leaf}, "response_headers_mismatch"),
+                ("response", {"content": {"size": 0, "text": "page"}}, "unexpected_placeholder"),
+                ("response", {"content": {"size": 0, "compression": 1}}, "unexpected_placeholder"),
+                ("response", {"content": {"size": 0, "encoding": "unknown"}}, "unexpected_placeholder"),
+            ):
+                with self.subTest(section=section, change=change):
+                    altered = deepcopy(nodes[0])
+                    altered[section].update(change)
+                    self.assertEqual(grade([altered])["exchange_error"], error)
 
     def test_only_the_empty_origin_path_is_an_alias_for_root(self):
         base = "http://fixture.invalid"
