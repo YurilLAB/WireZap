@@ -1,3 +1,4 @@
+from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
@@ -6,6 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from score_wirezap_site_pair import ENGINES, score_site_pair
+from test_wirezap_site_pair_runner import observed
 from summarize_wirezap_site_pair import summary
 
 
@@ -33,6 +35,31 @@ class SitePairSummaryTest(unittest.TestCase):
         self.assertIn("| Flagged | Team union | complete | 1/8 | 0/3 | 1/7 | 0/2 | 0 | 0 | 3 |", output)
         self.assertEqual(output.count("| Native AJAX | complete |"), 2)
         self.assertNotIn("canary", output)
+
+    def test_cannot_report_a_pass_when_the_scores_fail_acceptance(self):
+        data = result()
+        data["acceptance_issues"] = []
+        with self.assertRaises(ValueError):
+            summary(data)
+
+    def test_pass_and_changed_evidence_in_a_previously_passing_score(self):
+        rows = {(v, e): observed(v, e) for v in ("good", "bad") for e in ENGINES}
+        valid = {"schema_version": 1, **score_site_pair(ENGINES, rows), "acceptance_issues": []}
+        self.assertIn("acceptance passed", summary(valid))
+        for problem in ("control", "false_positive", "missed_finding", "lost_document"):
+            with self.subTest(problem=problem):
+                data = deepcopy(valid)
+                good, bad = (data["variants"][v] for v in ("good", "bad"))
+                if problem == "control":
+                    good["engines"]["spider"]["control_arrivals"] = ["unlinked"]
+                elif problem == "false_positive":
+                    good["engines"]["spider"]["findings"]["fp"] = 1
+                elif problem == "missed_finding":
+                    bad["team"]["findings"].update(tp=2, fn=1)
+                else:
+                    good["team"]["documents"]["protected"]["reached"] -= 1
+                with self.assertRaises(ValueError):
+                    summary(data)
 
     def test_missing_run_cannot_appear_as_zero_coverage_or_a_complete_union(self):
         data = result(("bad", "spiderClient"))

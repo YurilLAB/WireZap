@@ -125,3 +125,23 @@ def score_site_pair(engines, runs):
     return {"status": "complete" if len(observations) == len(planned) else "incomplete",
             "planned_runs": len(planned), "completed_runs": len(observations),
             "variants": variants, "paired": paired}
+
+
+def acceptance_issues(scores):
+    issues = [] if scores["status"] == "complete" else ["missing_run_evidence"]
+    for variant, result in scores["variants"].items():
+        team = result["team"]
+        verified = [row for row in result["engines"].values() if row["status"] == "complete"]
+        if any(row["control_arrivals"] for row in verified):
+            issues.append(variant + "_unlinked_control_reached")
+        if any(row["findings"]["fp"] for row in verified):
+            issues.append(variant + "_unexpected_finding")
+        if team["status"] != "complete":
+            continue
+        for metric in ("http", "documents"):
+            for group, coverage in team[metric].items():
+                if coverage["reached"] != coverage["expected"] or coverage["missed"]:
+                    issues.append(f"{variant}_{group}_{metric}_incomplete")
+        if variant == "bad" and team["findings"]["tp"] != len(FINDING_ROUTES):
+            issues.append("bad_seed_not_detected")
+    return issues

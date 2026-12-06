@@ -3,7 +3,9 @@
 from pathlib import Path
 import sys
 
-from score_wirezap_site_pair import DOCUMENT_ROUTES, ENGINES, FINDING_ROUTES, HTTP_INVENTORY, PROTECTED, VARIANTS
+from score_wirezap_site_pair import (
+    DOCUMENT_ROUTES, ENGINES, FINDING_ROUTES, HTTP_INVENTORY, PROTECTED, VARIANTS, acceptance_issues,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.wirezap.json_input import decode_json, read_bytes
@@ -41,17 +43,19 @@ def summary(result):
     if not isinstance(result["acceptance_issues"], list):
         raise ValueError("Invalid acceptance result")
     acceptance = "failed" if result["acceptance_issues"] else "passed"
-    if completed < planned and acceptance == "passed":
-        raise ValueError("Incomplete runs cannot pass acceptance")
     lines = [
         "### Paired spider benchmark", "",
         f"{completed}/{planned} engine runs produced complete evidence. Benchmark acceptance {acceptance}.", "",
         "| Site | Engine | Evidence | Public HTTP | Protected HTTP | Public documents | Protected documents | TP | FP | FN |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
+    if not isinstance(result["variants"], dict) or set(result["variants"]) != set(VARIANTS):
+        raise ValueError("Unexpected benchmark sites")
     valid_runs = 0
     for variant in VARIANTS:
         site = result["variants"][variant]
+        if not isinstance(site["engines"], dict) or set(site["engines"]) != set(ENGINES):
+            raise ValueError("Unexpected benchmark engines")
         available = 0
         for engine in (*ENGINES, "team"):
             item = site["team"] if engine == "team" else site["engines"][engine]
@@ -83,6 +87,8 @@ def summary(result):
         valid_runs += available
     if valid_runs != completed:
         raise ValueError("Inconsistent completed-run count")
+    if acceptance == "passed" and acceptance_issues(result):
+        raise ValueError("Recorded scores disagree with benchmark acceptance")
     lines.extend(["", "Coverage is reached/expected. TP, FP and FN count finding-and-route pairs."])
     return "\n".join(lines)
 

@@ -10,9 +10,9 @@ import sys
 from tempfile import TemporaryDirectory
 
 from evidence_wirezap_site_pair import EvidenceError, verified_observations
-from fixture_wirezap_site_pair import FINDING_ROUTES, HELD_OUT, ROUTES, site_pair
+from fixture_wirezap_site_pair import HELD_OUT, ROUTES, site_pair
 from live_wirezap_spider_discovery import fixture_spider_job, launch_fixture_plan, terminate_run
-from score_wirezap_site_pair import ENGINES, score_site_pair
+from score_wirezap_site_pair import ENGINES, acceptance_issues, score_site_pair
 from tools.wirezap.json_input import decode_json, read_bytes
 
 
@@ -109,26 +109,6 @@ def measure_site(engine, variant, installation, firefox):
         trace["passive_alert_routes"] = sorted(reported)
         observed["findings"].update(("nosniff-missing", route) for route in reported)
         return {"status": "complete", **observed}, trace
-
-
-def acceptance_issues(scores):
-    issues = [] if scores["status"] == "complete" else ["missing_run_evidence"]
-    for variant, result in scores["variants"].items():
-        team = result["team"]
-        verified = [row for row in result["engines"].values() if row["status"] == "complete"]
-        if any(row["control_arrivals"] for row in verified):
-            issues.append(variant + "_unlinked_control_reached")
-        if any(row["findings"]["fp"] for row in verified):
-            issues.append(variant + "_unexpected_finding")
-        if team["status"] != "complete":
-            continue
-        for metric in ("http", "documents"):
-            for group, coverage in team[metric].items():
-                if coverage["missed"]:
-                    issues.append(f"{variant}_{group}_{metric}_incomplete")
-        if variant == "bad" and team["findings"]["tp"] != len(FINDING_ROUTES):
-            issues.append("bad_seed_not_detected")
-    return issues
 
 
 def main():
