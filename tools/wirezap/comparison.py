@@ -1,6 +1,7 @@
 """Compare two recorded WireZap assessments for an offline team review."""
 
 from .assessment import report_from_record
+from .coverage import observed_spider_provider
 from .report import validate_selector
 
 
@@ -53,6 +54,13 @@ def _comparison_limits(before, after, before_report, after_report, finding_set_c
     )
 
     before_coverage, after_coverage = before["coverage"], after["coverage"]
+    if before["schema_version"] == 4 or after["schema_version"] == 4:
+        earlier, later = (observed_spider_provider(r["coverage"]) if r["schema_version"] == 4
+                          else None for r in (before, after))
+        if earlier is None or later is None:
+            limits.append("spider_provider_unknown")
+        elif earlier != later:
+            limits.append("spider_provider_changed")
     if set(before_coverage.get("expected_routes", [])) != set(after_coverage.get("expected_routes", [])):
         limits.append("route_inventory_changed")
     before_auth = before_coverage.get("authentication_required")

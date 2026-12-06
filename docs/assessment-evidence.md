@@ -182,6 +182,16 @@ The following record describes one expected route, an authenticated browser visi
 
 Include the intended start route in `expected_routes`. A reached route needs a verified in-scope 2xx response in a single observation. The check excludes HTTP 206 partial and 226 delta responses. An empty inventory, failed readiness, unverified required login, missing routes, or a stop reason other than `exhausted` leaves coverage incomplete.
 
+Use assessment schema version 4 to record which spider started. For example, add `"spider_run": {"job": "spiderAjax", "started_by": "client"}` inside `coverage` if the Client add-on handled a legacy AJAX job. Record `started_by` from a trusted runtime observation for this run. A configured job, installed add-on, or earlier session alone cannot establish that the provider started. Keep the capture and observations specific to that engine and run. If the provider is unknown, omit `started_by` and coverage remains incomplete.
+
+| Automation job | Observed add-on ID | Required readiness in addition to verified routes, identity and termination |
+| --- | --- | --- |
+| `spider` | `spider` | The Traditional Spider started. It can provide HTTP route evidence. |
+| `spiderAjax` | `spiderAjax` | The native AJAX Spider started and its browser was ready. |
+| `spiderClient` or `spiderAjax` | `client` | The Client Spider started, its browser was ready and the extension was ready. |
+
+Versions 1–3 retain their original browser and extension checks. A version 4 Traditional Spider assessment rejects a HAR rule that requires a browser document request. [Browser evidence guide](browser-evidence-plan.md)
+
 Bind each finding and its evidence context to the assessment's project and run. Use `target_matched` for the target and expected build check and `rule_matched` for the rule, version, and policy check. Confirm the expected identity for anonymous findings too. Use `info`, `low`, `medium`, or `high` for severity. Give distinct affected inputs their own identifiers. Duplicate finding identities fail validation.
 
 A finding becomes `reproduced` or `did_not_reproduce` when all prerequisites pass and evidence presence or absence is observed. Missing prerequisites and mismatched evidence context yield `inconclusive`. The verifier treats HTTP 206 partial responses and 226 delta responses as inconclusive for full-response checks. [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#name-206-partial-content), [HTTP delta encoding](https://datatracker.ietf.org/doc/html/rfc3229#section-10.4.1)
@@ -325,6 +335,7 @@ The JSON comparison has schema version 1, a `before` and `after` assessment iden
 | `har_route_rules_changed` | At least one route present in both HAR inventories changed its method, URL, expected body digest, status constraint or document request requirement. |
 | `har_capture_reused` | The validated HAR inputs have the same SHA-256 digest. Confirm which run produced the capture. |
 | `finding_set_changed` | At least one finding identity appears in only one run. |
+| `spider_provider_changed`, `spider_provider_unknown` | At least one input uses schema version 4. The observed providers differ, or one could not be established. Two job names handled by the same observed provider compare as the same engine. |
 | `comparison_context_missing` | Only one run declares its comparison context, or context was required and neither run declares it. |
 | `environment_changed`, `role_changed`, `policy_changed` | The runs declare different environments, roles or rule policies. Each difference has its own code. A mismatch preserves both finding verdicts for review. |
 

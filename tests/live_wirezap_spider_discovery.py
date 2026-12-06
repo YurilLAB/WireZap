@@ -4,7 +4,7 @@ import argparse
 import base64
 import hashlib
 from collections import Counter
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -38,6 +38,13 @@ PAGES = {
 NOT_FOUND = "<!doctype html><title>Not found</title>"
 RECEIPT_HEADER = "X-WireZap-Fixture-Receipt"
 FETCH_HEADERS = {"sec-fetch-dest", "sec-fetch-mode", "sec-purpose", "purpose"}
+CLIENT_ALIAS_WARNING = "The AJAX Spider has been superseded by the Client Spider, so using that instead."
+
+
+def browser_job(job):
+    if job not in ("spider", "spiderClient", "spiderAjax"):
+        raise ValueError("Unknown fixture spider job")
+    return job != "spider"
 
 
 def fetch_metadata(headers):
@@ -86,7 +93,7 @@ def discovery_counts(engine, visits):
     requests = Counter(path for path, _ in visits)
     candidates = requests.keys()
     result = {"engine": engine, "expected": len(PAGES), "requests": dict(sorted(requests.items()))}
-    if engine == "spiderClient":
+    if browser_job(engine):
         documents = Counter(path for path, destination in visits if destination == "document")
         result["document_requests"] = dict(sorted(documents.items()))
         candidates = documents.keys()
@@ -220,11 +227,11 @@ def observed_exit_by(pid, deadline):
         os.close(fd)
 
 
-def run_fixture_job(command, *, cwd, env, timeout):
+def run_fixture_job(command, *, cwd, env, timeout, stdout=None):
     """Bound a fixture job and clean up remaining workers in its private process group."""
     deadline = time.monotonic() + timeout
     try:
-        process = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True)
+        process = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True, stdout=stdout)
     except OSError:
         return "launch_error", None
     try:
@@ -257,7 +264,25 @@ def serving(site):
             raise
 
 
-def measure(engine, installation, firefox, *, timeout=130):
+def confirmed_client_alias(log, reason, code):
+    """The pinned compatibility job reports a warning and the launcher exits with 2."""
+    if reason != "process_error" or code != 2:
+        return False
+    lines = log.splitlines()
+    title = "Automation plan warnings:"
+    if (lines.count(title) != 1 or "Automation plan failures:" in lines
+            or "Job spiderAjax started" not in lines):
+        return False
+    # The framework indents every warning in its final summary with a tab.
+    warnings = [line.strip() for line in lines[lines.index(title) + 1:] if line.startswith("\t")]
+    return bool(warnings) and all(line == CLIENT_ALIAS_WARNING for line in warnings)
+
+
+def measure(engine, installation, firefox, *, timeout=130, native_ajax=False):
+    browser = browser_job(engine)
+    legacy = engine == "spiderAjax" and not native_ajax
+    completed = "finished_with_compatibility_warning" if legacy else "finished"
+    alias_confirmed = False
     visits = []
     evidence = {"status": "unavailable"}
     exit_code = None
@@ -270,12 +295,19 @@ def measure(engine, installation, firefox, *, timeout=130):
                 (work / "firefox").symlink_to(firefox)
                 base = f"http://127.0.0.1:{site.server_port}"
                 params = {"url": base + "/", "context": "docs", "maxDuration": 1}
-                if engine == "spiderClient":
-                    params.update(browserId="firefox-headless", numberOfBrowsers=1, scopeCheck="Strict", shutdownTime=5)
+                if browser:
+                    params.update(browserId="firefox-headless", numberOfBrowsers=1, scopeCheck="Strict")
+                    if not native_ajax:
+                        params["shutdownTime"] = 5
+                job = {"type": engine, "parameters": params}
+                if native_ajax:
+                    job["tests"] = [{"type": "stats", "statistic": "stats.spiderAjax.urls.added",
+                                     "operator": ">=", "value": 1, "onFail": "error",
+                                     "name": "Native AJAX recorded fixture URLs"}]
                 plan = {
                     "env": {"contexts": [{"name": "docs", "urls": [base]}], "parameters": {"failOnError": True}},
                     "jobs": [
-                        {"type": engine, "parameters": params},
+                        job,
                         {"type": "export", "parameters": {"type": "har", "source": "all", "context": "docs",
                                                           "fileName": str(work / "spider.har")}},
                     ],
@@ -284,23 +316,36 @@ def measure(engine, installation, firefox, *, timeout=130):
                 plan_file.write_text(json.dumps(plan))
                 env = {**os.environ, "PATH": str(work) + os.pathsep + os.environ["PATH"],
                        "MOZ_HEADLESS": "1", "SE_OFFLINE": "true"}
-                reason, exit_code = run_fixture_job([
-                    str(installation / "zap.sh"), "-cmd", "-silent", "-dir", str(work / "profile"),
-                    "-config", "network.localServers.mainProxy.port=0", "-config", "selenium.firefoxBinary=" + str(firefox),
-                    "-autorun", str(plan_file),
-                ], cwd=installation, env=env, timeout=timeout)
-            if reason == "finished":
+                with ((work / "automation.log").open("w+b") if legacy else nullcontext()) as log:
+                    reason, exit_code = run_fixture_job([
+                        str(installation / "zap.sh"), "-cmd", "-silent", "-dir", str(work / "profile"),
+                        "-config", "view.locale=en_GB", "-config", "network.localServers.mainProxy.port=0",
+                        "-config", "selenium.firefoxBinary=" + str(firefox), "-autorun", str(plan_file),
+                    ], cwd=installation, env=env, timeout=timeout, stdout=log)
+                    if legacy and log.tell() <= 1024 * 1024:
+                        log.seek(0)
+                        output = log.read().decode("utf-8", errors="replace")
+                        alias_confirmed = confirmed_client_alias(output, reason, exit_code)
+                        if alias_confirmed:
+                            reason = "finished_with_compatibility_warning"
+                        else:
+                            print(output[-4000:], file=sys.stderr)
+            if reason == completed:
                 evidence = compare_export(work / "spider.har", base, visits, site.receipts)
     except KeyboardInterrupt as interrupted:
         reason = "terminated" if interrupted.args == (signal.SIGTERM,) else "cancelled"
     result = discovery_counts(engine, visits)
-    required = PAGES.keys() if engine == "spiderClient" else {"/", "/chapter", "/appendix"}
+    if legacy:
+        result.update(automation_job=engine, engine="spiderClient" if alias_confirmed else None)
+    elif native_ajax:
+        result.update(automation_job=engine, engine="spiderAjax" if reason == "finished" else None)
+    required = PAGES.keys() if browser else {"/", "/chapter", "/appendix"}
     result["missing_required"] = sorted(set(required).difference(result["reached"]))
     result["exported_evidence"] = evidence
     result["runner_stop"] = reason
     result["process_exit_code"] = exit_code
     result["fixture_status"] = (
-        "passed" if reason == "finished" and evidence["status"] == "matched" and not result["missing_required"]
+        "passed" if reason == completed and evidence["status"] == "matched" and not result["missing_required"]
         else "incomplete"
     )
     print(json.dumps(result), flush=True)
@@ -348,11 +393,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("installation", type=Path, help="extracted Linux distribution containing zap.sh")
     parser.add_argument("firefox", type=Path, help="installed Firefox executable")
-    parser.add_argument("--removed-link", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--removed-link", action="store_true",
                         help="check that both engines report the deliberately missing appendix")
+    mode.add_argument("--client-alias", action="store_true",
+                        help="verify the default package handles the legacy AJAX job with Client Spider")
+    mode.add_argument("--native-ajax", action="store_true",
+                      help="check an installation with the optional native AJAX add-on")
     args = parser.parse_args()
     installation = args.installation.resolve(strict=True)
     firefox = args.firefox.resolve(strict=True)
+    if args.client_alias or args.native_ajax:
+        row = measure("spiderAjax", installation, firefox, native_ajax=args.native_ajax)
+        if row["runner_stop"] in ("cancelled", "terminated"):
+            return 143 if row["runner_stop"] == "terminated" else 130
+        return int(row["fixture_status"] != "passed")
     if args.removed_link:
         from unittest.mock import patch
 
