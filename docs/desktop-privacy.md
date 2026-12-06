@@ -19,7 +19,7 @@ An existing directory selected with `-dir` keeps its access settings. WireZap re
 
 ## Read request labels in the Sites tree
 
-WireZap uses JSON field names and XML element names to label structured requests in the Sites tree. It reads up to 32 nesting levels for these labels. When a request declares JSON or XML and its structure is invalid or exceeds that limit, the tree shows `{...}` or `<...>` respectively. The History tab retains the captured request body, which may contain sensitive values.
+WireZap uses JSON field names and XML element names to label structured requests in the Sites tree. It examines up to 16 KiB of decoded body data and 32 nesting levels. Malformed or over-nested declared JSON and XML receive the labels `{...}` and `<...>`. The same labels cover recognizable malformed JSON and XML without a Content-Type. A structured or headerless body over the byte limit receives `...`. The same marker applies if the decoded size is still unknown, so building a label does not trigger decompression. History retains the captured request body, which may contain sensitive values.
 
 ## Choose a profile preference
 

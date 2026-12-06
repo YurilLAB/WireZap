@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import net.sf.json.JSONException;
 import org.apache.commons.httpclient.URI;
@@ -55,6 +56,12 @@ public class SessionStructure {
 
     /** Maximum nesting of request body containers considered for a Sites tree node name. */
     public static final int MAX_BODY_STRUCTURE_DEPTH = 32;
+
+    static final int MAX_BODY_STRUCTURE_BYTES = 16 * 1024;
+    private static final Pattern JSON_NUMBER =
+            Pattern.compile("-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
+    private static final Pattern BRACKETED_FORM_KEY =
+            Pattern.compile("\\[[\\p{L}\\p{N}_%.~+\\[\\]-]*\\]=");
 
     public static final String DATA_DRIVEN_NODE_PREFIX = "\u00AB";
     public static final String DATA_DRIVEN_NODE_POSTFIX = "\u00BB";
@@ -120,6 +127,9 @@ public class SessionStructure {
     }
 
     public static List<String> getTreePath(Model model, HttpMessage msg) throws URIException {
+        if (shouldOmitBodyStructure(msg)) {
+            return getTreePath(model, msg.getRequestHeader().getURI());
+        }
         for (Variant variant : model.getVariantFactory().createSiteModifyingVariants()) {
             List<String> path;
             try {
@@ -190,7 +200,7 @@ public class SessionStructure {
             return new StructuralSiteNode(node);
         }
 
-        String nodeName = getNodeName(model, uri, method, postData, null);
+        String nodeName = getNodeName(model, uri, method, postData);
         RecordStructure rs =
                 model.getDb().getTableStructure().find(session.getSessionId(), nodeName, method);
         if (rs == null) {
@@ -199,8 +209,7 @@ public class SessionStructure {
         return new StructuralTableNode(rs);
     }
 
-    private static String getNodeName(
-            Model model, URI uri, String method, String postData, String contentType)
+    private static String getNodeName(Model model, URI uri, String method, String postData)
             throws URIException {
 
         Session session = model.getSession();
@@ -210,8 +219,12 @@ public class SessionStructure {
         String nodeUrl = pathsToUrl(host, paths, paths.size());
 
         try {
-            HttpMessage msg = getMsg(uri, method, postData, contentType);
-            String params = getParamsString(session, msg);
+            HttpMessage msg = getMsg(uri, method);
+            String params = getOmittedLookupParams(session, msg, postData);
+            if (params == null) {
+                msg.getRequestBody().setBody(postData);
+                params = getParamsString(session, msg);
+            }
             if (!params.isEmpty()) {
                 nodeUrl += " " + params;
             }
@@ -259,6 +272,9 @@ public class SessionStructure {
     }
 
     public static String getLeafName(Model model, String nodeName, HttpMessage msg) {
+        if (shouldOmitBodyStructure(msg)) {
+            return getLeafName(nodeName, msg, getParameters(model.getSession(), msg));
+        }
         for (Variant variant : model.getVariantFactory().createSiteModifyingVariants()) {
             String name;
             try {
@@ -281,7 +297,7 @@ public class SessionStructure {
                         session.getParameters(msg, Type.url),
                         org.parosproxy.paros.core.scanner.NameValuePair.TYPE_QUERY_STRING);
 
-        if (msg.getRequestBody().length() > 0) {
+        if (msg.getRequestBody().length() > 0 && !shouldOmitBodyStructure(msg)) {
             params.addAll(
                     convertNVP(
                             session.getParameters(msg, Type.form),
@@ -308,7 +324,13 @@ public class SessionStructure {
             throws HttpMalformedHeaderException {
         Objects.requireNonNull(uri);
         Objects.requireNonNull(method);
-        return getLeafName(model, nodeName, getMsg(uri, method, postData, null));
+        HttpMessage msg = getMsg(uri, method);
+        String params = getOmittedLookupParams(model.getSession(), msg, postData);
+        if (params != null) {
+            return method + ":" + nodeName + params;
+        }
+        msg.getRequestBody().setBody(postData);
+        return getLeafName(model, nodeName, msg);
     }
 
     public static String getLeafName(
@@ -331,15 +353,17 @@ public class SessionStructure {
 
     private static String getParamsString(
             List<org.parosproxy.paros.core.scanner.NameValuePair> params, HttpMessage message) {
+        List<NameValuePair> queryParams =
+                convertParosNVP(
+                        params, org.parosproxy.paros.core.scanner.NameValuePair.TYPE_QUERY_STRING);
+        if (shouldOmitBodyStructure(message)) {
+            return getQueryParamString(queryParams, true) + "(...)";
+        }
         List<NameValuePair> postParams =
                 convertParosNVP(
                         params, org.parosproxy.paros.core.scanner.NameValuePair.TYPE_POST_DATA);
 
-        return getQueryParamString(
-                        convertParosNVP(
-                                params,
-                                org.parosproxy.paros.core.scanner.NameValuePair.TYPE_QUERY_STRING),
-                        !postParams.isEmpty())
+        return getQueryParamString(queryParams, !postParams.isEmpty())
                 + getPostParamString(message, getQueryParamString(postParams, false));
     }
 
@@ -646,6 +670,18 @@ public class SessionStructure {
         return null;
     }
 
+    private static boolean shouldOmitBodyStructure(HttpMessage msg) {
+        int decodedLength = msg.getRequestBody().getKnownDecodedLength();
+        if (decodedLength >= 0 && decodedLength <= MAX_BODY_STRUCTURE_BYTES) {
+            return false;
+        }
+        // Decide before the form parameter parser, JSON parser, or XML DOM builder reads the body.
+        HttpRequestHeader header = msg.getRequestHeader();
+        return header.getHeader(HttpHeader.CONTENT_TYPE) == null
+                || header.hasContentType("json")
+                || header.hasContentType("xml");
+    }
+
     private static String getPostParamString(HttpMessage msg, String fallback) {
         String contentType = msg.getRequestHeader().getHeader(HttpHeader.CONTENT_TYPE);
         String reqBody = msg.getRequestBody().toString();
@@ -717,8 +753,23 @@ public class SessionStructure {
         } catch (Exception e) {
             // Ignore
         }
+        String trimmed = body.strip();
+        if (trimmed.startsWith("\uFEFF")) {
+            trimmed = trimmed.substring(1).stripLeading();
+        }
+        if (trimmed.startsWith("{")
+                || (trimmed.startsWith("[") && !BRACKETED_FORM_KEY.matcher(trimmed).lookingAt())
+                || trimmed.startsWith("\"")
+                || trimmed.startsWith("'")
+                || trimmed.startsWith("/*")
+                || trimmed.startsWith("//")
+                || trimmed.equals("true")
+                || trimmed.equals("false")
+                || JSON_NUMBER.matcher(trimmed).matches()) {
+            return "{...}";
+        }
         try {
-            String str = XmlUtils.getXmlKeyString(msg.getRequestBody().toString());
+            String str = XmlUtils.getXmlKeyString(body);
             if (!str.isEmpty()) {
                 return str;
             }
@@ -749,7 +800,7 @@ public class SessionStructure {
             // Ignore
         }
         // A headerless structured body can otherwise become a URL-encoded parameter name.
-        if (body.stripLeading().startsWith("<")) {
+        if (trimmed.startsWith("<")) {
             return "<...>";
         }
         return null;
@@ -781,14 +832,18 @@ public class SessionStructure {
         return result;
     }
 
-    private static HttpMessage getMsg(URI uri, String method, String postData, String contentType)
-            throws HttpMalformedHeaderException {
+    private static String getOmittedLookupParams(
+            Session session, HttpMessage msg, String postData) {
+        // String-based lookups have no Content-Type. Avoid encoding a body already over budget.
+        if (postData == null || postData.length() <= MAX_BODY_STRUCTURE_BYTES) {
+            return null;
+        }
+        return getQueryParamString(session.getParameters(msg, Type.url), true) + "(...)";
+    }
+
+    private static HttpMessage getMsg(URI uri, String method) throws HttpMalformedHeaderException {
         HttpMessage msg = new HttpMessage(uri);
         msg.getRequestHeader().setMethod(method);
-        if (contentType != null) {
-            msg.getRequestHeader().setHeader(HttpHeader.CONTENT_TYPE, contentType);
-        }
-        msg.getRequestBody().setBody(postData);
         return msg;
     }
 }

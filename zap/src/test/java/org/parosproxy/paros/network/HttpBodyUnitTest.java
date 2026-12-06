@@ -49,6 +49,23 @@ import org.zaproxy.zap.network.HttpEncoding;
 class HttpBodyUnitTest extends HttpBodyTestUtils {
 
     @Test
+    void shouldReturnOnlyKnownDecodedByteLengths() throws IOException {
+        HttpBody body = new HttpBodyImpl();
+        HttpEncoding encoding = mock(HttpEncoding.class);
+        body.setBody(new byte[] {1, 2});
+        body.setLength(16);
+        assertThat(body.getKnownDecodedLength(), is(2));
+
+        body.setContentEncodings(List.of(encoding));
+        assertThat(body.getKnownDecodedLength(), is(-1));
+        verifyNoMoreInteractions(encoding);
+
+        given(encoding.decode(any())).willReturn(new byte[] {1, 2, 3});
+        assertThat(body.getContent().length, is(3));
+        assertThat(body.getKnownDecodedLength(), is(3));
+    }
+
+    @Test
     void shouldHaveZeroLengthByDefault() {
         // Given
         HttpBody httpBody = new HttpBodyImpl();

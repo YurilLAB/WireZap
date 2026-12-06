@@ -7,7 +7,6 @@
 #
 # Set environment.
 export HOME=/zap/webswing
-export OPTS="-h 0.0.0.0 -j $HOME/jetty.properties -c $HOME/webswing.config"
 export JAVA_OPTS="-Xmx128M"
 export LOG=$HOME/webswing.out
 export PID_PATH_NAME=$HOME/webswing.pid
@@ -65,6 +64,68 @@ case "$1" in
         # dont put into the background otherwise docker will exit
         cd $HOME
         
+        bind_address=${ZAP_WEBSWING_BIND_ADDRESS:-127.0.0.1}
+        desktop_auth=$(jq -er '.["/zap"].security.module | strings | select(length > 0)' webswing.config) || exit 1
+        case "$desktop_auth" in
+            NONE)
+                echo "Configure authentication for /zap in webswing.config before starting Webswing." >&2
+                exit 1
+                ;;
+        esac
+        if [ ! -r webswing.properties ]; then
+            echo "Unable to read the Webswing signing configuration." >&2
+            exit 1
+        fi
+        # An older image shipped a fixed token signing key; mounted copies need migration.
+        if grep -Eq '^[[:space:]]*webswing\.connection\.secret[[:space:]]*[:=][[:space:]]*(01)+[[:space:]]*$' webswing.properties; then
+            echo "Replace the old packaged Webswing signing key in webswing.properties." >&2
+            exit 1
+        fi
+        case "$bind_address" in
+            127.0.0.1|::1) ;;
+            0.0.0.0)
+                # Docker bridge forwarding reaches the container through its network interface.
+                # Only expose the packaged password-backed desktop with operator-provided accounts.
+                if [ -z "${ZAP_WEBSWING_USERS_FILE:-}" ] || ! jq -e '
+                    keys == ["/", "/zap"]
+                    and .["/"].path == "/" and .["/zap"].path == "/zap"
+                    and (.["/"].allowedCorsOrigins // []) == []
+                    and (.["/zap"].allowedCorsOrigins // []) == []
+                    and .["/"].security == {module: "EMBEDED", config: {users: []}, classPath: []}
+                    and .["/zap"].security == {module: "PROPERTIES", config: {file: "${ZAP_WEBSWING_USERS_FILE}"}}
+                ' webswing.config >/dev/null; then
+                    echo "Bridge mode requires a mounted user file and the packaged Webswing security configuration." >&2
+                    exit 1
+                fi
+                signing_config=$(sed '/^[[:space:]]*[#!]/d; /^[[:space:]]*$/d' webswing.properties) || exit 1
+                if [ "$signing_config" != 'webswing.connection.secret.random=true' ]; then
+                    echo "Use the packaged standalone signing configuration before enabling bridge mode." >&2
+                    exit 1
+                fi
+                ;;
+            *)
+                echo "Use 127.0.0.1, ::1 or 0.0.0.0 for ZAP_WEBSWING_BIND_ADDRESS." >&2
+                exit 1
+                ;;
+        esac
+
+        if [ -n "${ZAP_WEBSWING_USERS_FILE:-}" ]; then
+            case "$ZAP_WEBSWING_USERS_FILE" in
+                /*) ;;
+                *) echo "ZAP_WEBSWING_USERS_FILE must be an absolute path." >&2; exit 1 ;;
+            esac
+            if [ ! -f "$ZAP_WEBSWING_USERS_FILE" ] || [ ! -r "$ZAP_WEBSWING_USERS_FILE" ]; then
+                echo "Unable to read the configured Webswing user file." >&2
+                exit 1
+            fi
+        elif [ "$desktop_auth" = PROPERTIES ]; then
+            auth_dir=$(mktemp -d) || exit 1
+            export ZAP_WEBSWING_USERS_FILE="$auth_dir/users.properties"
+            trap 'rm -f "$auth_dir/users.properties"; rmdir "$auth_dir"' 0
+            (umask 077; python3 -c 'import secrets; print("user.operator=" + secrets.token_urlsafe(32))' > "$ZAP_WEBSWING_USERS_FILE") || exit 1
+            echo "Webswing user operator: read the generated login from $ZAP_WEBSWING_USERS_FILE inside this container."
+        fi
+
         # Set up the ZAP runtime options
         ZAP_OPTS="-host 0.0.0.0 -port 8090 -config stats.pkg.webswing=1"
         ZAP_PUBLIC="/zap/wrk/zap_root_ca.cer"
@@ -87,10 +148,12 @@ case "$1" in
             sed -i 's;ZAP_OPTS;${WEBSWING_LAUNCH_ARGS};g' webswing.config || exit 1
         fi
         
-        $JAVA_HOME/bin/java $JAVA_OPTS -jar $HOME/server/webswing-jetty-launcher.jar -w webswing-server.war $OPTS 2>> $LOG >> $LOG
+        "$JAVA_HOME/bin/java" $JAVA_OPTS -jar "$HOME/server/webswing-jetty-launcher.jar" -w webswing-server.war \
+            -h "$bind_address" -j "$HOME/jetty.properties" -c "$HOME/webswing.config" >> "$LOG" 2>&1
+        exit $?
         ;;
     *)
-        xvfb-run $SCRIPTPATH$0 run
+        exec xvfb-run "$SCRIPTPATH$0" run
 esac
 
 exit 0
