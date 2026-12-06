@@ -2,7 +2,7 @@
 
 <p align="center"><img src="docs/images/wirezap-logo.png" width="600" alt="WireZap logo"></p>
 
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+[![License: Apache 2.0](docs/images/license-apache-2.0.svg)](LICENSE)
 [![Java CI](https://github.com/YurilLAB/WireZap/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/YurilLAB/WireZap/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
 [![CodeQL](https://github.com/YurilLAB/WireZap/actions/workflows/codeql.yml/badge.svg?branch=main&event=push)](https://github.com/YurilLAB/WireZap/actions/workflows/codeql.yml?query=branch%3Amain+event%3Apush)
 [![Report platform compatibility](https://github.com/YurilLAB/WireZap/actions/workflows/report-platforms.yml/badge.svg?branch=main&event=push)](https://github.com/YurilLAB/WireZap/actions/workflows/report-platforms.yml?query=branch%3Amain+event%3Apush)
