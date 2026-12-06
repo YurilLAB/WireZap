@@ -227,11 +227,11 @@ def observed_exit_by(pid, deadline):
         os.close(fd)
 
 
-def run_fixture_job(command, *, cwd, env, timeout, stdout=None):
+def run_fixture_job(command, *, cwd, env, timeout, stdout=None, stderr=None):
     """Bound a fixture job and clean up remaining workers in its private process group."""
     deadline = time.monotonic() + timeout
     try:
-        process = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True, stdout=stdout)
+        process = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True, stdout=stdout, stderr=stderr)
     except OSError:
         return "launch_error", None
     try:
@@ -278,6 +278,33 @@ def confirmed_client_alias(log, reason, code):
     return bool(warnings) and all(line == CLIENT_ALIAS_WARNING for line in warnings)
 
 
+def fixture_spider_job(engine, base, *, native_ajax):
+    params = {"url": base + "/", "context": "docs", "maxDuration": 1}
+    if browser_job(engine):
+        params.update(browserId="firefox-headless", numberOfBrowsers=1, scopeCheck="Strict")
+        if not native_ajax:
+            params["shutdownTime"] = 5
+    job = {"type": engine, "parameters": params}
+    if native_ajax:
+        job["tests"] = [{"type": "stats", "statistic": "stats.spiderAjax.urls.added",
+                         "operator": ">=", "value": 1, "onFail": "error",
+                         "name": "Native AJAX recorded fixture URLs"}]
+    return job
+
+
+def launch_fixture_plan(plan, installation, firefox, work, timeout, *, stdout=None, stderr=None):
+    (work / "firefox").symlink_to(firefox)
+    plan_file = work / "fixture.yaml"
+    plan_file.write_text(json.dumps(plan))
+    env = {**os.environ, "PATH": str(work) + os.pathsep + os.environ["PATH"],
+           "MOZ_HEADLESS": "1", "SE_OFFLINE": "true"}
+    return run_fixture_job([
+        str(installation / "zap.sh"), "-cmd", "-silent", "-dir", str(work / "profile"),
+        "-config", "view.locale=en_GB", "-config", "network.localServers.mainProxy.port=0",
+        "-config", "selenium.firefoxBinary=" + str(firefox), "-autorun", str(plan_file),
+    ], cwd=installation, env=env, timeout=timeout, stdout=stdout, stderr=stderr)
+
+
 def measure(engine, installation, firefox, *, timeout=130, native_ajax=False):
     browser = browser_job(engine)
     legacy = engine == "spiderAjax" and not native_ajax
@@ -292,36 +319,17 @@ def measure(engine, installation, firefox, *, timeout=130, native_ajax=False):
             site.receipts = {}
             with serving(site):
                 work = Path(tmp)
-                (work / "firefox").symlink_to(firefox)
                 base = f"http://127.0.0.1:{site.server_port}"
-                params = {"url": base + "/", "context": "docs", "maxDuration": 1}
-                if browser:
-                    params.update(browserId="firefox-headless", numberOfBrowsers=1, scopeCheck="Strict")
-                    if not native_ajax:
-                        params["shutdownTime"] = 5
-                job = {"type": engine, "parameters": params}
-                if native_ajax:
-                    job["tests"] = [{"type": "stats", "statistic": "stats.spiderAjax.urls.added",
-                                     "operator": ">=", "value": 1, "onFail": "error",
-                                     "name": "Native AJAX recorded fixture URLs"}]
                 plan = {
                     "env": {"contexts": [{"name": "docs", "urls": [base]}], "parameters": {"failOnError": True}},
                     "jobs": [
-                        job,
+                        fixture_spider_job(engine, base, native_ajax=native_ajax),
                         {"type": "export", "parameters": {"type": "har", "source": "all", "context": "docs",
                                                           "fileName": str(work / "spider.har")}},
                     ],
                 }
-                plan_file = work / "fixture.yaml"
-                plan_file.write_text(json.dumps(plan))
-                env = {**os.environ, "PATH": str(work) + os.pathsep + os.environ["PATH"],
-                       "MOZ_HEADLESS": "1", "SE_OFFLINE": "true"}
                 with ((work / "automation.log").open("w+b") if legacy else nullcontext()) as log:
-                    reason, exit_code = run_fixture_job([
-                        str(installation / "zap.sh"), "-cmd", "-silent", "-dir", str(work / "profile"),
-                        "-config", "view.locale=en_GB", "-config", "network.localServers.mainProxy.port=0",
-                        "-config", "selenium.firefoxBinary=" + str(firefox), "-autorun", str(plan_file),
-                    ], cwd=installation, env=env, timeout=timeout, stdout=log)
+                    reason, exit_code = launch_fixture_plan(plan, installation, firefox, work, timeout, stdout=log)
                     if legacy and log.tell() <= 1024 * 1024:
                         log.seek(0)
                         output = log.read().decode("utf-8", errors="replace")

@@ -6,6 +6,7 @@ WireZap can now summarize a private recording of which screens a particular brow
 
 - [What the tools show](#what-the-tools-show)
 - [Five-page discovery check](#five-page-discovery-check)
+- [Good and bad site benchmark](#good-and-bad-site-benchmark)
 - [Crawler measurement research and checks](#crawler-measurement-research-and-checks)
 - [Repeat a paired package comparison](#repeat-a-paired-package-comparison)
 - [Review a recorded browser map](#review-a-recorded-browser-map)
@@ -41,6 +42,30 @@ We gave the unmodified Traditional Spider 0.20.0 HTML parser two in-memory HTTP 
 We exercised the context-filtered YAML writer in that package on Java 17. A fixture with two eligible URLs produced four nodes. The export included the root and an out-of-context parent's name to preserve the tree, plus one visited and one unvisited child. Only the unvisited child had a `visited` field. Across 256 combinations of scope and visit flags on four ordinary nodes, the output matched the expected names, URLs, counts, and visit fields. An additional storage node was omitted in all cases. Raw map labels can therefore disclose information outside the intended context, and the node total includes more than visited pages. [Pinned Client Map writer](https://github.com/zaproxy/zap-extensions/blob/client-v0.35.0/addOns/client/src/main/java/org/zaproxy/addon/client/internal/ClientMapWriter.java#L70-L149)
 
 Burp Suite Professional's crawl paths view shows the first path discovered to a location, its actions and associated HTTP messages. It can show a browser screenshot. Its regular project view combines runs, while an isolated scan has its own view. Burp documents that a fragment can change an application's screen without another server request. These are useful distinctions for a WireZap review. An isolated capture identifies which run supplied the evidence, and a browser observation can explain a screen change absent from HTTP history. This is a comparison of documented behavior. We have no head-to-head measurement of coverage or speed. [Burp Professional crawl paths](https://portswigger.net/burp/documentation/desktop/tools/target/crawl-paths), [Burp crawl settings](https://portswigger.net/burp/documentation/scanner/scan-configurations/crawl-settings)
+
+### Good and bad site benchmark
+
+Each spider starts at the home page of two local sites with the same navigation. Eight public routes include a link inside a collapsed archive, a button that opens more resources, release notes and a JSON catalog. A local sign-in form opens a demo session for three protected routes: the dashboard, its activity page and a profile API requested by the browser. A twelfth route has no inbound link. Reaching that control fails the benchmark.
+
+| Site | Expected observations |
+| --- | --- |
+| Good | Zero findings for the three checks below. The catalog sets `X-Content-Type-Options: nosniff`. |
+| Bad | The archive contains an inert credential marker in an HTML comment. The catalog contains a synthetic policy marker and omits the security header. |
+
+The marker checks search verified response bodies. Only a matching instance in the packaged scanner's passive report earns credit for rule 10021. The fixture keeps these three labels separate in the JSON so a marker match cannot stand in for a scanner detection. Rule 10021 is a low-risk configuration check. These results measure only the declared cases. [ZAP rule 10021](https://www.zaproxy.org/docs/alerts/10021/)
+
+Java 17 CI runs Traditional, Client and native AJAX against both sites inside a loopback-only network. Every attempt gets a fresh site, session and profile. The scorer matches response receipts, bodies and request metadata between the server and the spider's HAR. A login redirect counts as blocked. A successful response from a protected route requires the server to have accepted the demo session. HTTP retrieval and browser document requests have separate denominators. A browser document request alone cannot establish what the user saw on screen.
+
+The CI summary shows each engine and the union of its site's three runs. The JSON also lists misses, routes and findings unique to each engine, and differences between site variants. Duplicate visits earn credit once. The team result is available only after all three runs for that site have complete evidence. It measures how the engines complement each other when they start independently from the same seed.
+
+To reproduce the six runs, use the Linux archive, its expected digest, Firefox and the pinned native AJAX add-on from the [Java CI workflow](../.github/workflows/ci.yml). Supply a new output filename:
+
+```sh
+python3 tests/with_loopback_only.py python3 tests/live_wirezap_har.py \
+  "$archive" --sha256 "$sha256" --spider-firefox "$firefox" \
+  --native-ajax-addon "$addon" --site-pair-output "$PWD/site-pair.json"
+python3 tests/summarize_wirezap_site_pair.py site-pair.json
+```
 
 ### Five-page discovery check
 
