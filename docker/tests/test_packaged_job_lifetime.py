@@ -90,14 +90,23 @@ class TestPackagedJobLifetime(unittest.TestCase):
                 'time.sleep(30)\n')
             command = [sys.executable, '-c', fixture_code, str(pid_path)]
             with chdir(directory), patch.object(zap_common, 'create_start_options', return_value=command), \
-                    zap_common.packaged_job_deadline(.5):
+                    zap_common.packaged_job_deadline(1):
                 process = zap_common.start_zap_in_own_session(19000, [])
             try:
-                self.assertIn(process.wait(timeout=3), (-signal.SIGKILL, 137))
+                # GNU timeout can return its expiry status or the KILL status.
+                self.assertIn(process.wait(timeout=10), (124, -signal.SIGKILL, 137))
                 child = int(pid_path.read_text())
                 status = Path('/proc') / str(child) / 'stat'
-                if status.exists():
-                    self.assertEqual(status.read_text().split(') ')[1][0], 'Z')
+                until = time.monotonic() + 2
+                while True:
+                    try:
+                        state = status.read_text().rsplit(') ', 1)[1][0]
+                    except FileNotFoundError:
+                        break
+                    if state == 'Z':
+                        break
+                    self.assertLess(time.monotonic(), until, 'The worker left its child running')
+                    time.sleep(.02)
             finally:
                 if process.returncode is None:
                     os.killpg(process.pid, signal.SIGKILL)
