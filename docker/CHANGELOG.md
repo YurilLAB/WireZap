@@ -1,6 +1,27 @@
 # Changelog
 All notable changes to the docker containers will be documented in this file.
 
+### 2026-12-06
+
+- The Webswing launcher reads ZAP arguments from its environment. Previously it printed the arguments and saved them in `webswing.config`. If you reused a configuration volume, stop the container and check the `args` value under `/zap → swingConfig → launcherConfig`. If the old launcher wrote a credential there, replace that value with `"${WEBSWING_LAUNCH_ARGS}"`, set the intended options through `ZAP_WEBSWING_OPTS`, and restart. Keep intentional custom arguments as configured. Rotate credentials that appeared in earlier container logs or configuration backups and restrict or remove the affected copies according to your retention requirements.
+
+#### Webswing desktop access
+
+The standalone launcher now listens on container loopback and requires a login at `/zap/`. Its startup message gives the location of a private, temporary user file inside the container. Read it as the container user to get the generated password for `operator`. Restarting creates a new password and signing key. Use a browser in the same network namespace for this mode. On a Linux host using Docker host networking, the local URL is `http://127.0.0.1:8080/zap/`.
+
+For Docker bridge publishing, mount a user file that the image user (UID 1000) can read. A Webswing user entry takes the form `user.operator=<password-or-Webswing-hash>`. Keep the user file private and mount it read-only. The following Docker options publish the desktop on host loopback using that file:
+
+```sh
+-p 127.0.0.1:8080:8080 \
+-e ZAP_WEBSWING_BIND_ADDRESS=0.0.0.0 \
+-e ZAP_WEBSWING_USERS_FILE=/run/secrets/webswing-users \
+--mount type=bind,source="$PWD/webswing-users.properties",target=/run/secrets/webswing-users,readonly
+```
+
+Bridge mode requires the packaged desktop authentication, origin settings, and standalone signing configuration. Use a trusted TLS endpoint for access across networks. `ZAP_WEBSWING_OPTS` continues to configure the ZAP proxy separately.
+
+If configuration files persist across image upgrades, migrate the `/zap` security section and root origin list to the packaged values. Replace the former fixed `webswing.connection.secret` with `webswing.connection.secret.random=true` in `webswing.properties` and restart the standalone server. The launcher rejects the old anonymous desktop and the old packaged signing key.
+
 ### 2026-10-28
 - Updated to use Webswing 26.
 

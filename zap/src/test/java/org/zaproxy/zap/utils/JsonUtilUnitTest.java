@@ -25,6 +25,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.Collections;
+import net.sf.json.JSONArray;
 import net.sf.json.JSONException;
 import net.sf.json.JSONObject;
 import org.junit.jupiter.api.Test;
@@ -221,6 +222,54 @@ class JsonUtilUnitTest {
     void shouldThrowExceptionForInvalidJson() throws Exception {
         // given / when / then
         assertThrows(JSONException.class, () -> JsonUtil.getJsonKeyString("{"));
+    }
+
+    @Test
+    void shouldAcceptJsonAtTheStructureDepthLimit() {
+        int depth = SessionStructure.MAX_BODY_STRUCTURE_DEPTH;
+        String json = "[".repeat(depth) + "]".repeat(depth);
+
+        assertThat(JsonUtil.getJsonKeyString(json), is(json));
+    }
+
+    @Test
+    void shouldRejectJsonBeyondTheStructureDepthLimit() {
+        int depth = SessionStructure.MAX_BODY_STRUCTURE_DEPTH;
+        String json = "[".repeat(depth) + "{}" + "]".repeat(depth);
+
+        assertThrows(JSONException.class, () -> JsonUtil.getJsonKeyString(json));
+    }
+
+    @Test
+    void shouldApplyTheSameLimitToMaterialisedJson() {
+        int depth = SessionStructure.MAX_BODY_STRUCTURE_DEPTH + 1;
+        JSONArray array = JSONArray.fromObject("[".repeat(depth) + "]".repeat(depth));
+
+        assertThrows(JSONException.class, () -> JsonUtil.getJsonKeyString(array));
+    }
+
+    @Test
+    void shouldIgnoreDelimitersInQuotedJsonValues() {
+        int depth = SessionStructure.MAX_BODY_STRUCTURE_DEPTH + 1;
+        String json = "{'caption':'" + "[".repeat(depth) + "]".repeat(depth) + "'}";
+
+        assertThat(JsonUtil.getJsonKeyString(json), is("{caption}"));
+    }
+
+    @Test
+    void shouldDistinguishQuotedTextFromANestedObject() {
+        String json = """
+                {"text": "{}", "object": {}}
+                """;
+
+        assertThat(JsonUtil.getJsonKeyString(json), is("{text,object:{}}"));
+    }
+
+    @Test
+    void shouldKeepLegacyArrayAndDuplicateKeyShapes() {
+        String json = "{'class':0, items:[1,true,null,'text'],item:{},item:1}";
+
+        assertThat(JsonUtil.getJsonKeyString(json), is("{items:[{}..],item:[{}..]}"));
     }
 
     private static void assertValueAfterJsonObject(String processedValue, String value) {

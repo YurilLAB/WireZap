@@ -22,9 +22,12 @@ package org.zaproxy.zap.model;
 import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
@@ -48,6 +51,7 @@ import org.parosproxy.paros.network.HttpMessage;
 import org.parosproxy.paros.network.HttpRequestHeader;
 import org.zaproxy.zap.WithConfigsTest;
 import org.zaproxy.zap.extension.ascan.VariantFactory;
+import org.zaproxy.zap.network.HttpEncoding;
 
 class SessionStructureUnitTest {
 
@@ -658,7 +662,7 @@ class SessionStructureUnitTest {
             // Then
             assertThat(
                     SessionStructure.getNodeName(model, msg),
-                    is(equalTo("https://www.example.com/ccc (aa,cc)(<a)")));
+                    is(equalTo("https://www.example.com/ccc (aa,cc)(<...>)")));
         }
 
         @Test
@@ -670,7 +674,150 @@ class SessionStructureUnitTest {
             // Then
             assertThat(
                     SessionStructure.getNodeName(model, msg),
-                    is(equalTo("https://www.example.com/ccc (aa,cc)({a)")));
+                    is(equalTo("https://www.example.com/ccc (aa,cc)({...})")));
+        }
+
+        @ParameterizedTest
+        @CsvSource({"application/json, {...}", "text/xml, <...>"})
+        void shouldOmitValuesFromRejectedBodyNames(String contentType, String label)
+                throws URIException {
+            int depth = SessionStructure.MAX_BODY_STRUCTURE_DEPTH;
+            String body =
+                    contentType.equals("text/xml")
+                            ? "<r><sample>private-value</sample>"
+                                    + "<n>".repeat(depth)
+                                    + "</n>".repeat(depth)
+                                    + "</r>"
+                            : "{\"sample\":\"private-value\",\"nested\":"
+                                    + "[".repeat(depth)
+                                    + "]".repeat(depth)
+                                    + "}";
+            HttpMessage msg = getPostMsg("https://www.example.com/ccc", "aa=bb", body, contentType);
+
+            assertThat(
+                    SessionStructure.getNodeName(model, msg),
+                    is(equalTo("https://www.example.com/ccc (aa)(" + label + ")")));
+
+            msg.getRequestHeader().setHeader(HttpHeader.CONTENT_TYPE, null);
+            assertThat(
+                    SessionStructure.getNodeName(model, msg),
+                    is(equalTo("https://www.example.com/ccc (aa)(" + label + ")")));
+        }
+
+        @Test
+        void shouldKeepHeaderlessFormParameterNames() throws URIException {
+            HttpMessage msg =
+                    getPostMsg("https://www.example.com/ccc", "aa=bb", "[filter]=tag", null);
+
+            assertThat(
+                    SessionStructure.getNodeName(model, msg),
+                    is(equalTo("https://www.example.com/ccc (aa)([filter])")));
+        }
+
+        @ParameterizedTest
+        @CsvSource(
+                delimiter = '|',
+                value = {
+                    "{\"name\":\"private-sample\"|{...}",
+                    "[\"private-sample\"|{...}",
+                    "\"private-sample\"|{...}",
+                    "/*heading*/ {\"name\":\"private-sample\"|{...}",
+                    "<note>private-sample|<...>",
+                    "true|{...}",
+                    "-1.25e2|{...}",
+                    "true=private-sample|true",
+                    "{\"name\":\"private-sample\"}|{name}",
+                    "[{\"name\":\"private-sample\"}]|[{name}]",
+                    "<note>private-sample</note>|<note>",
+                    "[filter][tag]=private-sample&name=sample|[filter][tag],name"
+                })
+        void shouldLabelHeaderlessBodiesWithoutReturningScalarValues(String body, String label)
+                throws URIException {
+            HttpMessage msg = getPostMsg("https://www.example.com/ccc", "aa=bb", body, null);
+
+            assertThat(
+                    SessionStructure.getNodeName(model, msg),
+                    is(equalTo("https://www.example.com/ccc (aa)(" + label + ")")));
+        }
+
+        @ParameterizedTest
+        @CsvSource(
+                delimiter = '|',
+                value = {
+                    "application/json|{\"name\":\"private-sample\"}|{name}",
+                    "text/xml|<note>private-sample</note>|<note>",
+                    "|{\"name\":\"private-sample\"}|{name}",
+                    "|<note>private-sample</note>|<note>"
+                })
+        void shouldCheckBodySizeBeforeLabellingARequest(
+                String contentType, String body, String normalLabel) throws Exception {
+            int limit = SessionStructure.MAX_BODY_STRUCTURE_BYTES;
+            String atLimit = body + " ".repeat(limit - body.length());
+            HttpMessage msg =
+                    getPostMsg("https://www.example.com/ccc", "aa=bb", atLimit, contentType);
+            assertThat(
+                    SessionStructure.getNodeName(model, msg),
+                    is(equalTo("https://www.example.com/ccc (aa)(" + normalLabel + ")")));
+
+            msg.setRequestBody(atLimit + " ");
+            assertThat(
+                    SessionStructure.getNodeName(model, msg),
+                    is(equalTo("https://www.example.com/ccc (aa)(...)")));
+            assertThat(
+                    SessionStructure.getLeafName("test", msg, List.of()),
+                    is(equalTo("POST:test()(...)")));
+            assertThat(
+                    SessionStructure.getLeafName(model, "test", msg),
+                    is(equalTo(getLeafName2(msg))));
+        }
+
+        @Test
+        void shouldOmitEncodedStructureWithoutInvokingADecoder() throws URIException {
+            HttpMessage msg =
+                    getPostMsg("https://www.example.com/ccc", "aa=bb", "sample", "text/xml");
+            HttpEncoding encoding = mock(HttpEncoding.class);
+            msg.getRequestBody().setContentEncodings(List.of(encoding));
+
+            assertThat(SessionStructure.getTreePath(model, msg), is(List.of("ccc")));
+            assertThat(SessionStructure.getLeafName(model, "test", msg), is("POST:test(aa)(...)"));
+            assertThat(
+                    SessionStructure.getNodeName(model, msg),
+                    is("https://www.example.com/ccc (aa)(...)"));
+            verifyNoInteractions(encoding);
+        }
+
+        @Test
+        void shouldUseByteSizeForCapturedBodiesAndOmitLargeLookupStrings() throws Exception {
+            String value = "\u2602".repeat(SessionStructure.MAX_BODY_STRUCTURE_BYTES / 2);
+            String body = "{\"name\":\"" + value + "\"}";
+            HttpMessage msg =
+                    getPostMsg(
+                            "https://www.example.com/ccc",
+                            "aa=bb",
+                            "",
+                            "application/json; charset=UTF-8");
+            msg.setRequestBody(body.getBytes(StandardCharsets.UTF_8));
+            assertThat(
+                    SessionStructure.getNodeName(model, msg),
+                    is("https://www.example.com/ccc (aa)(...)"));
+
+            msg.setRequestBody("x".repeat(SessionStructure.MAX_BODY_STRUCTURE_BYTES + 1));
+            assertThat(getLeafName2(msg), is("POST:test(aa)(...)"));
+        }
+
+        @Test
+        void shouldLabelSmallEncodedBodiesWhoseDecodedSizeIsKnown() throws Exception {
+            HttpMessage msg =
+                    getPostMsg("https://www.example.com/ccc", "aa=bb", "sample", "text/xml");
+            HttpEncoding encoding = mock(HttpEncoding.class);
+            msg.getRequestBody().setContentEncodings(List.of(encoding));
+            given(encoding.decode(any()))
+                    .willReturn("<entry>private-sample</entry>".getBytes(StandardCharsets.UTF_8));
+            msg.getRequestBody().getContent();
+
+            assertThat(
+                    SessionStructure.getNodeName(model, msg),
+                    is("https://www.example.com/ccc (aa)(<entry>)"));
         }
 
         String getLeafName2(HttpMessage msg) throws Exception {
