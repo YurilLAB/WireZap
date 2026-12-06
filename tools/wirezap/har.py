@@ -240,8 +240,16 @@ def _headers_and_body_failure(response, status, location, method, body_sha256, f
     # RFC 9110 defines Content-Range on 206 and 416, already excluded above.
     if seen_range:
         return "range_unexpected"
-    body_forbidden = method == "HEAD" or status in (204, 205)
-    if not body_forbidden and method != "CONNECT" and lengths and not transfer_coded:
+    body_forbidden = method in ("HEAD", "CONNECT") or status in (204, 205)
+    if status in (204, 205) and lengths and method != "CONNECT":
+        # A zero from an exporter agrees with an empty recording. A nonzero
+        # declaration contradicts these statuses even when both HAR sizes are zero.
+        length = _declared_length(lengths)
+        if length is None:
+            return "headers_invalid"
+        if length != "0":
+            return "body_inconsistent"
+    if not body_forbidden and lengths and not transfer_coded:
         failure = _fixed_length_failure(response, lengths, encoded, firefox_size)
         if failure:
             return failure
@@ -249,13 +257,7 @@ def _headers_and_body_failure(response, status, location, method, body_sha256, f
                          firefox_size=firefox_size, firefox_gzip=firefox_gzip)
 
 
-def _fixed_length_failure(response, fields, encoded, firefox_size):
-    received = response.get("bodySize") if firefox_size is None else firefox_size
-    if type(received) is int and received >= 0 and len(fields) == 1 and fields[0] == str(received):
-        return None
-    version = response.get("httpVersion")
-    if firefox_size is None and (not isinstance(version, str) or version.upper() not in ("HTTP/1.0", "HTTP/1.1")):
-        return None
+def _declared_length(fields):
     length = None
     for field in fields:
         # RFC 9112 allows repeated identical decimal values, including a
@@ -266,11 +268,22 @@ def _fixed_length_failure(response, fields, encoded, firefox_size):
             if not value:
                 continue
             if not value.isascii() or not value.isdecimal():
-                return "headers_invalid"
+                return None
             value = value.lstrip("0") or "0"
             if length is not None and value != length:
-                return "headers_invalid"
+                return None
             length = value
+    return length
+
+
+def _fixed_length_failure(response, fields, encoded, firefox_size):
+    received = response.get("bodySize") if firefox_size is None else firefox_size
+    if type(received) is int and received >= 0 and len(fields) == 1 and fields[0] == str(received):
+        return None
+    version = response.get("httpVersion")
+    if firefox_size is None and (not isinstance(version, str) or version.upper() not in ("HTTP/1.0", "HTTP/1.1")):
+        return None
+    length = _declared_length(fields)
     if length is None:
         return "headers_invalid"
 

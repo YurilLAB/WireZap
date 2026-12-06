@@ -1,10 +1,10 @@
 # WireZap roadmap
 
-Research and validation updated on 5 December 2026, Brisbane time.
+Implementation status reviewed on 6 December 2026 against fork commit `66df34d`. Historical measurements below identify their own revisions and fixtures.
 
 WireZap is YurilLAB's ZAP-based web application security testing proxy. The fork builds from the ZAP 2.18.0-SNAPSHOT source line and pins its default add-ons. Earlier loopback experiments used upstream ZAP 2.17.1 as a stable comparison.
 
-The current priorities are a reproducible Linux preview, clear evidence of which routes an assessment reached, and finding summaries that teams can share. Package checks, offline assessment, and packaged browser validation are at different stages.
+The current priorities are a reproducible Linux preview, evidence of which routes and screens an assessment reached, and finding summaries that teams can share. The Linux package and its public-page browser fixture run in CI. Release signing, packaged role verification, and tracker delivery remain open.
 
 For current implementation status and open acceptance checks, see the [status tracker](roadmap-status.md). For task instructions, use the [project guide links](../README.md).
 
@@ -43,11 +43,11 @@ Burp Professional gives reviewers the first path the crawler discovered to a loc
 
 | Priority | Status | Deliverable and next acceptance check |
 | --- | --- | --- |
-| Explain coverage of modern websites | In progress | Record HTTP responses and visible screens separately. A cached shell may serve two fragment screens, and a prefetched response may never become visible. Bind future observations to the actual engine, run, navigation and role. Verify a wrong role, expired session and background tab before using these counts in reports. |
+| Explain coverage of modern websites | In progress | The public-page fixture verifies captured responses against server arrivals. Separate browser tests cover visible screens, wrong roles, expired sessions and observations from other tabs. The next check is to collect those observations during a packaged Client Spider run and bind them to its run, navigation and role. [Browser evidence plan](browser-evidence-plan.md) |
 | Hand one finding to a developer | In progress | The local issue draft includes the selected finding, rule, recorded verdict and run coverage. Test analyst handoffs with labeled cases, including negative and inconclusive outcomes. Persistent decisions and tracker delivery have separate acceptance checks. [Draft guide](assessment-evidence.md#draft-a-finding-for-a-teammate) |
 | Compare runs under known conditions | In progress | Reviewers can require matching declarations for environment, role and rule policy. Missing declarations or differences produce fixed review codes without exporting private labels. Collection and independent validation of these declarations remain open. [Comparison guide](assessment-evidence.md#compare-two-assessment-runs) |
-| Keep HTTP evidence reliable across releases | In progress | The packaged daemon fixture checks genuine empty responses, ordinary missing bodies, a created resource, redirection and stale capture data. CI runs the captured-evidence check in a network namespace with loopback only. Packaged browser and authenticated coverage remain separate gates. |
-| Preserve a team's review decision | Pending | Persist decisions against a finding and assessment. Reopen the same history after a regression. Require stale edits to fail visibly and repeated submissions to be safe before connecting a tracker. |
+| Keep HTTP evidence reliable across releases | In progress | Java 17 CI checks captured HTTP evidence and exercises the packaged Traditional and Firefox Client spiders in a loopback-only network namespace. The remaining packaged browser check is to verify the intended role across login and session expiry. [Java CI at `66df34d`](https://github.com/YurilLAB/WireZap/actions/runs/47593407183) |
+| Preserve a team's review decision | In progress | The private review command records numbered decisions for a finding, links them to assessment evidence, and survives process restarts. Tests cover competing edits, identical retries and interruption before publication. Tracker permissions, delivery and retry checks remain open. [Review guide](assessment-evidence.md#record-an-analyst-decision) |
 
 Two fixtures put the coverage problem in concrete terms. The pinned ZAP Client Map exporter produced four nodes for two in-scope URLs and included an out-of-context parent's label. In Firefox 153.0, one HTTP 200 shell produced both expected screens in one run and only one screen in the negative control. A shared report needs separate counts for verified responses and observed screens, and a private record of which run and role supplied them. The browser fixture is runnable today. Product collection and a licensed Burp comparison are still pending. [Fixture and acceptance criteria](browser-evidence-plan.md#delivery-and-validation)
 
@@ -219,14 +219,14 @@ The verified upstream 2.17.1 Linux archive shipped AJAX Spider and the standalon
 | --- | --- | --- | --- |
 | 0. Establish WireZap CI | **In progress** | Extend the existing Java 17 and 21 build checks with a portable Linux archive and fresh-profile startup gate. Separate validation from publishing. | Both CI matrix jobs pass on the new changes and the Linux gate checks the generated archive. Publication jobs use WireZap destinations and explicit triggers. |
 | 1. Ship a packaging preview | **In progress** | Validate the WireZap portable Linux archive built from the current fork source and pinned manifest. Build any headless image from the same staged inventory. Evaluate SSE and image privacy separately. | The first launch loads the expected add-ons with outbound access blocked. Publish inventory and checksum with the archive. Pass listener, certificate, session reset, proxy, and add-on smoke checks. |
-| 2. Make assessment results trustworthy | **In progress** | The offline evaluator, finding classifier, shareable export, and comparison of recorded runs are implemented and tested locally. Connect the crawler and authentication workflows to evidence collection, and connect the local issue draft to a durable review history. | The SPA, two-role app, and API fixtures pass. Tests distinguish reached, verified, and inconclusive outcomes, block unapproved fixture requests, and confirm redaction and stable finding IDs across exports. |
+| 2. Make assessment results trustworthy | **In progress** | The offline evaluator, finding classifier, shareable export, and comparison of recorded runs are implemented and tested locally. Team drafts can include a numbered review bound to the original assessment and capture. Connecting crawler and authentication evidence to live assessments remains open. | The SPA, two-role app, and API fixtures pass. Tests distinguish reached, verified, and inconclusive outcomes, block unapproved fixture requests, and confirm redaction and stable finding IDs across exports. |
 | 3. Broaden distribution and maintain compatibility | **Pending** | Expand to Windows/macOS portable packages and multi-architecture containers. Add native installers after signing and packaging are verified. Compare upstream fixes at each stable update and review new add-on versions independently. | Each supported artifact has a verified inventory, checksum and dependency/SBOM record, an upgrade test from a previous release, and a documented rollback to a known artifact. |
 
 On first launch, present the local proxy and let the user choose the inspection profile. Give automatic authentication requests, crawler traffic, and active scans explicit entry points. Preserve API authentication, keep fixture evidence synthetic, and identify WireZap downloads clearly alongside upstream attribution.
 
-Build-only CI includes an archive smoke test. Use a fresh ZAP home, compare installed IDs and versions with the expected inventory, and retain the startup log and checksum in the job output. Measure archive size, fresh-profile startup, and memory against stock 2.17.1 before promoting the preview. Label the cache conditions and memory sampling interval when recording results.
+The initial delivery sequence below started at `4d158f4`. The current archive smoke test uses a fresh ZAP home and verifies the installed inventory. The [preview measurements](#preview-performance-and-isolation) record archive size, fresh-profile startup and memory against stock 2.17.1.
 
-The offline workflow checks browser readiness, route evidence, and finding verification prerequisites. Stable finding identifiers support comparisons between runs. The local issue draft uses the same results. Durable review decisions and tracker synchronization follow.
+The offline workflow checks browser readiness, route evidence, and finding verification prerequisites. Stable finding identifiers support comparisons between runs. A team draft can include a saved reviewer decision alongside those results. The retention command checks each original evidence file against that revision. Tracker synchronization remains open.
 
 [Upstream Java CI](https://github.com/YurilLAB/WireZap/blob/c59b316f021dc68a9e733a0903721b7c05864ed8/.github/workflows/ci.yml), [Automation Framework](https://www.zaproxy.org/docs/automate/automation-framework/), [ZAP API security defaults](https://www.zaproxy.org/faq/why-is-an-api-key-required-by-default/), [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
 
@@ -311,12 +311,14 @@ Published commit `4d158f4` added the Linux archive verifier, verified downloads,
 
 The restored package checks passed locally on Java 17. The current Linux tar matched all 53 pins and independently matched the expected launcher and third-party notices. Its fresh profile installed all 53 add-ons and shut down cleanly. The normal Gradle build, tests, and archive verification passed. Negative tests confirmed the verifier rejected altered, missing, and duplicate add-on entries. The source-built tar's SHA-256 for this iteration is `7c2604d8e242afb405904311685760d7a35460997ceb6222a544f3826f85b5cf`.
 
+The table records the original offline assessment checks. The [status tracker](roadmap-status.md#work-items) covers subsequent desktop reporting, private review history and packaged browser work.
+
 | Item | Status | Evidence and remaining work |
 | --- | --- | --- |
 | Crawl coverage assessment | Tested and validated | Synthetic records reject false greens from absent readiness, wrong or absent authentication, missing routes, duplicate visits, and failed responses. The evaluator counts only verified in-scope observations. |
 | Finding verification | Tested and validated | Positive and negative verdicts both require the matching target, scope, identity, rule, intended response, and completed processing. Mixed evidence or a 503 remains inconclusive. |
 | Local allowlisted JSON export | Completed | The offline command emits a shareable assessment summary. Fixture tests passed for stable assessment and finding IDs, duplicate findings, mixed-run rejection, and exclusion of private values. |
-| Live collection and team workflow | In progress | The offline command accepts a private assessment with optional recorded HAR route evidence and emits an allowlisted summary. Client Spider evidence collection, desktop UI, analyst review integration, and other export formats still need implementation and verification. |
+| Live collection and team workflow | In progress | The offline command accepts a private assessment with optional recorded HAR route evidence and emits an allowlisted summary. The offline team draft accepts a matching analyst revision. Live Client Spider evidence collection and desktop analyst-review integration remain open. |
 
 Run `python3 -m tools.wirezap assessment.json` from the repository root. The command produces a JSON summary and returns exit 3 if coverage is incomplete or any finding is inconclusive. Assessment IDs identify project-and-run pairs. Finding IDs correlate occurrences across runs. These checks evaluate supplied assertions. Live WireZap evidence collection and detection accuracy require their own fixtures.
 
@@ -332,7 +334,7 @@ The `--har` option checks the supplied archive digest, exact declared request me
 | Independent reviews | Tested and validated | Two offline input matrices exercised 19,800 and 1,296 combinations. A separate 24 readiness, authentication, and termination mutations stayed incomplete. |
 | Coverage-guided fuzzing | Tested and validated | Atheris 3.0.0 processed 100,000 seeded inputs with no crash or assertion failure. |
 | Live export and offline evaluation | Tested and validated | A fresh profile on the source-built Java 17 Linux daemon loaded all 53 add-ons and exported eight loopback fixture requests. The evaluator verified two of seven expected routes. A 200 sign-in page, 302, 503, 206, and a changed query stayed unverified. A modified capture was rejected, the summary omitted synthetic private data, and the daemon shut down cleanly. |
-| Client Spider evidence and authenticated coverage | In progress | The daemon test used ordinary fixture requests through the loopback proxy. A Client Spider browser run, its identity and readiness observations, and packaged browser validation remain open. |
+| Client Spider evidence and authenticated coverage | In progress | The initial daemon test used ordinary loopback requests. The packaged Firefox Client Spider now verifies public-page requests against the server log. A separate Firefox fixture checks two roles and session expiry. Collecting equivalent identity evidence from the packaged spider remains open. [Browser checks](browser-evidence-plan.md) |
 | Local Chrome Client Spider comparison | Not completed | The workspace could not launch Chrome in the earlier fixture. A browser-capable environment and actual fixture requests are needed before comparing Chrome coverage. |
 | Bodyless HAR exports and created resources | Tested and validated | A real daemon export supplied two zero sizes and omitted text for HEAD, 204, 205 and ordinary empty GET 200. WireZap verified the first three and kept the GET unverified. A POST returning 201 with a corroborated Location and expected body verified the original request. A redirect, stale digest and inconsistent size fixtures remained ineligible. [Evidence guide](assessment-evidence.md#route-evidence-from-a-recorded-har) |
 
@@ -359,7 +361,7 @@ Coverage and comparison limits help reviewers spot changes in the input conditio
 | Work item | Status | Acceptance criteria |
 | --- | --- | --- |
 | Local comparison command | Completed | Distinct same-project runs produce deterministic, allowlisted results. Fixtures passed for invalid inputs, same-run and mixed-project refusal, absent and inconclusive findings, changed capture conditions, and repeated use of the same HAR digest. |
-| Persistent team review and issue synchronization | In progress | The [local review history](assessment-evidence.md#record-an-analyst-decision) records reviewer decisions against specific evidence. Verify permissions, draft content, and safe retry behavior before enabling tracker writes. |
+| Persistent team review and issue synchronization | In progress | The [local review history](assessment-evidence.md#record-an-analyst-decision) records reviewer decisions against specific evidence. The offline draft checks the selected revision against the assessment and capture. Tracker permission, delivery and retry checks remain open. |
 
 | Check | Status | Result |
 | --- | --- | --- |
@@ -402,4 +404,4 @@ The figures below are single runs against a six-route loopback fixture using ZAP
 
 The Chrome for Testing launch preflight failed with a workspace socket permission error. Despite this, both Chrome Client Spider plans exited successfully and the fixture logged zero requests. This demonstrates why WireZap should gate crawl success on a working browser and observed coverage. These trials did not compare supported Chrome coverage, authenticated navigation, or performance under load.
 
-The separate rule `10021` fixture verified the alert-present baseline and the two alert-absent outcomes with different HTTP results. Local verification and shareable JSON shipped in fork commit `4d158f4`. Persistent team histories and browser-collected comparisons remain planned.
+The separate rule `10021` fixture verified the alert-present baseline and the two alert-absent outcomes with different HTTP results. Local verification and shareable JSON shipped in fork commit `4d158f4`. Commit `9e6e554` subsequently added private review history. Comparing runs using the identity and visible screen recorded by the packaged browser remains open.
