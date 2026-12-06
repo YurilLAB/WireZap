@@ -9,6 +9,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -78,39 +79,72 @@ class TestPackagedJobLifetime(unittest.TestCase):
         self.assertIsNone(zap_common._owned_job_expires.get())
         self.assertEqual(handlers, {sig: signal.getsignal(sig) for sig in handlers})
 
-    @unittest.skipUnless(Path('/usr/bin/timeout').is_file() and Path('/proc').is_dir(), 'requires packaged Linux tools')
+    def sleeper_tree(self, directory, *, exit_code=None):
+        receipt = Path(directory, 'pids')
+        code = (
+            'import os, signal, subprocess, sys, time\n'
+            'from pathlib import Path\n'
+            'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+            'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])\n'
+            'out = Path(sys.argv[1]); tmp = out.with_suffix(".tmp")\n'
+            'tmp.write_text(f"{os.getpid()} {child.pid}"); tmp.replace(out)\n'
+        )
+        code += 'time.sleep(30)' if exit_code is None else f'sys.exit({exit_code})'
+        return receipt, [sys.executable, '-c', code, str(receipt)]
+
+    def wait_for_pids(self, receipt):
+        until = time.monotonic() + 5
+        while not receipt.exists():
+            self.assertLess(time.monotonic(), until, 'Fixture failed to publish its process IDs')
+            time.sleep(.02)
+        return [int(pid) for pid in receipt.read_text().split()]
+
+    @staticmethod
+    def is_live(pid):
+        try:
+            state = Path('/proc', str(pid), 'stat').read_text().rsplit(') ', 1)[1][0]
+            return state not in ('Z', 'X')
+        except FileNotFoundError:
+            return False
+
+    @unittest.skipUnless(Path('/proc/self/stat').is_file(), 'requires Linux process receipts')
     def test_worker_process_and_child_expire_independently_of_the_python_watchdog(self):
+        for outcome, expected in (('deadline', 124), ('cancel', 143), ('normal exit', 7)):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as directory:
+                receipt, command = self.sleeper_tree(directory, exit_code=7 if outcome == 'normal exit' else None)
+                with chdir(directory), patch.object(zap_common, 'create_start_options', return_value=command), \
+                        zap_common.packaged_job_deadline(1 if outcome == 'deadline' else 20):
+                    process = zap_common.start_zap_in_own_session(19000, [])
+                try:
+                    worker, child = self.wait_for_pids(receipt)
+                    if outcome == 'cancel':
+                        process.terminate()
+                    self.assertEqual(process.wait(timeout=8), expected)
+                    until = time.monotonic() + 2
+                    while self.is_live(worker) or self.is_live(child):
+                        self.assertLess(time.monotonic(), until, 'The guard left a fixture process running')
+                        time.sleep(.02)
+                finally:
+                    if process.returncode is None:
+                        process.terminate()
+                        process.wait(timeout=5)
+
+    @unittest.skipUnless(Path('/proc/self/stat').is_file(), 'requires Linux process receipts')
+    def test_parent_only_termination_leaves_a_live_child_in_the_negative_control(self):
         with tempfile.TemporaryDirectory() as directory:
-            pid_path = Path(directory) / 'worker-child.pid'
-            fixture_code = (
-                'import os, signal, subprocess, sys, time\n'
-                'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
-                'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])\n'
-                'open(sys.argv[1], "w").write(str(child.pid))\n'
-                'time.sleep(30)\n')
-            command = [sys.executable, '-c', fixture_code, str(pid_path)]
-            with chdir(directory), patch.object(zap_common, 'create_start_options', return_value=command), \
-                    zap_common.packaged_job_deadline(1):
-                process = zap_common.start_zap_in_own_session(19000, [])
+            receipt, command = self.sleeper_tree(directory)
+            parent = subprocess.Popen(command, start_new_session=True)
             try:
-                # GNU timeout can return its expiry status or the KILL status.
-                self.assertIn(process.wait(timeout=10), (124, -signal.SIGKILL, 137))
-                child = int(pid_path.read_text())
-                status = Path('/proc') / str(child) / 'stat'
-                until = time.monotonic() + 2
-                while True:
-                    try:
-                        state = status.read_text().rsplit(') ', 1)[1][0]
-                    except FileNotFoundError:
-                        break
-                    if state == 'Z':
-                        break
-                    self.assertLess(time.monotonic(), until, 'The worker left its child running')
-                    time.sleep(.02)
+                worker, child = self.wait_for_pids(receipt)
+                self.assertEqual(worker, parent.pid)
+                parent.kill()
+                os.waitid(os.P_PID, parent.pid, os.WEXITED | os.WNOWAIT)
+                self.assertFalse(self.is_live(worker))
+                self.assertTrue(self.is_live(child))
             finally:
-                if process.returncode is None:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait(timeout=3)
+                # Leave the leader unreaped until the negative control's entire group is signalled.
+                os.killpg(parent.pid, signal.SIGKILL)
+                parent.wait(timeout=5)
 
     def test_signal_free_standalone_worker_exits_and_cleans_a_blocked_provider(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -164,15 +198,20 @@ class TestPackagedJobLifetime(unittest.TestCase):
     @unittest.skipUnless(zap_common._job_signal_available(), 'requires an available POSIX CLI signal')
     def test_sibling_receives_remaining_job_budget_as_container_command(self):
         with patch.object(zap_common.subprocess, 'check_output',
-                          side_effect=[b'', '172.17.0.1', b'fixture-id', b'']) as run:
+                          side_effect=[b'', '172.17.0.1', b'fixture-id', b'']) as run, \
+                patch.object(zap_common.subprocess, 'run') as copy:
             with zap_common.packaged_job_deadline(5):
                 cid = zap_common.start_docker_zap('fixture-image', 8090, [], '')
             self.assertEqual(cid, 'fixture-id')
             command, = [call.args[0] for call in run.call_args_list if call.args[0][:2] == ['docker', 'create']]
             prefix = command.index('fixture-image') + 1
-            self.assertEqual(command[prefix:prefix + 2], ['/usr/bin/timeout', '--signal=KILL'])
-            self.assertGreater(float(command[prefix + 2][:-1]), 0)
-            self.assertLessEqual(float(command[prefix + 2][:-1]), 5)
+            self.assertEqual(command[prefix:prefix + 2], ['python3', '/tmp/wirezap-job-guard.py'])
+            with tarfile.open(fileobj=io.BytesIO(copy.call_args.kwargs['input'])) as archive:
+                entry = archive.getmember('wirezap-job-guard.py')
+                self.assertEqual((entry.uid, entry.gid, entry.mode), (1000, 1000, 0o600))
+                self.assertEqual(archive.extractfile(entry).read(), Path(zap_common.__file__).with_name('zap_job_guard.py').read_bytes())
+            self.assertGreater(float(command[prefix + 2]), 0)
+            self.assertLessEqual(float(command[prefix + 2]), 5)
             launcher = command.index('/zap/zap-x.sh')
             self.assertLess(prefix + 2, launcher)
             self.assertEqual(command[launcher + 1], '-daemon')

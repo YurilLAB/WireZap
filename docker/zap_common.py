@@ -526,16 +526,16 @@ def run_packaged_cli(script, argv, run, *, standalone):
         sys.exit(3)
 
 
-def _owned_job_prefix():
-    # The worker retains its own deadline when the controlling CLI or Docker
-    # connection disappears. All supported ZAP images include GNU coreutils.
+def _owned_job_prefix(*, standalone=False):
+    # The daemon retains its own deadline if the controlling CLI disappears.
     expires = _owned_job_expires.get()
     if expires is None:
         return []
     remaining = expires - time.monotonic()
     if remaining <= 0:
         raise PackagedJobInterrupted('The packaged ZAP job expired before its daemon started.')
-    return ['/usr/bin/timeout', '--signal=KILL', '{:.6f}s'.format(max(.000001, remaining))]
+    guard = '/tmp/wirezap-job-guard.py' if standalone else str(Path(__file__).with_name('zap_job_guard.py').resolve())
+    return ['python3' if standalone else sys.executable, guard, '{:.6f}'.format(max(.000001, remaining))]
 
 
 @contextmanager
@@ -676,7 +676,8 @@ def start_docker_zap(docker_image, port, extra_zap_params, context_file):
     keyfile, resources = session if session is not None else (None, None)
     container_keyfile = '/tmp/wirezap-control.properties' if keyfile else None
     params.extend(['-u', 'zap', '-p', '127.0.0.1:' + str(port) + ':' + str(port), docker_image])
-    params.extend(_owned_job_prefix())
+    job_guard = _owned_job_prefix(standalone=True)
+    params.extend(job_guard)
     params.extend(['sh', '-c', 'umask 077; exec "$@"', 'zap-launch'])
     if keyfile:
         params.extend(['python3', '/tmp/wirezap-control-profile.py'])
@@ -687,14 +688,18 @@ def start_docker_zap(docker_image, port, extra_zap_params, context_file):
     if resources is not None:
         resources.callback(stop_docker, cid, owned_job=True)
     try:
+        files = []
         if keyfile:
+            files.extend([('wirezap-control.properties', keyfile),
+                          ('wirezap-control-profile.py', Path(__file__).with_name('zap_control_profile.py'))])
+        if job_guard:
+            files.append(('wirezap-job-guard.py', Path(__file__).with_name('zap_job_guard.py')))
+        if files:
             # docker cp reads an in-memory archive. Numeric ownership lets the
-            # non-root image user read its private file regardless of the host UID.
+            # non-root image user read its private files regardless of the host UID.
             archive = io.BytesIO()
             with tarfile.open(fileobj=archive, mode='w') as tar:
-                for name, source in (
-                        ('wirezap-control.properties', keyfile),
-                        ('wirezap-control-profile.py', Path(__file__).with_name('zap_control_profile.py'))):
+                for name, source in files:
                     data = source.read_bytes()
                     entry = tarfile.TarInfo(name)
                     entry.size = len(data)

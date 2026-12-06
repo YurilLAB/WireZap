@@ -101,6 +101,7 @@ def main():
         sibling.write_text("synthetic control")
         with (
             ExitStack() as resources,
+            zap_common.packaged_job_deadline(300),
             zap_common.staged_docker_context(context) as staged,
             zap_common.packaged_api_session(resources) as key,
         ):
