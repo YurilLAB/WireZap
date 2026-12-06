@@ -1,6 +1,13 @@
 # Changelog
 All notable changes to the docker containers will be documented in this file.
 
+### 2026-12-07
+
+- Legacy baseline and full scans preserve the requested start URL when a context is supplied, including authenticated Traditional Spider runs. A failed or ambiguous context import stops the scan.
+- The native AJAX wrapper checks that the add-on accepted its duration and reported its terminal state. An invalid reply or expired explicit deadline fails the packaged run.
+- Baseline, full and API console summaries keep the same target URL filter on every alert page and when counting session URLs. The legacy HTML, JSON, Markdown and XML exporters read the session as a whole.
+- Executed Automation Framework baselines use a private plan and summary per invocation. A failed process or a missing or invalid current summary yields exit code 3.
+
 ### 2026-10-28
 - Updated to use Webswing 26.
 

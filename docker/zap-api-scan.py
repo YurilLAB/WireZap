@@ -409,7 +409,8 @@ def main(argv):
 
         if context_file:
             # handle the context file, cant use base_dir as it might not have been set up
-            zap_import_context(zap, os.path.join('/zap/wrk/', context_file))
+            if zap_import_context(zap, os.path.join('/zap/wrk/', context_file)) is None:
+                raise UserInputException('The requested context could not be loaded.')
             if (user):
                 zap_set_scan_user(zap, user)
 
@@ -509,12 +510,12 @@ def main(argv):
         zap_wait_for_passive_scan(zap, timeout * 60)
 
         # Print out a count of the number of urls
-        num_urls = len(zap.core.urls())
+        num_urls = zap_target_url_count(zap, target)
         if num_urls == 0:
             logging.warning('No URLs found - is the target URL accessible? Local services may not be accessible from the Docker container')
         else:
             if detailed_output:
-                print('Total of ' + str(num_urls) + ' URLs')
+                print('Total of ' + str(num_urls) + ' URLs for the target in this session')
 
             alert_dict = zap_get_alerts(zap, target, ignore_scan_rules, out_of_scope_dict)
 

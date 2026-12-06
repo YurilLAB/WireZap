@@ -27,8 +27,57 @@ class TestZapCommon(unittest.TestCase):
         pass
 
 
-    def zap_get_alerts(self):
-        pass
+    def test_alert_pages_remain_scoped_to_the_report_target(self):
+        base = 'https://app.example'
+        urls = [base + '/item/' + str(i) for i in range(5001)]
+        history = [base + '.other.example/private', base + ':8443/private', *urls,
+                   'https://other.example/private']
+        zap = Mock()
+
+        def alerts(*, start, count, baseurl=''):
+            page = [url for url in history if url.startswith(baseurl)][start:start + count]
+            return [{'pluginId': '1', 'risk': 'Low', 'url': url} for url in page]
+
+        zap.core.alerts.side_effect = alerts
+        result = zap_common.zap_get_alerts(zap, base, [], {})
+        self.assertEqual(urls, [alert['url'] for alert in result['1']])
+        self.assertTrue(all(call.kwargs['baseurl'] == base for call in zap.core.alerts.call_args_list))
+
+    def test_report_url_count_uses_the_target_subtree(self):
+        base = 'https://app.example/docs'
+        zap = Mock()
+        history = [base, base + '/page', base + '?page=1', base + '-private',
+                   'https://app.example.other.example/docs']
+        zap.core.urls.side_effect = lambda baseurl: [url for url in history if url.startswith(baseurl)]
+        self.assertEqual(3, zap_common.zap_target_url_count(zap, base))
+        zap.core.urls.assert_called_once_with(baseurl=base)
+        self.assertEqual(0, zap_common.zap_target_url_count(zap, 'https://other.example'))
+
+    def test_report_path_normalization_keeps_only_unambiguous_target_history(self):
+        origin = 'https://app.example'
+        base = origin + '/museum'
+        accepted = [
+            base, base + '/maps/floor%2Eplan', base + '/maps/../tickets',
+            base + '/hall%20A', base + '?q=../other%2Fpage', base + '#/../other',
+        ]
+        excluded = [
+            base + '/../other', base + '/.%2e/other', base + '/%2E%2e/other',
+            base + '/%252e%252E/other', base + '/gallery%2fitem', base + '/gallery%5Citem',
+            base + '/gallery%255citem', base + '/gallery\\item', base + '/../other//../museum/item',
+            base + '/%25252525252e%25252525252e/other',
+            base + '/../other/%252e%252e/museum/item',
+        ]
+        zap = Mock()
+        urls = accepted + excluded
+        zap.core.urls.return_value = urls
+        zap.core.alerts.side_effect = [
+            [{'pluginId': '1', 'risk': 'Low', 'url': url} for url in urls], [],
+        ]
+        self.assertEqual(len(accepted), zap_common.zap_target_url_count(zap, base))
+        alerts = zap_common.zap_get_alerts(zap, base, [], {})
+        self.assertEqual(accepted, [alert['url'] for alert in alerts['1']])
+        for root in (origin, origin + '/'):
+            self.assertEqual(len(urls), zap_common.zap_target_url_count(zap, root))
 
 
     def test_zap_spider(self):
@@ -79,6 +128,16 @@ class TestZapCommon(unittest.TestCase):
         number_of_results.assert_called_with()
         self.assertEqual(2, number_of_results.call_count)
 
+    def test_zap_ajax_spider_rejects_unconfirmed_completion(self):
+        zap = zapv2.ZAPv2()
+        for reply in ({"code": "internal_error", "message": "Status unavailable"},
+                      {"status": ""}, {"status": None}):
+            with self.subTest(reply=reply), patch("time.sleep"), \
+                    patch.object(zap, "_request", side_effect=[{"Result": "OK"}, reply]) as request:
+                with self.assertRaisesRegex(IOError, "Ajax Spider.*status"):
+                    zap_common.zap_ajax_spider(zap, "http://fixture.invalid/", None)
+                self.assertEqual(request.call_count, 2)
+
     def test_zap_ajax_spider_raises_exception_if_not_started(self):
         """AJAX Spider raises exception if not started."""
         zap = Mock()
@@ -98,7 +157,8 @@ class TestZapCommon(unittest.TestCase):
         """AJAX Spider is started with specified maximum time."""
         zap = Mock()
         zap.ajaxSpider.scan.return_value = "OK"
-        zap.ajaxSpider.status = PropertyMock(side_effect=Mock(side_effect=["stopped"]))
+        zap.ajaxSpider.set_option_max_duration.return_value = "OK"
+        zap.ajaxSpider.status = "stopped"
         target = "http://target.example.com"
         max_time = 10
 
@@ -170,6 +230,7 @@ class TestZapCommon(unittest.TestCase):
         context_file = "MyContext.context"
         context_name = "My Context"
         type(zap.context).context_list = PropertyMock(return_value=["Default Context", context_name])
+        zap.context.context.side_effect = lambda name: {"name": name, "id": context_id if name == context_name else "0"}
 
         imported_context_id = zap_common.zap_import_context(zap, context_file)
 
@@ -202,6 +263,7 @@ class TestZapCommon(unittest.TestCase):
         context_name = "My Context"
         context_users = [{'name': 'user1', 'id': '1'}]
         type(zap.context).context_list = PropertyMock(return_value=["Default Context", context_name])
+        zap.context.context.side_effect = lambda name: {"name": name, "id": context_id if name == context_name else "0"}
         zap.users.users_list.return_value = context_users
 
         imported_context_id = zap_common.zap_import_context(zap, context_file)
@@ -246,7 +308,23 @@ class TestZapCommon(unittest.TestCase):
         with patch("time.sleep"):
             zap_common.zap_spider(zap, target)
 
-        zap.spider.scan_as_user.assert_called_once_with(context_id, user_id)
+        zap.spider.scan_as_user.assert_called_once_with(context_id, user_id, url=target)
+
+    def test_user_spider_does_not_fall_back_to_context_when_target_is_rejected(self):
+        zap_common.context_id = 11
+        zap_common.scan_user = {"id": "12", "name": "reviewer"}
+        zap = Mock()
+        target = "http://outside.example.test/exhibit/"
+        # A target outside the chosen context is rejected by the provider. An
+        # omitted URL would instead permit seeding from the session's context.
+        zap.spider.scan_as_user.side_effect = lambda *args, **params: (
+            {"code": "url_not_in_context"} if params.get("url") == target else "1"
+        )
+        zap.spider.status.return_value = "100"
+        with patch("time.sleep"), self.assertRaises(zap_common.ScanNotStartedException):
+            zap_common.zap_spider(zap, target)
+        zap.spider.scan_as_user.assert_called_once_with(11, "12", url=target)
+        zap.spider.status.assert_not_called()
 
     def test_zap_ajax_spider_uses_imported_context(self):
         """AJAX Spider uses imported context."""

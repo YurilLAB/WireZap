@@ -22,6 +22,7 @@
 import json
 import logging
 import os
+import posixpath
 import re
 import shlex
 import signal
@@ -37,6 +38,7 @@ from contextlib import contextmanager
 from types import ModuleType
 from importlib.machinery import SourceFileLoader
 from random import randint
+from urllib.parse import unquote, urlsplit
 from six.moves.urllib.request import urlopen
 from six import binary_type
 
@@ -293,20 +295,53 @@ def create_start_options(mode, port, extra_params):
     logging.debug('Params: ' + str(params))
     return params
 
+def _launch_zap(port, extra_zap_params, new_session):
+    logging.debug('Starting ZAP')
+    with open('zap.out', 'w') as outfile:
+        return subprocess.Popen(
+            create_start_options('-daemon', port, extra_zap_params),
+            stdout=outfile, stderr=subprocess.DEVNULL, start_new_session=new_session)
+
+
 @hook()
 def start_zap(port, extra_zap_params):
-    logging.debug('Starting ZAP')
-    with open('zap.out', "w") as outfile:
-        subprocess.Popen(
-            create_start_options('-daemon', port, extra_zap_params), 
-            stdout=outfile, stderr=subprocess.DEVNULL)
+    _launch_zap(port, extra_zap_params, False)
 
 
-def run_zap_inline(port, extra_zap_params):
+@hook('start_zap')
+def start_zap_in_own_session(port, extra_zap_params):
+    return _launch_zap(port, extra_zap_params, True)
+
+
+def stop_zap_process_group(process):
+    # The CLI holds the unreaped launcher until all signals have been sent, so its
+    # PID cannot be recycled as another process group ID during cleanup.
+    if process.returncode is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            time.sleep(5)  # The JVM and any browser processes have time to exit.
+        finally:
+            os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError as error:
+        logging.warning('Could not stop the packaged ZAP process group: %s', error)
+    finally:
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            logging.warning('The packaged ZAP launcher did not exit after cancellation')
+
+
+def run_zap_inline(port, extra_zap_params, *, allowed_exit_codes=None):
     logging.debug('Starting ZAP')
     process = subprocess.run(
         create_start_options('-cmd', port, extra_zap_params),
         universal_newlines = True, stdout = subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if allowed_exit_codes is not None and process.returncode not in allowed_exit_codes:
+        raise subprocess.CalledProcessError(process.returncode, process.args, output=process.stdout)
     return process.stdout
 
 
@@ -514,7 +549,7 @@ def zap_spider(zap, target):
     with _spider_start_acknowledgement('Spider'):
         if scan_user:
             logging.debug('Spider %s as user %s', target, scan_user['name'])
-            spider_scan_id = zap.spider.scan_as_user(context_id, scan_user['id'])
+            spider_scan_id = zap.spider.scan_as_user(context_id, scan_user['id'], url=target)
         else:
             logging.debug('Spider %s', target)
             spider_scan_id = zap.spider.scan(target, contextname=context_name)
@@ -526,22 +561,44 @@ def zap_spider(zap, target):
 
 @hook(wrap=True)
 def zap_ajax_spider(zap, target, max_time):
+    deadline = None
     if max_time:
-        zap.ajaxSpider.set_option_max_duration(str(max_time))
-    if scan_user:
-        logging.debug('AjaxSpider %s as user %s', target, scan_user['name'])
-        result = zap.ajaxSpider.scan_as_user(context_name, scan_user['name'], target)
-    else:
-        logging.debug('AjaxSpider %s', target)
-        result = zap.ajaxSpider.scan(target, contextname=context_name)
-    if result != "OK":
-        raise_scan_not_started()
-    time.sleep(5)
+        if not re.fullmatch(r'[0-9]+', str(max_time)):
+            raise ValueError('Ajax Spider requires a nonnegative time budget.')
+        with _spider_control_timeout(_SPIDER_CONTROL_SECONDS):
+            result = zap.ajaxSpider.set_option_max_duration(str(max_time))
+        if result != 'OK':
+            raise IOError('Ajax Spider did not accept its requested time budget.')
+        if int(max_time) > 0:
+            deadline = time.monotonic() + 60 * int(max_time)
 
-    while (zap.ajaxSpider.status == 'running'):
-        logging.debug('Ajax Spider running, found urls: %s', zap.ajaxSpider.number_of_results)
-        time.sleep(5)
-    logging.debug('Ajax Spider complete')
+    with _spider_control_timeout(_spider_status_timeout(deadline, 'Ajax Spider')):
+        if scan_user:
+            logging.debug('AjaxSpider %s as user %s', target, scan_user['name'])
+            result = zap.ajaxSpider.scan_as_user(context_name, scan_user['name'], target)
+        else:
+            logging.debug('AjaxSpider %s', target)
+            result = zap.ajaxSpider.scan(target, contextname=context_name)
+    if result != 'OK':
+        raise_scan_not_started()
+
+    # The native add-on has a single global stop action and supplies no run ID.
+    # A shared client cannot safely cancel a particular run on error.
+    while True:
+        delay = 5 if deadline is None else min(5, max(0, deadline - time.monotonic()))
+        time.sleep(delay)
+        with _spider_control_timeout(_spider_status_timeout(deadline, 'Ajax Spider')):
+            status = zap.ajaxSpider.status
+            if status == 'running':
+                logging.debug('Ajax Spider running, found urls: %s', zap.ajaxSpider.number_of_results)
+        _spider_status_timeout(deadline, 'Ajax Spider')
+        if status == 'stopped':
+            logging.debug('Ajax Spider stopped')
+            return
+        if status != 'running':
+            raise IOError('Ajax Spider returned an invalid status. Completion was not confirmed.')
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError('Ajax Spider did not finish within its configured duration.')
 
 
 @hook(wrap=True)
@@ -600,6 +657,49 @@ def zap_wait_for_passive_scan(zap, timeout_in_secs = 0):
       logging.debug('Passive scanning complete')
 
 
+def _path_in_report_subtree(path, base_path):
+    # The route must belong to the subtree at each decoding depth. A browser
+    # and a server may interpret nested escapes differently.
+    for _ in range(4):
+        for value in (path, base_path):
+            if re.search(r'\\|%(?:2f|5c)', value, re.IGNORECASE):
+                return False
+            if '//' in value and '..' in value.split('/'):
+                return False
+        normalized = posixpath.normpath(path)
+        subtree = posixpath.normpath(base_path)
+        if normalized != subtree and not normalized.startswith(subtree.rstrip('/') + '/'):
+            return False
+        decoded = unquote(path, errors='strict')
+        decoded_base = unquote(base_path, errors='strict')
+        if (decoded, decoded_base) == (path, base_path):
+            return True
+        path, base_path = decoded, decoded_base
+    return False
+
+
+def _in_report_subtree(url, baseurl):
+    # The Core API matches plain string prefixes, including lookalike hosts and sibling paths.
+    if not baseurl or not isinstance(url, str) or not url.startswith(baseurl):
+        return False
+    if url != baseurl and not baseurl.endswith('/') and url[len(baseurl)] not in '/?#':
+        return False
+    try:
+        base = urlsplit(baseurl)
+        candidate = urlsplit(url)
+        if base.scheme not in ('http', 'https') or not base.hostname or candidate.netloc != base.netloc:
+            return False
+        if base.path in ('', '/'):
+            return True
+        return _path_in_report_subtree(candidate.path, base.path)
+    except ValueError:
+        return False
+
+
+def zap_target_url_count(zap, baseurl):
+    return sum(_in_report_subtree(url, baseurl) for url in zap.core.urls(baseurl=baseurl))
+
+
 @hook(wrap=True)
 def zap_get_alerts(zap, baseurl, ignore_scan_rules, out_of_scope_dict):
     # Retrieve the alerts using paging in case there are lots of them
@@ -607,15 +707,20 @@ def zap_get_alerts(zap, baseurl, ignore_scan_rules, out_of_scope_dict):
     pg = 5000
     alert_dict = {}
     alert_count = 0
-    alerts = zap.core.alerts(baseurl=baseurl, start=st, count=pg)
-    while len(alerts) > 0:
+    while True:
+        alerts = zap.core.alerts(baseurl=baseurl, start=st, count=pg)
+        if not alerts:
+            break
         logging.debug('Reading ' + str(pg) + ' alerts from ' + str(st))
-        alert_count += len(alerts)
         for alert in alerts:
+            url = alert.get('url')
+            if not _in_report_subtree(url, baseurl):
+                continue
+            alert_count += 1
             plugin_id = alert.get('pluginId')
             if plugin_id in ignore_scan_rules:
                 continue
-            if not is_in_scope(plugin_id, alert.get('url'), out_of_scope_dict):
+            if not is_in_scope(plugin_id, url, out_of_scope_dict):
                 continue
             if alert.get('risk') == 'Informational':
                 # Ignore all info alerts - some of them may have been downgraded by security annotations
@@ -624,7 +729,6 @@ def zap_get_alerts(zap, baseurl, ignore_scan_rules, out_of_scope_dict):
                 alert_dict[plugin_id] = []
             alert_dict[plugin_id].append(alert)
         st += pg
-        alerts = zap.core.alerts(start=st, count=pg)
     logging.debug('Total number of alerts: ' + str(alert_count))
     return alert_dict
 
@@ -682,19 +786,27 @@ def write_report(file_path, report):
 
 @hook(wrap=True)
 def zap_import_context(zap, context_file):
-    global context_id
-    global context_name
-    global context_users
-    res = context_id = zap.context.import_context(context_file)
-    try:
-        int(res)
-        context_name = zap.context.context_list[-1]
-        context_users = zap.users.users_list(context_id)
-        
-    except ValueError:
-        context_id = None
-        logging.error('Failed to load context file ' + context_file + ' : ' + res)
+    global context_id, context_name, context_users, scan_user
+    context_id = context_name = context_users = scan_user = None
+    imported = zap.context.import_context(context_file)
+    if not re.fullmatch(r'[0-9]+', str(imported)):
+        logging.error('Failed to import the requested context.')
+        return None
+
+    # Some providers take a name while others take the ID. The newest context
+    # in a shared session can belong to another caller.
+    matches = []
+    for name in zap.context.context_list:
+        details = zap.context.context(name)
+        if isinstance(details, dict) and details.get('name') == name and details.get('id') == str(imported):
+            matches.append(name)
+    if len(matches) != 1:
+        logging.error('Could not identify the imported context in the current session.')
+        return None
+    context_users = zap.users.users_list(imported)
+    context_id, context_name = imported, matches[0]
     return context_id
+
 
 @hook(wrap=True)
 def zap_set_scan_user(zap, username):

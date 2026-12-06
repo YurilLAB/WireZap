@@ -1,8 +1,12 @@
 import importlib.util
+import io
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -81,9 +85,87 @@ class TestZapBaselinePlan(unittest.TestCase):
         expected_plan = self.load_fixture_plan(fixture_name, summary_file)
         self.assertEqual(expected_plan, generated_plan)
 
+    def test_executed_plans_read_only_their_own_summary(self):
+        baseline = self.load_module()
+        paths = []
+        current_summary = None
+
+        def run_plan(port, args, *, allowed_exit_codes):
+            plan_path = Path(args[args.index("-autorun") + 1])
+            jobs = yaml.safe_load(plan_path.read_text())["jobs"]
+            summary_job = next(job for job in jobs if job["type"] == "outputSummary")
+            summary_path = Path(summary_job["parameters"]["summaryFile"])
+            paths.append((plan_path, summary_path))
+            if current_summary is not None:
+                summary_path.write_text(current_summary)
+            return ""
+
+        passed = json.dumps({"fail": 0, "warn": 0, "pass": 3})
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(baseline.Path, "home", return_value=Path(tmp)), \
+                patch.object(baseline, "running_in_docker", return_value=True), \
+                patch.object(baseline, "check_zap_client_version"), \
+                patch.object(baseline, "run_zap_inline", side_effect=run_plan):
+            saved_summary = Path(tmp, "zap_out.json")
+            saved_summary.write_text(passed)
+            saved_plan = Path(tmp, "zap.yaml")
+            saved_plan.write_text("existing plan")
+
+            for current_summary, status in (
+                (None, 3), (passed, 0),
+                (json.dumps({"fail": 0, "warn": 1, "pass": 2}), 2),
+                (json.dumps({"fail": 1, "warn": 0, "pass": 1}), 1),
+                ("{", 3), ('{"pass": 1}', 3),
+            ):
+                with self.subTest(summary=current_summary):
+                    with self.assertRaises(SystemExit) as exc:
+                        baseline.main(["--auto", "-t", self.target, "-z", "-silent", "-P", "12345"])
+                    self.assertEqual(status, exc.exception.code)
+
+            self.assertEqual("existing plan", saved_plan.read_text())
+            self.assertEqual(passed, saved_summary.read_text())
+            self.assertEqual(len(paths), len({plan.parent for plan, _ in paths}))
+            for plan, summary in paths:
+                self.assertEqual(plan.parent, summary.parent)
+                self.assertFalse(plan.parent.exists())
+
     def test_param_plan_only(self):
         args = ["--plan-only", "-t", self.target]
         self.assert_plan_matches_fixture(args, "baseline_plan_param_lc_plan-only.yaml")
+
+    def test_child_errors_take_precedence_over_the_current_summary(self):
+        baseline = self.load_module()
+
+        def run_child(args, **kwargs):
+            if "-autorun" not in args:
+                return subprocess.CompletedProcess(args, install_code, stdout="install diagnostic")
+            plan_path = Path(args[args.index("-autorun") + 1])
+            jobs = yaml.safe_load(plan_path.read_text())["jobs"]
+            self.assertNotIn("exitStatus", [job["type"] for job in jobs])
+            summary_job = next(job for job in jobs if job["type"] == "outputSummary")
+            Path(summary_job["parameters"]["summaryFile"]).write_text(
+                json.dumps({"fail": 0, "warn": warnings, "pass": 1})
+            )
+            return subprocess.CompletedProcess(args, plan_code, stdout="plan diagnostic")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(baseline.Path, "home", return_value=Path(tmp)), \
+                patch.object(baseline, "running_in_docker", return_value=True), \
+                patch.object(baseline, "check_zap_client_version"), \
+                patch("zap_common.subprocess.run", side_effect=run_child) as child:
+            for install_code, plan_code, warnings, flags, expected in (
+                (0, 0, 0, [], 0), (0, 2, 1, [], 2), (0, 2, 1, ["-I"], 0),
+                (0, 2, 0, [], 0), (0, 1, 0, [], 3), (0, -9, 0, ["-I"], 3),
+                (1, 0, 0, [], 3), (-9, 0, 0, [], 3),
+            ):
+                with self.subTest(install=install_code, plan=plan_code, flags=flags):
+                    child.reset_mock()
+                    output = io.StringIO()
+                    with redirect_stdout(output), self.assertRaises(SystemExit) as result:
+                        baseline.main(["--auto", "-t", self.target, "-P", "12345", *flags])
+                    self.assertEqual(expected, result.exception.code)
+                    self.assertEqual(1 if install_code else 2, child.call_count)
+                    self.assertIn("install diagnostic" if install_code else "plan diagnostic", output.getvalue())
 
     def test_param_c(self):
         args = ["--plan-only", "-t", self.target, "-c", "config.conf"]

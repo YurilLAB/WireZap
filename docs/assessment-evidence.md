@@ -2,6 +2,12 @@
 
 WireZap reads a private assessment record and turns the evidence into a summary, a comparison of two runs, or a draft about one finding. Use a redacted archive for an external recipient. Use the standard output when teammates need stable finding IDs to track a case. An analyst or trusted recorder establishes browser readiness, identity and rule execution.
 
+## Packaged scan scope and raw reports
+
+The legacy baseline and full Docker scripts accept a starting URL with `-t`. With an imported context (`-n`), they pass that URL to the scan stages and use it for the console alert summary. The context controls which URLs the provider may visit. Without a context the legacy scripts first open the supplied URL and then use the site root for scanning and the console summary. The API scan script selects its target from the API definition and host settings.
+
+In legacy mode, the HTML, JSON, Markdown and XML files requested with `-r`, `-J`, `-w` and `-x` are raw reports from the entire current ZAP session. A reused session can include another application's alerts. Use a separate session for each assessment and review the report before sharing it.
+
 ## Table of contents
 
 - [Export alert counts from the desktop](#export-alert-counts-from-the-desktop)

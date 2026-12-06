@@ -231,6 +231,8 @@ class TestZapHooks(unittest.TestCase):
 
         zap = Mock()
         zap.ajaxSpider.scan.return_value = "OK"
+        zap.ajaxSpider.set_option_max_duration.return_value = "OK"
+        zap.ajaxSpider.status = "stopped"
         target = "http://target.example.com"
         max_time = 10
 
@@ -282,6 +284,7 @@ class TestZapHooks(unittest.TestCase):
         zap = Mock()
         zap.context.import_context.return_value = context_id
         type(zap.context).context_list = PropertyMock(return_value=["Default Context", "My Context"])
+        zap.context.context.side_effect = lambda name: {"name": name, "id": context_id if name == "My Context" else "1"}
         context_file = "/path/to/context"
 
         zap_common.zap_import_context(zap, context_file)

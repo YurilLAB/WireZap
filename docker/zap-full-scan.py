@@ -91,9 +91,10 @@ def usage():
     print('    -D                delay in seconds to wait for passive scanning ')
     print('    -i                default rules not in the config file to INFO')
     print('    -I                do not return failure on warning')
-    print('    -j                use the modern spider in addition to the traditional one (default: Ajax spider)')
+    print('    -j                use the modern spider in addition to the traditional one (default: Client spider)')
     print('    -l level          minimum level to show: PASS, IGNORE, INFO, WARN or FAIL, use with -s to hide example URLs')
-    print('    -n context_file   context file which will be loaded prior to scanning the target')
+    print('    -n context_file   load a context and start at the supplied target path')
+    print('                      without a context, the legacy scan starts at the site root')
     print('    -p progress_file  progress file which specifies issues that are being addressed')
     print('    -s                short output format - dont show PASSes or example URLs')
     print('    -T                max time in minutes to wait for ZAP to start and the passive scan to run')
@@ -111,6 +112,7 @@ def main(argv):
     global min_level
     global in_progress_issues
     cid = ''
+    ajax_process = None
     context_file = ''
     progress_file = ''
     config_file = ''
@@ -299,7 +301,10 @@ def main(argv):
             params.extend(install_options)
             add_zap_options(params, zap_options)
 
-            start_zap(port, params)
+            if ajax and ajax_spider:
+                ajax_process = start_zap_in_own_session(port, params)
+            else:
+                start_zap(port, params)
 
         except OSError:
             logging.warning('Failed to start ZAP :(')
@@ -335,15 +340,15 @@ def main(argv):
 
         if context_file:
             # handle the context file, cant use base_dir as it might not have been set up
-            zap_import_context(zap, os.path.join('/zap/wrk/', context_file))
+            if zap_import_context(zap, os.path.join('/zap/wrk/', context_file)) is None:
+                raise UserInputException('The requested context could not be loaded.')
             if (user):
                 zap_set_scan_user(zap, user)
-
-        zap_access_target(zap, target)
-
-        if target.count('/') > 2:
-            # The url can include a valid path, but always reset to spider the host
-            target = target[0:target.index('/', 8)+1]
+        else:
+            zap_access_target(zap, target)
+            if target.count('/') > 2:
+                # Without an explicit context these legacy scripts start at the site root.
+                target = target[0:target.index('/', 8)+1]
 
         time.sleep(2)
 
@@ -362,10 +367,6 @@ def main(argv):
                 time.sleep(5)
                 logging.debug('Delay active scan ' + str(delay -(datetime.now() - start_scan).seconds) + ' seconds')
 
-        if target.count('/') > 2:
-            # The url can include a valid path, but always reset to scan the host
-            target = target[0:target.index('/', 8)+1]
-
         # Set up the scan policy
         scan_policy = 'Default Policy'
         if config_dict:
@@ -381,12 +382,12 @@ def main(argv):
         zap_wait_for_passive_scan(zap, timeout * 60)
 
         # Print out a count of the number of urls
-        num_urls = len(zap.core.urls())
+        num_urls = zap_target_url_count(zap, target)
         if num_urls == 0:
             logging.warning('No URLs found - is the target URL accessible? Local services may not be accessible from the Docker container')
         else:
             if detailed_output:
-                print('Total of ' + str(num_urls) + ' URLs')
+                print('Total of ' + str(num_urls) + ' URLs for the target in this session')
 
             alert_dict = zap_get_alerts(zap, target, ignore_scan_rules, out_of_scope_dict)
 
@@ -505,6 +506,8 @@ def main(argv):
         logging.warning('Unexpected error: ' + str(sys.exc_info()[0]))
         dump_log_file(cid)
 
+    if ajax_process is not None and exception_raised:
+        stop_zap_process_group(ajax_process)
     if not running_in_docker():
         stop_docker(cid)
 
