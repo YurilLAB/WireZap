@@ -1,4 +1,7 @@
 from copy import deepcopy
+from html.parser import HTMLParser
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from io import BytesIO
 import json
 from pathlib import Path
@@ -6,8 +9,12 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
+from urllib.parse import urldefrag, urljoin
 
-from live_wirezap_spider_discovery import NOT_FOUND, PAGES, RECEIPT_HEADER, Site, compare_export, discovery_counts
+from live_wirezap_spider_discovery import (
+    CLIENT_ALIAS_WARNING, FIELD_GUIDE, NOT_FOUND, PAGES, RECEIPT_HEADER, Site, compare_export,
+    confirmed_client_alias, discovery_counts, serving, without_appendix_link,
+)
 
 
 class DiscoveryCountsTest(unittest.TestCase):
@@ -16,9 +23,60 @@ class DiscoveryCountsTest(unittest.TestCase):
         request = Mock()
         lines = [f"GET {target} HTTP/1.1", f"Host: {host}", *headers, "", ""]
         request.makefile.return_value = BytesIO("\r\n".join(lines).encode("ascii"))
-        site = SimpleNamespace(visits=[], receipts={}, server_port=8000)
+        site = SimpleNamespace(visits=[], receipts={}, server_port=8000, pages=PAGES)
         Site(request, ("127.0.0.1", 12345), site)
         return site.visits
+
+    def test_field_notebook_positive_and_disconnected_editions_over_http(self):
+        class Links(HTMLParser):
+            def __init__(self, body, path):
+                super().__init__()
+                self.targets = set()
+                self.path = path
+                self.feed(body)
+
+            def handle_starttag(self, tag, attrs):
+                href = dict(attrs).get("href")
+                if tag == "a" and href:
+                    self.targets.add(urldefrag(urljoin(self.path, href)).url)
+
+        notebook = {"/field-notes/", "/field-notes/editions/winter-survey", "/field-notes/access/boardwalk"}
+        for connected in (True, False):
+            with self.subTest(connected=connected), ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
+                site.pages = FIELD_GUIDE if connected else without_appendix_link(FIELD_GUIDE)
+                site.visits, site.receipts = [], {}
+                bodies = {}
+                with serving(site):
+                    for path in site.pages:
+                        connection = HTTPConnection(*site.server_address, timeout=3)
+                        try:
+                            connection.request("GET", path)
+                            response = connection.getresponse()
+                            self.assertEqual(response.status, 200)
+                            bodies[path] = response.read().decode()
+                        finally:
+                            connection.close()
+                self.assertEqual(len(bodies), 8)
+                self.assertIn("FIELD-NOTES-WINTER-01", bodies["/field-notes/editions/winter-survey"])
+                graph = {path: Links(body, path).targets for path, body in bodies.items()}
+                self.assertEqual(graph["/field-notes/"], notebook - {"/field-notes/"})
+                self.assertEqual(graph["/appendix"], {"/field-notes/"})
+                self.assertEqual(graph["/chapter"], {"/appendix"} if connected else set())
+                outside = set(graph) - notebook - {"/appendix"}
+                self.assertEqual(set.union(*(graph[path] for path in outside)) & (notebook | {"/appendix"}),
+                                 {"/appendix"} if connected else set())
+        self.assertEqual(set(FIELD_GUIDE) - set(PAGES), notebook)
+
+    def test_notebook_counts_use_each_engines_evidence(self):
+        winter, boardwalk = "/field-notes/editions/winter-survey", "/field-notes/access/boardwalk"
+        visits = [("/field-notes/", "document"), (winter, "empty"), (boardwalk + "#surface", "document")]
+        for engine in ("spider", "spiderClient", "spiderAjax"):
+            with self.subTest(engine=engine):
+                result = discovery_counts(engine, visits, FIELD_GUIDE)
+                reached = {"/field-notes/", winter} if engine == "spider" else {"/field-notes/"}
+                self.assertEqual(result["expected"], 8)
+                self.assertEqual(set(result["field_notebook"]["reached"]), reached)
+                self.assertEqual(set(result["field_notebook"]["missing"]), {"/field-notes/", winter, boardwalk} - reached)
 
     def test_only_exact_fixture_urls_credit_the_declared_page(self):
         for target, host, expected in (
@@ -62,6 +120,24 @@ class DiscoveryCountsTest(unittest.TestCase):
         self.assertEqual(browser["reached"], ["/", "/button-page"])
         self.assertEqual(browser["document_requests"], {"/": 1, "/button-page": 2, "/missing": 1})
         self.assertEqual(sum(browser["requests"].values()), len(visits))
+        self.assertEqual(discovery_counts("spiderAjax", visits)["reached"], browser["reached"])
+        with self.assertRaises(ValueError):
+            discovery_counts("unrecognized", visits)
+
+    def test_legacy_job_requires_the_specific_provider_warning_and_job_start(self):
+        title = "Automation plan warnings:"
+        lines = ["Job spiderAjax started", title, "\t" + CLIENT_ALIAS_WARNING]
+        for log, reason, code, expected in (
+            (lines, "process_error", 2, True),
+            (lines, "finished", 0, False),
+            (lines, "wall_timeout", None, False),
+            (lines[1:], "process_error", 2, False),
+            (lines[:-1], "process_error", 2, False),
+            (lines + ["\tAdditional warning"], "process_error", 2, False),
+            (["Automation plan failures:", *lines], "process_error", 2, False),
+            (lines + [title], "process_error", 2, False),
+        ):
+            self.assertEqual(confirmed_client_alias("\n".join(log), reason, code), expected)
 
     def test_http_spider_counts_distinct_inventory_gets_without_browser_metadata(self):
         result = discovery_counts("spider", [("/", None), ("/", None), ("/appendix", None), ("/robots.txt", None)])
@@ -69,12 +145,12 @@ class DiscoveryCountsTest(unittest.TestCase):
         self.assertEqual(result["requests"], {"/": 2, "/appendix": 1, "/robots.txt": 1})
         self.assertNotIn("document_requests", result)
 
-    def export_rows(self, base, visits):
+    def export_rows(self, base, visits, inventory=PAGES):
         entries, receipts = [], {}
         for i, (route, destination) in enumerate(visits):
             marker = f"origin-{i}"
-            body = PAGES.get(route, NOT_FOUND)
-            status = 200 if route in PAGES else 404
+            body = inventory.get(route, NOT_FOUND)
+            status = 200 if route in inventory else 404
             metadata = [("sec-fetch-dest", destination)]
             receipts[marker] = (route, metadata, status, body)
             entries.append({
@@ -157,6 +233,51 @@ class DiscoveryCountsTest(unittest.TestCase):
                     self.assertEqual(actual["status"], "mismatch" if error else "matched")
                     if error is None:
                         self.assertEqual(actual["seed_placeholders"], 2)
+
+    def test_only_empty_ancestors_of_observed_inventory_pages_are_ignored(self):
+        base = "http://fixture.invalid"
+        leaf = "/field-notes/editions/winter-survey"
+        visits = [(leaf, "document")]
+        entries, receipts = self.export_rows(base, visits, FIELD_GUIDE)
+
+        def placeholder(url):
+            return {"request": {"method": "GET", "url": url},
+                    "response": {"status": 0, "headers": [], "bodySize": 0, "content": {"size": 0}}}
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "capture.har"
+
+            def grade(extra, include_real=True):
+                rows = extra + (entries if include_real else [])
+                path.write_text(json.dumps({"log": {"version": "1.2", "entries": rows}}))
+                return compare_export(path, base, visits, receipts, FIELD_GUIDE)
+
+            nodes = [placeholder(base + parent) for parent in ("/field-notes", "/field-notes/editions")]
+            self.assertEqual(grade(nodes), {"status": "matched", "http_pages": [leaf], "document_pages": [leaf],
+                                            "seed_placeholders": 0, "directory_placeholders": 2})
+            mixed = grade([placeholder(base), *nodes, placeholder(base + "/")])
+            self.assertEqual((mixed["seed_placeholders"], mixed["directory_placeholders"]), (2, 2))
+            self.assertEqual(grade([])["directory_placeholders"], 0)
+            self.assertEqual(grade(nodes, include_real=False)["exchange_error"], "missing_receipt")
+            for bad in ("/field-notes/access", leaf, "/other", "/field-notes/editions/", "/field-notes?x",
+                        "/field-notes#top", "/field-notes//editions"):
+                with self.subTest(url=bad):
+                    self.assertEqual(grade([placeholder(base + bad)])["exchange_error"], "unexpected_placeholder")
+            for section, change, error in (
+                ("request", {"method": "POST"}, "unexpected_placeholder"),
+                ("request", {"url": "http://other.invalid/field-notes"}, "unexpected_placeholder"),
+                ("response", {"status": 200}, "unknown_receipt"),
+                ("response", {"headers": [{"name": "Content-Length", "value": "0"}]}, "unexpected_placeholder"),
+                ("response", {"_failureText": "aborted"}, "transfer_failed"),
+                ("response", {"redirectURL": base + leaf}, "response_headers_mismatch"),
+                ("response", {"content": {"size": 0, "text": "page"}}, "unexpected_placeholder"),
+                ("response", {"content": {"size": 0, "compression": 1}}, "unexpected_placeholder"),
+                ("response", {"content": {"size": 0, "encoding": "unknown"}}, "unexpected_placeholder"),
+            ):
+                with self.subTest(section=section, change=change):
+                    altered = deepcopy(nodes[0])
+                    altered[section].update(change)
+                    self.assertEqual(grade([altered])["exchange_error"], error)
 
     def test_only_the_empty_origin_path_is_an_alias_for_root(self):
         base = "http://fixture.invalid"

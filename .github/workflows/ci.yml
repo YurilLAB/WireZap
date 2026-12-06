@@ -17,7 +17,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -50,9 +50,15 @@ jobs:
         if: matrix.java == 17
         timeout-minutes: 3
         run: python3 .github/scripts/verify-linux-install.py zap/build/distributions/*_Linux.tar.gz
-      - name: Verify HTTP evidence and both packaged spiders in an isolated network
+      - name: Fetch the optional native AJAX fixture add-on
         if: matrix.java == 17
-        timeout-minutes: 12
+        run: |
+          curl --fail --location --silent --show-error --retry 2 --max-time 60 --proto '=https' --proto-redir '=https' \
+            https://github.com/zaproxy/zap-extensions/releases/download/spiderAjax-v23.33.0/spiderAjax-release-23.33.0.zap \
+            --output "$RUNNER_TEMP/spiderAjax-fixture.zap"
+      - name: Verify HTTP evidence and spider providers in an isolated network
+        if: matrix.java == 17
+        timeout-minutes: 42
         env:
           ARCHIVE_SHA256: ${{ steps.linux_archive.outputs.sha256 }}
         run: |
@@ -66,5 +72,16 @@ jobs:
             --bounding-set=-all --no-new-privs /usr/bin/env -i HOME="$HOME" JAVA_HOME="$JAVA_HOME" \
             PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 tests/with_loopback_only.py \
             --inside "$(readlink /proc/self/ns/net)" /usr/bin/python3 tests/live_wirezap_har.py \
-            zap/build/distributions/*_Linux.tar.gz --sha256 "$ARCHIVE_SHA256" --spider-firefox "$firefox"
+            zap/build/distributions/*_Linux.tar.gz --sha256 "$ARCHIVE_SHA256" --spider-firefox "$firefox" \
+            --native-ajax-addon "$RUNNER_TEMP/spiderAjax-fixture.zap" --site-pair-output "$RUNNER_TEMP/wirezap-site-pair.json" \
+            --reading-output "$RUNNER_TEMP/wirezap-reading.json"
+      - name: Summarize paired site coverage and findings
+        if: always() && matrix.java == 17
+        run: |
+          if [[ -s "$RUNNER_TEMP/wirezap-reading.json" ]]; then
+            python3 tests/benchmark_wirezap_reading.py summarize "$RUNNER_TEMP/wirezap-reading.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ -f "$RUNNER_TEMP/wirezap-site-pair.json" ]]; then
+            python3 tests/summarize_wirezap_site_pair.py "$RUNNER_TEMP/wirezap-site-pair.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - run: xvfb-run -a ./gradlew :zap:testGui

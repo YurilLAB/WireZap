@@ -12,6 +12,7 @@ import stat
 from pathlib import Path
 import runpy
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -22,6 +23,8 @@ from zipfile import ZipFile
 
 REPO = Path(__file__).resolve().parents[1]
 SMOKE = runpy.run_path(str(REPO / ".github/scripts/verify-linux-install.py"))
+NATIVE_AJAX_FILE = "spiderAjax-release-23.33.0.zap"
+NATIVE_AJAX_SHA256 = "38ce8c3d68fe460a17762af40d22cd43f5dc6a5cab5d7538801c8057e30198c6"
 PRIVATE_COOKIE = "wirezap-private-cookie-live-fixture"
 TEXT = "expected live fixture café".encode()
 BINARY = b"\xab\x00\x82wirezap"
@@ -384,7 +387,19 @@ def main():
     parser.add_argument("--sha256", required=True, help="verified archive SHA-256")
     parser.add_argument("--spider-firefox", type=Path,
                         help="also check both packaged spiders on the isolated five-page fixture")
+    parser.add_argument("--native-ajax-addon", type=Path,
+                        help="also check the pinned optional AJAX add-on in the extracted test copy")
+    parser.add_argument("--site-pair-output", type=Path,
+                        help="also benchmark all three engines on the good and bad sites and save a new JSON score")
+    parser.add_argument("--reading-output", type=Path,
+                        help="also compare independent and shared reading indexes and save a new JSON score")
     args = parser.parse_args()
+    if args.native_ajax_addon is not None and args.spider_firefox is None:
+        parser.error("--native-ajax-addon requires --spider-firefox")
+    if args.site_pair_output is not None and args.native_ajax_addon is None:
+        parser.error("--site-pair-output requires --native-ajax-addon")
+    if args.reading_output is not None and args.native_ajax_addon is None:
+        parser.error("--reading-output requires --native-ajax-addon")
     with args.archive.open("rb") as archive:
         if hashlib.file_digest(archive, "sha256").hexdigest() != args.sha256.lower():
             raise SystemExit("The archive SHA-256 differs from the expected value.")
@@ -427,11 +442,32 @@ def main():
                         process.kill()
                         process.wait(timeout=5)
         if args.spider_firefox is not None:
-            for extra in ((), ("--removed-link",)):
-                subprocess.run([
-                    sys.executable, str(REPO / "tests/live_wirezap_spider_discovery.py"),
-                    str(launcher.parent), str(args.spider_firefox), *extra,
-                ], check=True)
+            command = [sys.executable, str(REPO / "tests/live_wirezap_spider_discovery.py"),
+                       str(launcher.parent), str(args.spider_firefox)]
+            if args.native_ajax_addon is not None:
+                # Hash the very bytes staged in the temporary install. The distribution archive stays intact.
+                with args.native_ajax_addon.open("rb") as stream:
+                    addon = stream.read(8 * 1024 * 1024 + 1)
+                if hashlib.sha256(addon).hexdigest() != NATIVE_AJAX_SHA256:
+                    raise SystemExit("The optional native AJAX fixture add-on differs from its release digest.")
+                native = work / "native-install"
+                shutil.copytree(launcher.parent, native)
+                with (native / "plugin" / NATIVE_AJAX_FILE).open("xb") as destination:
+                    destination.write(addon)
+                if args.reading_output is not None:
+                    subprocess.run([
+                        sys.executable, str(REPO / "tests/benchmark_wirezap_reading.py"), "measure",
+                        str(launcher.parent), str(native), str(args.spider_firefox), str(args.reading_output),
+                    ], check=True)
+                if args.site_pair_output is not None:
+                    subprocess.run([
+                        sys.executable, str(REPO / "tests/benchmark_wirezap_site_pair.py"),
+                        str(launcher.parent), str(native), str(args.spider_firefox), str(args.site_pair_output),
+                    ], check=True)
+            for extra in ((), ("--removed-link",), ("--client-alias",)):
+                subprocess.run([*command, "--field-guide", *extra], check=True)
+            if args.native_ajax_addon is not None:
+                subprocess.run([*command[:2], str(native), str(args.spider_firefox), "--native-ajax", "--field-guide"], check=True)
     print(
         f"Live fixture passed with {len(actual)} installed add-ons and {len(REQUESTS)} plus 1 exported requests. "
         "Comparison kept the 9-of-16 and 1-of-16 runs incomplete. Verified the recipient "
