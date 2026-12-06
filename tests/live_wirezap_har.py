@@ -465,9 +465,9 @@ def main():
                         str(launcher.parent), str(native), str(args.spider_firefox), str(args.site_pair_output),
                     ], check=True)
             for extra in ((), ("--removed-link",), ("--client-alias",)):
-                subprocess.run([*command, *extra], check=True)
+                subprocess.run([*command, "--field-guide", *extra], check=True)
             if args.native_ajax_addon is not None:
-                subprocess.run([*command[:2], str(native), str(args.spider_firefox), "--native-ajax"], check=True)
+                subprocess.run([*command[:2], str(native), str(args.spider_firefox), "--native-ajax", "--field-guide"], check=True)
     print(
         f"Live fixture passed with {len(actual)} installed add-ons and {len(REQUESTS)} plus 1 exported requests. "
         "Comparison kept the 9-of-16 and 1-of-16 runs incomplete. Verified the recipient "

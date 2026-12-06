@@ -1,4 +1,4 @@
-"""Measure packaged spider discovery against five fixed, local documentation pages."""
+"""Measure packaged spider discovery against fixed loopback documentation sites."""
 
 import argparse
 import base64
@@ -35,6 +35,27 @@ PAGES = {
     "/rendered-page": "Rendered link arrived",
     "/button-page": "Button arrived",
 }
+# Keep the original edition available for comparisons with published five-page results.
+FIELD_GUIDE = {
+    **PAGES,
+    "/appendix": """<!doctype html><title>Guide appendix</title><h1>Guide appendix</h1>
+        <p>The field team records its survey methods and access notes after each visit.</p>
+        <p><a href="/field-notes/">Read the field notebook</a></p>""",
+    "/field-notes/": """<!doctype html><title>Field notebook</title><h1>Field notebook</h1>
+        <p>The winter survey follows the boardwalk from the visitor centre to the creek.</p>
+        <nav><a href="editions/winter-survey">Winter survey method</a>
+        <a href="access/boardwalk#surface">Boardwalk access notes</a></nav>""",
+    "/field-notes/editions/winter-survey": """<!doctype html><title>Winter survey</title>
+        <h1>Winter survey method</h1><p>Record the tide and wind at each of the three numbered posts.
+        Repeat the observation on the return walk and keep both entries in the notebook.</p>
+        <p>Edition reference: FIELD-NOTES-WINTER-01.</p>""",
+    "/field-notes/access/boardwalk": """<!doctype html><title>Boardwalk access notes</title>
+        <h1>Boardwalk access notes</h1><h2 id="surface">Track surface</h2>
+        <p>The demonstration route has a level timber deck and a rest area at the second post.
+        The gravel spur beyond the last post is outside the survey route.</p>""",
+}
+BROWSER_ONLY = frozenset({"/rendered-page", "/button-page"})
+NOTEBOOK_PATHS = frozenset(FIELD_GUIDE) - PAGES.keys()
 NOT_FOUND = "<!doctype html><title>Not found</title>"
 RECEIPT_HEADER = "X-WireZap-Fixture-Receipt"
 FETCH_HEADERS = {"sec-fetch-dest", "sec-fetch-mode", "sec-purpose", "purpose"}
@@ -75,8 +96,8 @@ class Site(BaseHTTPRequestHandler):
                 destination = None
         self.server.visits.append((target, destination))
         path = target.partition("?")[0]
-        status = 200 if path in PAGES else 404
-        text = PAGES.get(path, NOT_FOUND)
+        status = 200 if path in self.server.pages else 404
+        text = self.server.pages.get(path, NOT_FOUND)
         body = text.encode()
         receipt = secrets.token_hex(16)
         self.server.receipts[receipt] = (target, fetch_metadata(self.headers.items()), status, text)
@@ -88,16 +109,21 @@ class Site(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def discovery_counts(engine, visits):
+def discovery_counts(engine, visits, pages=PAGES):
     """Grade browser document visits independently of background resource requests."""
     requests = Counter(path for path, _ in visits)
     candidates = requests.keys()
-    result = {"engine": engine, "expected": len(PAGES), "requests": dict(sorted(requests.items()))}
+    result = {"engine": engine, "expected": len(pages), "requests": dict(sorted(requests.items()))}
     if browser_job(engine):
         documents = Counter(path for path, destination in visits if destination == "document")
         result["document_requests"] = dict(sorted(documents.items()))
         candidates = documents.keys()
-    result["reached"] = sorted(PAGES.keys() & candidates)
+    reached = pages.keys() & candidates
+    result["reached"] = sorted(reached)
+    if NOTEBOOK_PATHS <= pages.keys():
+        result["field_notebook"] = {
+            "reached": sorted(NOTEBOOK_PATHS & reached), "missing": sorted(NOTEBOOK_PATHS - reached),
+        }
     return result
 
 
@@ -170,20 +196,20 @@ def exchange_error(entries, base, receipts):
     return None if len(seen) == len(receipts) else "missing_receipt"
 
 
-def compare_export(path, base, visits, receipts):
+def compare_export(path, base, visits, receipts, inventory=PAGES):
     """Compare the export with the fixture's own bodies and independent arrival log."""
     try:
         with path.open("rb") as capture:
             raw = read_bytes(capture, MAX_HAR_BYTES)
         digest = hashlib.sha256(raw).hexdigest()
         # HAR exporters use both spellings for GET /. Keep the raw capture and all other URLs exact.
-        routes = {base + route: route for route in PAGES}
+        routes = {base + route: route for route in inventory}
         routes[base] = "/"
         pages = {}
         for kind, require_document in (("http_pages", False), ("document_pages", True)):
             rules = [
                 {"route_id": url, "method": "GET", "url": url,
-                 "body_sha256": hashlib.sha256(PAGES[route].encode()).hexdigest(),
+                 "body_sha256": hashlib.sha256(inventory[route].encode()).hexdigest(),
                  "expected_status": 200, "require_document_request": require_document}
                 for url, route in routes.items()
             ]
@@ -195,8 +221,8 @@ def compare_export(path, base, visits, receipts):
         return {"status": "missing"}
     except (OSError, ValueError, RecursionError):
         return {"status": "invalid"}
-    expected_http = {route for route, _ in visits if route in PAGES}
-    expected_documents = {route for route, dest in visits if route in PAGES and dest == "document"}
+    expected_http = {route for route, _ in visits if route in inventory}
+    expected_documents = {route for route, dest in visits if route in inventory and dest == "document"}
     agrees = set(pages["http_pages"]) == expected_http and set(pages["document_pages"]) == expected_documents
     if error:
         return {"status": "mismatch", **pages, "exchange_error": error}
@@ -305,7 +331,7 @@ def launch_fixture_plan(plan, installation, firefox, work, timeout, *, stdout=No
     ], cwd=installation, env=env, timeout=timeout, stdout=stdout, stderr=stderr)
 
 
-def measure(engine, installation, firefox, *, timeout=130, native_ajax=False):
+def measure(engine, installation, firefox, *, timeout=130, native_ajax=False, pages=PAGES):
     browser = browser_job(engine)
     legacy = engine == "spiderAjax" and not native_ajax
     completed = "finished_with_compatibility_warning" if legacy else "finished"
@@ -315,6 +341,7 @@ def measure(engine, installation, firefox, *, timeout=130, native_ajax=False):
     exit_code = None
     try:
         with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
+            site.pages = pages
             site.visits = visits
             site.receipts = {}
             with serving(site):
@@ -339,15 +366,15 @@ def measure(engine, installation, firefox, *, timeout=130, native_ajax=False):
                         else:
                             print(output[-4000:], file=sys.stderr)
             if reason == completed:
-                evidence = compare_export(work / "spider.har", base, visits, site.receipts)
+                evidence = compare_export(work / "spider.har", base, visits, site.receipts, pages)
     except KeyboardInterrupt as interrupted:
         reason = "terminated" if interrupted.args == (signal.SIGTERM,) else "cancelled"
-    result = discovery_counts(engine, visits)
+    result = discovery_counts(engine, visits, pages)
     if legacy:
         result.update(automation_job=engine, engine="spiderClient" if alias_confirmed else None)
     elif native_ajax:
         result.update(automation_job=engine, engine="spiderAjax" if reason == "finished" else None)
-    required = PAGES.keys() if browser else {"/", "/chapter", "/appendix"}
+    required = pages.keys() if browser else pages.keys() - BROWSER_ONLY
     result["missing_required"] = sorted(set(required).difference(result["reached"]))
     result["exported_evidence"] = evidence
     result["runner_stop"] = reason
@@ -360,10 +387,10 @@ def measure(engine, installation, firefox, *, timeout=130, native_ajax=False):
     return result
 
 
-def compare_spiders(installation, firefox):
+def compare_spiders(installation, firefox, pages=PAGES):
     success = True
     for engine in ("spider", "spiderClient"):
-        result = measure(engine, installation, firefox)
+        result = measure(engine, installation, firefox, pages=pages)
         if result["runner_stop"] in ("cancelled", "terminated"):
             return 143 if result["runner_stop"] == "terminated" else 130
         if result["fixture_status"] != "passed":
@@ -371,25 +398,33 @@ def compare_spiders(installation, firefox):
     return 0 if success else 1
 
 
-def check_removed_link(installation, firefox):
+def without_appendix_link(pages):
+    return {**pages, "/chapter": "<p>End of chapter.</p>"}
+
+
+def check_removed_link(installation, firefox, pages=PAGES):
     expected = {
         "spider": ["/", "/chapter"],
         "spiderClient": ["/", "/button-page", "/chapter", "/rendered-page"],
     }
     success = True
-    for engine, pages in expected.items():
-        result = measure(engine, installation, firefox)
+    # Both editions have a single entrance to the appendix and its descendants.
+    disconnected = {"/appendix"} | (NOTEBOOK_PATHS & pages.keys())
+    control_pages = without_appendix_link(pages)
+    for engine, reachable in expected.items():
+        result = measure(engine, installation, firefox, pages=control_pages)
         if result["runner_stop"] in ("cancelled", "terminated"):
             return 143 if result["runner_stop"] == "terminated" else 130
         evidence = result["exported_evidence"]
         correct = (
             result["runner_stop"] == "finished" and result["process_exit_code"] == 0
-            and result["fixture_status"] == "incomplete" and result["missing_required"] == ["/appendix"]
-            and result["reached"] == pages and "/appendix" not in result["requests"]
-            and evidence["status"] == "matched" and evidence["http_pages"] == pages
-            and evidence["document_pages"] == (pages if engine == "spiderClient" else [])
+            and result["fixture_status"] == "incomplete" and result["missing_required"] == sorted(disconnected)
+            and result["reached"] == reachable and disconnected.isdisjoint(result["requests"])
+            and evidence["status"] == "matched" and evidence["http_pages"] == reachable
+            and evidence["document_pages"] == (reachable if engine == "spiderClient" else [])
         )
-        print(json.dumps({"control": "removed_link", "engine": engine, "passed": correct}), flush=True)
+        print(json.dumps({"control": "removed_link", "engine": engine, "expected": len(pages),
+                          "disconnected": sorted(disconnected), "passed": correct}), flush=True)
         success = success and correct
     return 0 if success else 1
 
@@ -401,6 +436,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("installation", type=Path, help="extracted Linux distribution containing zap.sh")
     parser.add_argument("firefox", type=Path, help="installed Firefox executable")
+    parser.add_argument("--field-guide", action="store_true",
+                        help="include the three linked field-notebook pages in the discovery inventory")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--removed-link", action="store_true",
                         help="check that both engines report the deliberately missing appendix")
@@ -411,18 +448,15 @@ def main():
     args = parser.parse_args()
     installation = args.installation.resolve(strict=True)
     firefox = args.firefox.resolve(strict=True)
+    pages = FIELD_GUIDE if args.field_guide else PAGES
     if args.client_alias or args.native_ajax:
-        row = measure("spiderAjax", installation, firefox, native_ajax=args.native_ajax)
+        row = measure("spiderAjax", installation, firefox, native_ajax=args.native_ajax, pages=pages)
         if row["runner_stop"] in ("cancelled", "terminated"):
             return 143 if row["runner_stop"] == "terminated" else 130
         return int(row["fixture_status"] != "passed")
     if args.removed_link:
-        from unittest.mock import patch
-
-        # Keep the inventory intact while removing the only link to the appendix.
-        with patch.dict(PAGES, {"/chapter": "<p>End of chapter.</p>"}):
-            return check_removed_link(installation, firefox)
-    return compare_spiders(installation, firefox)
+        return check_removed_link(installation, firefox, pages)
+    return compare_spiders(installation, firefox, pages)
 
 
 def terminate_run(signum, _frame):

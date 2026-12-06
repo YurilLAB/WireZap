@@ -1,4 +1,7 @@
 from copy import deepcopy
+from html.parser import HTMLParser
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from io import BytesIO
 import json
 from pathlib import Path
@@ -6,9 +9,11 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
+from urllib.parse import urldefrag, urljoin
 
 from live_wirezap_spider_discovery import (
-    CLIENT_ALIAS_WARNING, NOT_FOUND, PAGES, RECEIPT_HEADER, Site, compare_export, confirmed_client_alias, discovery_counts,
+    CLIENT_ALIAS_WARNING, FIELD_GUIDE, NOT_FOUND, PAGES, RECEIPT_HEADER, Site, compare_export,
+    confirmed_client_alias, discovery_counts, serving, without_appendix_link,
 )
 
 
@@ -18,9 +23,60 @@ class DiscoveryCountsTest(unittest.TestCase):
         request = Mock()
         lines = [f"GET {target} HTTP/1.1", f"Host: {host}", *headers, "", ""]
         request.makefile.return_value = BytesIO("\r\n".join(lines).encode("ascii"))
-        site = SimpleNamespace(visits=[], receipts={}, server_port=8000)
+        site = SimpleNamespace(visits=[], receipts={}, server_port=8000, pages=PAGES)
         Site(request, ("127.0.0.1", 12345), site)
         return site.visits
+
+    def test_field_notebook_positive_and_disconnected_editions_over_http(self):
+        class Links(HTMLParser):
+            def __init__(self, body, path):
+                super().__init__()
+                self.targets = set()
+                self.path = path
+                self.feed(body)
+
+            def handle_starttag(self, tag, attrs):
+                href = dict(attrs).get("href")
+                if tag == "a" and href:
+                    self.targets.add(urldefrag(urljoin(self.path, href)).url)
+
+        notebook = {"/field-notes/", "/field-notes/editions/winter-survey", "/field-notes/access/boardwalk"}
+        for connected in (True, False):
+            with self.subTest(connected=connected), ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
+                site.pages = FIELD_GUIDE if connected else without_appendix_link(FIELD_GUIDE)
+                site.visits, site.receipts = [], {}
+                bodies = {}
+                with serving(site):
+                    for path in site.pages:
+                        connection = HTTPConnection(*site.server_address, timeout=3)
+                        try:
+                            connection.request("GET", path)
+                            response = connection.getresponse()
+                            self.assertEqual(response.status, 200)
+                            bodies[path] = response.read().decode()
+                        finally:
+                            connection.close()
+                self.assertEqual(len(bodies), 8)
+                self.assertIn("FIELD-NOTES-WINTER-01", bodies["/field-notes/editions/winter-survey"])
+                graph = {path: Links(body, path).targets for path, body in bodies.items()}
+                self.assertEqual(graph["/field-notes/"], notebook - {"/field-notes/"})
+                self.assertEqual(graph["/appendix"], {"/field-notes/"})
+                self.assertEqual(graph["/chapter"], {"/appendix"} if connected else set())
+                outside = set(graph) - notebook - {"/appendix"}
+                self.assertEqual(set.union(*(graph[path] for path in outside)) & (notebook | {"/appendix"}),
+                                 {"/appendix"} if connected else set())
+        self.assertEqual(set(FIELD_GUIDE) - set(PAGES), notebook)
+
+    def test_notebook_counts_use_each_engines_evidence(self):
+        winter, boardwalk = "/field-notes/editions/winter-survey", "/field-notes/access/boardwalk"
+        visits = [("/field-notes/", "document"), (winter, "empty"), (boardwalk + "#surface", "document")]
+        for engine in ("spider", "spiderClient", "spiderAjax"):
+            with self.subTest(engine=engine):
+                result = discovery_counts(engine, visits, FIELD_GUIDE)
+                reached = {"/field-notes/", winter} if engine == "spider" else {"/field-notes/"}
+                self.assertEqual(result["expected"], 8)
+                self.assertEqual(set(result["field_notebook"]["reached"]), reached)
+                self.assertEqual(set(result["field_notebook"]["missing"]), {"/field-notes/", winter, boardwalk} - reached)
 
     def test_only_exact_fixture_urls_credit_the_declared_page(self):
         for target, host, expected in (
