@@ -20,6 +20,8 @@ WireZap reads a private assessment record and turns the evidence into a summary,
 - [Team reports and stable IDs](#team-reports-and-stable-ids)
 - [Compare two assessment runs](#compare-two-assessment-runs)
 - [Draft a finding for a teammate](#draft-a-finding-for-a-teammate)
+- [Record an analyst decision](#record-an-analyst-decision)
+- [Check the evidence for a saved decision](#check-the-evidence-for-a-saved-decision)
 - [Live loopback check](#live-loopback-check)
 - [Optional HAR fuzz check](#optional-har-fuzz-check)
 - [Optional comparison fuzz check](#optional-comparison-fuzz-check)
@@ -361,6 +363,15 @@ python3 -m tools.wirezap.draft assessment.json --finding "$finding_id" > issue-d
 
 The text names the finding and assessment, gives the rule, severity, recorded verdict and run coverage, and suggests what the reviewer should check. A negative verdict prompts review of the earlier evidence. By default the command writes the draft to standard output. Use `--share-to` for an external draft without the stable IDs. Both modes work locally. An incomplete run or inconclusive selected finding produces a draft and exit code 3. Code 0 means the selected evidence is determinate and the run coverage is complete. Code 1 means the input failed validation or the selected finding was absent. Argument errors return 2.
 
+To include an analyst decision in a team draft, select a numbered revision from your trusted private review directory. For example, this command includes the decision as it stood at revision 1. Add `--har capture.har` if the assessment used a capture.
+
+```sh
+python3 -m tools.wirezap.draft assessment.json --finding "$finding_id" \
+    --review "private-reviews/$finding_id.1.json"
+```
+
+The draft names the selected revision and its decision alongside the automated verdict. Coverage and verification still determine the exit code. WireZap checks the project, assessment, finding and exact bytes of each evidence file. Changing the recorded role, run or even JSON whitespace requires a fresh review for those bytes. A mismatch returns 1 before writing a draft. The author's name and free-text reason stay in the private history. Use `--review` for internal drafts and `--share-to` for recipient archives.
+
 ## Live loopback check
 
 With Java 17 or 21 available, run the local test against a Linux preview archive. Set `wirezap_archive` to its path and `wirezap_sha256` to the verified digest for that exact archive.
@@ -434,3 +445,25 @@ JSON
 Decisions are `confirmed`, `dismissed`, or `needs_review`. Read the numbered JSON files for that finding in revision order. Use zero for the first edit, then the last accepted revision number. Exit code 2 means a revision conflict. Read the accepted entry before resubmitting. Repeating an identical accepted edit returns its original revision. An interrupted process can leave a private temporary file. Only numbered entries are accepted decisions.
 
 Each entry identifies the project, assessment, finding, author and evidence digests. Retain the original assessment and HAR separately to revisit the evidence. The command leaves those inputs and automated verdicts intact. Review reasons may contain sensitive details. Keep the directory out of recipient exports.
+
+## Check the evidence for a saved decision
+
+Reopen a numbered review to see whether the original assessment and HTTP capture are still available. Supply their current paths even if the files have moved. Omit `--har` for a review that used only an assessment.
+
+```sh
+python3 -m tools.wirezap.review_evidence "private-reviews/$finding_id.1.json" \
+    --record assessment.json --har capture.har
+```
+
+The JSON output gives the revision, decision and a separate status for each input.
+
+| Status | Meaning |
+| --- | --- |
+| `matches` | The file matches the SHA-256 digest recorded when the reviewer saved the decision. |
+| `changed` | The bytes differ or exceed the size allowed for the original input. |
+| `missing` | The supplied path could not be found. |
+| `unreadable` | WireZap could not read the supplied path as a regular file. |
+| `not_supplied` | The review records a digest, but the command received no path to check. |
+| `not_recorded` | The review was saved without a HAR. |
+
+Exit 0 means every recorded input matches. Exit 3 preserves the historical decision in the output and identifies an evidence gap. Exit 1 indicates an invalid review, an unexpected capture or a command failure. The check reads the files without modifying the decision. It trusts the saved review and the permissions on its directory. People with write access to that directory can alter the stored decision and its digests.

@@ -1,12 +1,14 @@
 """Prepare a local issue draft for one finding in a recorded assessment."""
 
+import hashlib
 from pathlib import Path
 import sys
 
-from .output import write_stdout
 from .arguments import ReportArgumentParser
-from .assessment import read_har, read_input, read_record, report_from_record
+from .assessment import MAX_INPUT_BYTES, read_har, report_from_record
+from .json_input import decode_json, read_bytes
 from .output import write_stdout
+from .review_evidence import read_review
 from .sharing import add_share_option, publish_share
 
 
@@ -29,6 +31,10 @@ _OUTCOMES = {
 def draft_from_record(record, finding_id: str, *, har=None, redacted=False) -> tuple[str, bool]:
     """Return the draft and whether the selected evidence or run coverage is limited."""
     report = report_from_record(record, har=har)
+    return _draft_from_report(report, finding_id, redacted=redacted)
+
+
+def _draft_from_report(report, finding_id, *, redacted):
     finding = next((row for row in report["findings"] if row["finding_id"] == finding_id), None)
     if finding is None:
         raise ValueError("Finding absent from the assessment")
@@ -65,17 +71,37 @@ def main(argv=None):
         "--finding", required=True, metavar="ID", help="full finding ID from the local team report"
     )
     parser.add_argument("--har", type=Path, help="private HAR when required by the record")
+    parser.add_argument("--review", type=Path, help="include the decision from a matching numbered review")
     add_share_option(parser)
     args = parser.parse_args(argv)
+    if args.review is not None and args.share_to is not None:
+        parser.usage_error("--review is for a team draft and cannot be combined with --share-to.")
     try:
-        record = read_input(sys.stdin.buffer) if args.record is None else read_record(args.record)
+        if args.record is None:
+            raw = read_bytes(sys.stdin.buffer, MAX_INPUT_BYTES)
+        else:
+            with args.record.open("rb") as stream:
+                raw = read_bytes(stream, MAX_INPUT_BYTES)
+        record = decode_json(raw)
         har = read_har(args.har) if args.har is not None else None
-        draft, limited = draft_from_record(
-            record, args.finding, har=har, redacted=args.share_to is not None
-        )
+        report = report_from_record(record, har=har)
+        draft, limited = _draft_from_report(report, args.finding, redacted=args.share_to is not None)
+        if args.review is not None:
+            review = read_review(args.review)
+            expected = {
+                "project_id": record["project_id"],
+                "assessment_id": report["assessment_id"],
+                "finding_id": args.finding,
+                "assessment_sha256": hashlib.sha256(raw).hexdigest(),
+                "har_sha256": hashlib.sha256(har).hexdigest() if har is not None else None,
+            }
+            if any(review.get(key) != value for key, value in expected.items()):
+                print("The selected review does not match this finding and its evidence.", file=sys.stderr)
+                return 1
+            draft += f"\n\nAnalyst decision at revision {review['revision']}: {review['decision']}."
     except (OSError, ValueError, RecursionError, OverflowError):
         print(
-            "Could not prepare draft. Check the assessment, HAR and full finding ID.",
+            "Could not prepare draft. Check the assessment, HAR, finding ID and any selected review.",
             file=sys.stderr,
         )
         return 1

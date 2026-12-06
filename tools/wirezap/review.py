@@ -15,12 +15,11 @@ class RevisionConflict(ValueError):
     pass
 
 
-def append_review(directory, raw, finding_id, edit, har=None):
-    record = decode_json(raw)
-    report = report_from_record(record, har=har)
-    if not any(row["finding_id"] == finding_id for row in report["findings"]):
-        raise ValueError("Unknown finding")
-    if not isinstance(edit, dict) or set(edit) != {"author", "decision", "reason", "expected_revision"}:
+EDIT_FIELDS = ("author", "decision", "reason", "expected_revision")
+
+
+def validate_edit(edit):
+    if not isinstance(edit, dict) or set(edit) != set(EDIT_FIELDS):
         raise ValueError("Invalid review fields")
     validate_selector(edit["author"], "author")
     if edit["decision"] not in ("confirmed", "dismissed", "needs_review"):
@@ -31,6 +30,15 @@ def append_review(directory, raw, finding_id, edit, har=None):
     previous = edit["expected_revision"]
     if type(previous) is not int or not 0 <= previous < 1_000_000_000:
         raise ValueError("Invalid revision")
+
+
+def append_review(directory, raw, finding_id, edit, har=None):
+    record = decode_json(raw)
+    report = report_from_record(record, har=har)
+    if not any(row["finding_id"] == finding_id for row in report["findings"]):
+        raise ValueError("Unknown finding")
+    validate_edit(edit)
+    previous = edit["expected_revision"]
     if previous and not (directory / f"{finding_id}.{previous}.json").is_file():
         raise RevisionConflict()
     revision = previous + 1

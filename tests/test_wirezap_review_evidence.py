@@ -1,0 +1,200 @@
+import copy
+import hashlib
+import itertools
+import json
+import os
+from pathlib import Path
+import random
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from test_wirezap_cli import ROOT, assessment
+from test_wirezap_comparison import bind
+from test_wirezap_draft import run_draft
+from test_wirezap_har import archive, entry, record_for
+from tools.wirezap.assessment import MAX_INPUT_BYTES, report_from_record
+from tools.wirezap.review import append_review
+from tools.wirezap.review_evidence import evidence_status, read_review
+
+
+class ReviewEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.record_path = self.folder / "private-assessment-canary"
+        self.har_path = self.folder / "private-capture-canary"
+        self.edit = {"decision": "dismissed", "reason": "private-reason-canary",
+                     "author": "private-author-canary", "expected_revision": 0}
+
+    def save(self, record, har=None):
+        self.raw = json.dumps(record).encode()
+        self.finding = report_from_record(record, har=har)["findings"][0]["finding_id"]
+        self.file = self.folder / f"{self.finding}.1.json"
+        self.record_path.write_bytes(self.raw)
+        if har is not None:
+            self.har_path.write_bytes(har)
+        append_review(self.folder, self.raw, self.finding, self.edit, har)
+
+    def inspect(self, *args):
+        return subprocess.run([sys.executable, "-m", "tools.wirezap.review_evidence",
+                               self.file, *args], cwd=ROOT, capture_output=True, timeout=5)
+
+    def draft(self, raw, *args):
+        return run_draft(raw, "--finding", self.finding, "--review", self.file, *args)
+
+    def test_reopening_all_pairs_of_assessment_and_capture_states(self):
+        har = archive(entry())
+        self.save(record_for(har), har)
+        original = self.file.read_bytes()
+        changed = self.folder / "private-changed-canary"
+        changed.write_bytes(b"changed")
+        for_record = {"matches": self.record_path, "changed": changed, "unreadable": self.folder,
+                      "missing": self.folder / "private-lost-canary", "not_supplied": None}
+        for_har = {**for_record, "matches": self.har_path}
+        for (a, record), (b, capture) in itertools.product(for_record.items(), for_har.items()):
+            with self.subTest(assessment=a, har=b):
+                args = []
+                if record:
+                    args.extend(["--record", record])
+                if capture:
+                    args.extend(["--har", capture])
+                result = self.inspect(*args)
+                self.assertEqual(result.returncode, 0 if a == b == "matches" else 3, result.stderr)
+                self.assertEqual(result.stderr, b"")
+                self.assertEqual(json.loads(result.stdout), {
+                    "schema_version": 1, "revision": 1, "decision": "dismissed",
+                    "evidence": {"assessment": a, "har": b},
+                })
+        self.record_path.unlink()
+        self.har_path.unlink()
+        result = self.inspect("--record", self.record_path, "--har", self.har_path)
+        self.assertEqual(json.loads(result.stdout)["evidence"], {"assessment": "missing", "har": "missing"})
+        self.assertEqual(self.file.read_bytes(), original)
+
+    def test_manual_review_oversize_evidence_and_unexpected_capture(self):
+        self.save(assessment())
+        result = self.inspect("--record", self.record_path)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)["evidence"]["har"], "not_recorded")
+        self.record_path.write_bytes(b" " * (MAX_INPUT_BYTES + 1))
+        result = self.inspect("--record", self.record_path)
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(json.loads(result.stdout)["evidence"]["assessment"], "changed")
+        result = self.inspect("--har", self.har_path)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertNotIn(b"canary", result.stderr)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires named pipes")
+    def test_evidence_and_review_named_pipes_return_without_waiting_for_a_writer(self):
+        self.save(assessment())
+        self.record_path.unlink()
+        os.mkfifo(self.record_path)
+        result = self.inspect("--record", self.record_path)
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(json.loads(result.stdout)["evidence"]["assessment"], "unreadable")
+        self.file.unlink()
+        os.mkfifo(self.file)
+        self.assertEqual(self.inspect().returncode, 1)
+
+    def test_bad_history_is_refused_before_output(self):
+        self.save(assessment())
+        saved = self.file.read_bytes()
+        valid = json.loads(saved)
+        for key, bad in (("schema_version", True), ("revision", True), ("revision", 2),
+                         ("expected_revision", False), ("expected_revision", -1),
+                         ("decision", []), ("decision", "<private-canary>"), ("reason", " "),
+                         ("assessment_sha256", [1]), ("har_sha256", None),
+                         ("assessment_id", "other"), ("finding_id", "wz1-" + "e" * 64),
+                         ("project_id", {}), ("author", []), ("unknown", None)):
+            with self.subTest(field=key, bad=bad):
+                self.file.write_text(json.dumps({**valid, key: bad}), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    read_review(self.file)
+        for raw in (b"[" * 2000, b"[]", b"\xff", b" " * 65537,
+                    saved.replace(b'"revision": 1', b'"revision": 2, "revision": 1')):
+            self.file.write_bytes(raw)
+            result = self.inspect("--record", self.record_path)
+            self.assertEqual((result.returncode, result.stdout), (1, b""))
+            self.assertNotIn(b"canary", result.stderr)
+            self.assertNotIn(b"Traceback", result.stderr)
+        self.file = self.folder / ".wirezap-temporary"
+        self.file.write_bytes(saved)
+        self.assertEqual(self.inspect().returncode, 1)
+
+    def test_team_draft_binds_role_run_finding_and_exact_bytes(self):
+        record = assessment()
+        record["comparison_context"] = {"role_id": "billing", "environment_id": "qa", "policy_id": "p"}
+        self.save(record)
+        baseline = self.draft(self.raw)
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertIn(b"checks reproduced the finding", baseline.stdout)
+        self.assertIn(b"Analyst decision at revision 1: dismissed.", baseline.stdout)
+        self.assertNotIn(b"canary", baseline.stdout)
+        changed_role = copy.deepcopy(record)
+        changed_role["comparison_context"]["role_id"] = "operator"
+        other_run = bind(copy.deepcopy(record), run_id="other-run")
+        for candidate in (changed_role, other_run):
+            self.assertEqual(report_from_record(candidate)["findings"][0]["finding_id"], self.finding)
+        for raw in (json.dumps(changed_role).encode(), json.dumps(other_run).encode(), self.raw + b" "):
+            result = self.draft(raw)
+            self.assertEqual((result.returncode, result.stdout), (1, b""))
+            self.assertNotIn(b"canary", result.stderr)
+        other_finding = {**record["findings"][0], "route_id": "different"}
+        record["findings"].append(other_finding)
+        self.file.unlink()
+        self.save(record)
+        other_id = report_from_record(record)["findings"][1]["finding_id"]
+        result = run_draft(self.raw, "--finding", other_id, "--review", self.file)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+
+    def test_selected_revision_keeps_automated_limits_and_private_fields_out_of_exports(self):
+        har = archive(entry())
+        record = record_for(har)
+        record["findings"][0]["evidence_checks"]["rule_executed"] = False
+        self.save(record, har)
+        first = self.file
+        second_edit = {**self.edit, "expected_revision": 1, "decision": "confirmed"}
+        append_review(self.folder, self.raw, self.finding, second_edit, har)
+        for revision, decision in ((1, "dismissed"), (2, "confirmed")):
+            self.file = self.folder / f"{self.finding}.{revision}.json"
+            result = self.draft(b"", self.record_path, "--har", self.har_path)
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertIn(b"checks were inconclusive", result.stdout)
+            self.assertIn(f"revision {revision}: {decision}.".encode(), result.stdout)
+            self.assertNotIn(b"canary", result.stdout)
+        self.file = first
+        result = self.draft(self.raw, "--har", self.har_path, "--share-to", self.folder)
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+        self.assertFalse(list(self.folder.glob("*.zip")))
+        saved = json.loads(first.read_bytes())
+        for key, wrong in (("har_sha256", "f" * 64), ("assessment_id", "wza1-" + "f" * 64),
+                           ("project_id", "other")):
+            first.write_text(json.dumps({**saved, key: wrong}), encoding="utf-8")
+            result = self.draft(self.raw, "--har", self.har_path)
+            self.assertEqual((result.returncode, result.stdout), (1, b""))
+        del saved["har_sha256"]
+        first.write_text(json.dumps(saved), encoding="utf-8")
+        self.assertEqual(self.draft(self.raw, "--har", self.har_path).returncode, 1)
+
+    def test_largest_legacy_reason_round_trips_without_exposure(self):
+        self.edit["reason"] = "\U0001f512" * 4096
+        self.save(assessment())
+        result = self.inspect("--record", self.record_path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(len(result.stdout), 256)
+        self.assertEqual(self.draft(self.raw).returncode, 0)
+
+    def test_seeded_binary_retention_checks_against_byte_equality(self):
+        rng = random.Random(4729)
+        for index in range(1024):
+            original = rng.randbytes(rng.randrange(1, 1025))
+            offset = rng.randrange(len(original))
+            candidates = (original, original[:offset], original + b"\x00",
+                          original[:offset] + bytes([original[offset] ^ 1]) + original[offset+1:])
+            supplied = candidates[index % len(candidates)]
+            self.har_path.write_bytes(supplied)
+            actual = evidence_status(self.har_path, hashlib.sha256(original).hexdigest(), 1024)
+            self.assertEqual(actual, "matches" if supplied == original else "changed", index)
