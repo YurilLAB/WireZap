@@ -1,5 +1,7 @@
 # WireZap
 
+<p align="center"><img src="docs/images/wirezap-logo.png" width="600" alt="WireZap logo"></p>
+
 WireZap is YurilLAB’s fork of the Zed Attack Proxy for inspecting web and API traffic. It combines a desktop proxy and a pinned set of add-ons with tools for answering two questions after an assessment: which parts of the application did we actually reach, and what evidence can we share with the team?
 
 ## Run the desktop
