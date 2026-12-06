@@ -1,4 +1,5 @@
 from contextlib import contextmanager, redirect_stdout
+from copy import deepcopy
 from io import StringIO
 import json
 from pathlib import Path
@@ -55,6 +56,64 @@ class ReadingQualificationTest(unittest.TestCase):
 
 
 class ReadingRoundTest(unittest.TestCase):
+    def test_summary_rejects_contradictions_before_printing_either_round(self):
+        round_score = benchmark.score_reading(example())
+        changes = [
+            (("completed_runs",), 5),
+            (("lanes", "baseline", "successful_leaf_gets"), 10),
+            (("lanes", "handoff", "engines", "spiderAjax", "successful_leaf_gets"), 0),
+            (("lanes", "handoff", "engines", "spiderAjax", "inherited"), []),
+            (("lanes", "handoff", "engines", "spiderAjax", "completed"), 1),
+            (("comparison", "equal_verified_routes"), False),
+            (("comparison", "successful_leaf_gets_saved"), 7),
+            (("comparison", "cross_engine_revisits_saved"), 7),
+        ]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "score.json"
+            for fields, value in changes:
+                with self.subTest(fields=fields):
+                    second = deepcopy(round_score)
+                    target = second
+                    for field in fields[:-1]:
+                        target = target[field]
+                    target[fields[-1]] = value
+                    path.write_text(json.dumps({"schema_version": 1, "rounds": [round_score, second], "passed": True}))
+                    output = StringIO()
+                    with redirect_stdout(output), self.assertRaises(ValueError):
+                        benchmark.summarize(path)
+                    self.assertEqual(output.getvalue(), "")
+
+    def test_summary_requires_both_rounds_and_agreement_with_the_pass_flag(self):
+        complete = benchmark.score_reading(example())
+        incomplete = benchmark.score_reading({})
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "score.json"
+            for rounds, passed in (
+                ([], True), ([complete], True), ([complete] * 3, True), ([complete] * 2, False),
+                ([complete] * 2, 1), ([complete, incomplete], True),
+            ):
+                with self.subTest(count=len(rounds), passed=repr(passed)):
+                    path.write_text(json.dumps({"schema_version": 1, "rounds": rounds, "passed": passed}))
+                    output = StringIO()
+                    with redirect_stdout(output), self.assertRaises(ValueError):
+                        benchmark.summarize(path)
+                    self.assertEqual(output.getvalue(), "")
+
+    def test_summary_preserves_coverage_shortfall_and_negative_savings(self):
+        records = example()
+        records["handoff", "spiderClient"]["successful_gets"]["release-notes"] = 9
+        negative = benchmark.score_reading(records)
+        records["handoff", "spiderClient"].update(verified=set(), successful_gets={})
+        shortfall = benchmark.score_reading(records)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "score.json"
+            path.write_text(json.dumps({"schema_version": 1, "rounds": [negative, shortfall], "passed": False}))
+            output = StringIO()
+            with redirect_stdout(output):
+                benchmark.summarize(path)
+            self.assertIn("| 1 | 9 | 11 | -2 | 6 |", output.getvalue())
+            self.assertIn("| 2 | — | — | Incomplete | — |", output.getvalue())
+
     def test_complete_and_interrupted_rounds_persist_distinct_summary_results(self):
         def normal(number, installation, native_installation, firefox, runs):
             runs.update(example())

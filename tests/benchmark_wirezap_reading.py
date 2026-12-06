@@ -16,8 +16,11 @@ from evidence_wirezap_site_pair import EvidenceError, verified_observations
 from fixture_wirezap_reading import LEAF_IDS, reading_body, reading_index, reading_site
 from fixture_wirezap_site_pair import ROUTES
 from live_wirezap_spider_discovery import fixture_spider_job, launch_fixture_plan, terminate_run
-from score_wirezap_reading import ORDER, score_reading
+from score_wirezap_reading import ORDER, score_reading, validate_reading_round
 from tools.wirezap.json_input import decode_json, read_bytes
+
+
+ROUND_COUNT = 2
 
 
 def qualify_readings(capture_path, site, arrivals):
@@ -87,10 +90,17 @@ def run_round(round_number, installation, native_installation, firefox, runs):
                               "status": observation["status"], **trace}), flush=True)
 
 
+def _passed_reading(rounds):
+    return len(rounds) == ROUND_COUNT and all(
+        r["comparison"].get("successful_leaf_gets_saved", 0) > 0
+        and r["comparison"].get("cross_engine_revisits_saved", 0) > 0 for r in rounds
+    )
+
+
 def measure(args):
     if os.environ.get("WIREZAP_LOOPBACK_NETNS") != os.readlink("/proc/self/ns/net"):
         raise SystemExit("Run the reading fixture through tests/with_loopback_only.py.")
-    runs = [{}, {}]
+    runs = [{} for _ in range(ROUND_COUNT)]
     interrupted = 0
     with args.output.open("x", encoding="utf-8") as output:
         try:
@@ -100,8 +110,7 @@ def measure(args):
         except KeyboardInterrupt as error:
             interrupted = 143 if error.args == (signal.SIGTERM,) else 130
         rounds = [score_reading(observations) for observations in runs]
-        passed = all(r["comparison"].get("successful_leaf_gets_saved", 0) > 0
-                     and r["comparison"].get("cross_engine_revisits_saved", 0) > 0 for r in rounds)
+        passed = _passed_reading(rounds)
         report = {"schema_version": 1, "rounds": rounds, "passed": passed}
         json.dump(report, output, indent=2, sort_keys=True)
         output.write("\n")
@@ -112,17 +121,24 @@ def measure(args):
 def summarize(path):
     with path.open("rb") as stream:
         report = decode_json(read_bytes(stream, 1024 * 1024))
+    if not isinstance(report, dict) or type(report.get("schema_version")) is not int or report["schema_version"] != 1:
+        raise ValueError("Unknown reading score format")
+    rounds = report.get("rounds")
+    if not isinstance(rounds, list) or len(rounds) != ROUND_COUNT:
+        raise ValueError(f"Reading benchmark requires {ROUND_COUNT} rounds")
+    for result in rounds:
+        validate_reading_round(result)
+    if report.get("passed") is not _passed_reading(rounds):
+        raise ValueError("Recorded pass flag disagrees with reading benchmark acceptance")
     print("### Three-spider reading handoff\n")
     print("| Round | Independent page GETs | Handoff page GETs | GETs saved | Cross-engine revisits saved |")
     print("| --- | ---: | ---: | ---: | ---: |")
-    for index, result in enumerate(report["rounds"], 1):
+    for index, result in enumerate(rounds, 1):
         comparison = result["comparison"]
         if comparison["status"] == "complete":
             counts = [result["lanes"][lane]["successful_leaf_gets"] for lane in ("baseline", "handoff")]
             counts.append(comparison["successful_leaf_gets_saved"])
             counts.append(comparison["cross_engine_revisits_saved"])
-            if any(type(value) is not int for value in counts):
-                raise ValueError("Invalid reading score counts")
             print(f"| {index} | {counts[0]} | {counts[1]} | {counts[2]} | {counts[3]} |")
         else:
             print(f"| {index} | — | — | Incomplete | — |")
@@ -140,7 +156,11 @@ def main():
     commands.add_parser("summarize").add_argument("score", type=Path)
     args = parser.parse_args()
     if args.command == "summarize":
-        summarize(args.score)
+        try:
+            summarize(args.score)
+        except (OSError, ValueError, RecursionError) as error:
+            print(f"Could not summarize the reading benchmark: {error}", file=sys.stderr)
+            return 1
         return 0
     return measure(args)
 

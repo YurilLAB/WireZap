@@ -45,7 +45,7 @@ The first fork bundle was validated at `3a1fd80`. Commit `4d158f4` added the Lin
 
 | Check | Status | Evidence required |
 | --- | --- | --- |
-| Packaged desktop and browser startup with outbound isolation | Pending | Extend the successful daemon-only namespace check to the packaged desktop/browser workflow. |
+| Integrated desktop and browser startup with outbound isolation | Pending | Daemon and headless packaged browser fixtures have run under Linux network isolation. Opening the desktop UI, launching its browser and verifying the extension in the same session remains open. |
 | Real mail-client composition | Pending | Open a saved draft in a named Windows and macOS mail client, check its addressing fields, inspect the attachment, and close without sending. The automated checks exercise native file transfer and parse the draft. |
 | First-run privacy during desktop report review | In progress | Fresh profiles start with usage telemetry disabled. Existing preferences, explicit opt-in and startup flags were checked through a normal Linux desktop shutdown. Update and news requests have separate controls. Windows and macOS validation remains open. [Desktop privacy](desktop-privacy.md) |
 | Packaged authenticated Client Spider | In progress | Record a browser launch and extension handshake, prove the expected start and role-specific routes, and verify completion reasons against fixture behavior. |
@@ -98,6 +98,7 @@ The HAR intake changes passed 53 unit and CLI tests before private diagnostics w
 
 | Check | Status | Scope and result |
 | --- | --- | --- |
+| Two-origin museum navigation | Tested and validated | A scripted Firefox visitor reached 16 of 16 public pages and 15 after the publisher removed one object link. Neither visit requested the unlinked brochure. [Museum controls and packaged measurements](browser-evidence-plan.md#museum-coverage-and-shared-session-history) |
 | Hosted CI for the evidence and handoff changes | Tested and validated | GitHub Actions passed the changes in `c66a4ff`. Java 17 ran the offline suite, checked the packaged archive, and passed the new isolated HTTP evidence fixture. Both Java 17 and Java 21 passed the build, checks and GUI tests. CodeQL passed for Java, JavaScript and Python. [Java CI](https://github.com/YurilLAB/WireZap/actions/runs/47478957149), [CodeQL](https://github.com/YurilLAB/WireZap/actions/runs/47478957188) |
 | Evidence, comparison and draft CLI regressions | Tested and validated | 113 offline unit and CLI tests passed. An independent 216-case check varied the choice of finding, verdict, severity, order and readiness. Synthetic markers and the other finding's ID stayed out of the selected draft. |
 | Fuzz tests of captured evidence and reports | Tested and validated | Atheris ran 250,000 inputs each for raw HAR, structured HAR, assessment comparison and issue draft. A second pass ran 100,000 per target with different seeds. The four targets processed 1.4 million inputs in total. In a separate sensitivity check, the targets detected all 14 deliberately changed behaviors. These results measure the evidence tools on their test inputs. |

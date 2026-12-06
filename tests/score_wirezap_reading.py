@@ -1,5 +1,7 @@
 """Score independent and shared reading lists against successful origin requests."""
 
+import json
+
 from fixture_wirezap_reading import LEAF_IDS
 
 
@@ -16,7 +18,26 @@ def _leaf_set(value):
     return set(value)
 
 
-def _score_lane(lane, runs):
+def _observed_requests(attempt, verified):
+    counts = attempt.get("successful_gets")
+    if not isinstance(counts, dict) or any(
+        leaf not in LEAVES or type(count) is not int or count < 0 for leaf, count in counts.items()
+    ):
+        raise ValueError("Invalid successful fixture GET counts")
+    if verified != {leaf for leaf, count in counts.items() if count > 0}:
+        raise ValueError("Verified leaves must match positive successful GET counts")
+    return sum(counts.values())
+
+
+def _recorded_requests(row, verified):
+    # Version 1 stores the verified leaf IDs and their combined request count.
+    count = row.get("successful_leaf_gets")
+    if type(count) is not int or count < len(verified) or (not verified and count != 0):
+        raise ValueError("Recorded GET count disagrees with the verified leaves")
+    return count
+
+
+def _score_lane(lane, runs, count_requests):
     engines = {}
     prior_verified = set()
     all_inherited = set()
@@ -45,16 +66,8 @@ def _score_lane(lane, runs):
             continue
 
         verified = _leaf_set(attempt.get("verified"))
-        counts = attempt.get("successful_gets")
-        if not isinstance(counts, dict) or any(
-            leaf not in LEAVES or type(count) is not int or count < 0 for leaf, count in counts.items()
-        ):
-            raise ValueError("Invalid successful fixture GET counts")
-        requested = {leaf for leaf, count in counts.items() if count > 0}
-        if verified != requested:
-            raise ValueError("Verified leaves must match positive successful GET counts")
-        requests = sum(counts.values())
-        duplicates = requests - len(requested)
+        requests = count_requests(attempt, verified)
+        duplicates = requests - len(verified)
         # After a missing predecessor the local counts remain valid. The earlier
         # traffic and verified leaves for a whole-lane marginal count are unknown.
         prefix_complete = completed_runs == index
@@ -84,12 +97,11 @@ def _score_lane(lane, runs):
     return lane_result
 
 
-def score_reading(runs):
-    """Compare only two complete lanes with the entire declared inventory verified."""
+def _score_round(runs, count_requests):
     planned = {(lane, engine) for lane in LANES for engine in ORDER}
     if not isinstance(runs, dict) or runs.keys() - planned:
         raise ValueError("Unknown reading fixture run")
-    lanes = {lane: _score_lane(lane, runs) for lane in LANES}
+    lanes = {lane: _score_lane(lane, runs, count_requests) for lane in LANES}
     completed = sum(result["completed_runs"] for result in lanes.values())
     if completed < len(planned):
         comparison = {"status": "incomplete", "reason": "missing_run_evidence"}
@@ -102,3 +114,29 @@ def score_reading(runs):
     return {"status": "complete" if completed == len(planned) else "incomplete",
             "planned_runs": len(planned), "completed_runs": completed, "lanes": lanes,
             "comparison": comparison}
+
+
+def score_reading(runs):
+    """Compare only two complete lanes with the entire declared inventory verified."""
+    return _score_round(runs, _observed_requests)
+
+
+def validate_reading_round(result):
+    """Recompute the version 1 score from the measurements retained per engine."""
+    runs = {}
+    try:
+        for lane in LANES:
+            for engine in ORDER:
+                row = result["lanes"][lane]["engines"][engine]
+                if row["status"] != "missing":
+                    attempt = row.copy()
+                    if attempt["inherited"] is None:
+                        del attempt["inherited"]
+                    runs[lane, engine] = attempt
+    except (KeyError, TypeError):
+        raise ValueError("Missing reading measurements") from None
+    scored = _score_round(runs, _recorded_requests)
+    # JSON distinguishes booleans and floats from integer counts. Python's
+    # container equality would allow true or 1.0 to stand in for one request.
+    if json.dumps(result, sort_keys=True) != json.dumps(scored, sort_keys=True):
+        raise ValueError("Recorded reading score disagrees with engine measurements")
