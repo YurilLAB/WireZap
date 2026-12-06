@@ -3,7 +3,6 @@
 import base64
 from hashlib import sha256
 from itertools import combinations
-import re
 import unittest
 from urllib.parse import urljoin
 
@@ -33,7 +32,8 @@ class ReadingFixtureTest(unittest.TestCase):
                     self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
                     self.assertIn(b"<title>Reading room</title>", body)
                     self.assertIn(b'<nav aria-label="Reading list">', body)
-                    tags = [(tag, dict(attrs)) for tag, attrs in Structure(body).elements]
+                    structure = Structure(body)
+                    tags = [(tag, dict(attrs)) for tag, attrs in structure.elements]
                     anchors = [urljoin("/", attrs["href"]) for tag, attrs in tags if tag == "a"]
                     self.assertCountEqual(anchors, [PATHS[k] for k in ("archive", "guide") if k not in completed])
 
@@ -48,7 +48,7 @@ class ReadingFixtureTest(unittest.TestCase):
                     if "archive" not in completed:
                         self.assertRegex(body, b'<details><summary>[^<]+</summary><a href="guide/topics/archive">')
                     self.assertEqual(sum(tag == "button" for tag, _ in tags), int("release-notes" not in completed))
-                    scripts = re.findall(b"<script>(.*?)</script>", body)
+                    scripts = structure.inline_sources["script"]
                     if "release-notes" in completed:
                         self.assertEqual(scripts, [])
                         self.assertNotIn("script-src", headers["Content-Security-Policy"])

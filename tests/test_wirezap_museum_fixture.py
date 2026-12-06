@@ -62,10 +62,10 @@ class MuseumFixtureTest(unittest.TestCase):
                     self.assertIn(b'<html lang="en">', body)
                     self.assertEqual(len(re.findall(b"<h1>([^<]+)</h1>", body)), 1)
                     self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
-                    scripts = re.findall(b'<script>(.*?)</script>', body, flags=re.S)
-                    self.assertEqual(len(scripts), int(route in ("whats-on", "collection-stories")))
-                    for script in scripts + re.findall(b'<style>(.*?)</style>', body, flags=re.S):
-                        digest = base64.b64encode(sha256(script).digest()).decode()
+                    sources = Structure(body).inline_sources
+                    self.assertEqual(len(sources["script"]), int(route in ("whats-on", "collection-stories")))
+                    for source in sources["script"] + sources["style"]:
+                        digest = base64.b64encode(sha256(source).digest()).decode()
                         self.assertIn(f"'sha256-{digest}'", headers["Content-Security-Policy"])
                     receipts[headers[RECEIPT_HEADER]] = (origin, path, sha256(body).hexdigest())
                 self.assertEqual(len(receipts), len(ROUTES))

@@ -704,14 +704,25 @@ class SessionStructureUnitTest {
                     is(equalTo("https://www.example.com/ccc (aa)(" + label + ")")));
         }
 
-        @Test
-        void shouldKeepHeaderlessFormParameterNames() throws URIException {
-            HttpMessage msg =
-                    getPostMsg("https://www.example.com/ccc", "aa=bb", "[filter]=tag", null);
+        @ParameterizedTest
+        @CsvSource(
+                delimiter = '|',
+                value = {
+                    "[filter]=tag|[filter]",
+                    "[]=tag|[]",
+                    "[city][district]=value|[city][district]",
+                    "[city%2Ename]=value=extra|[city.name]",
+                    "[city/town]=value|{...}",
+                    "[city=town]=value|{...}",
+                    "[city]suffix=value|{...}",
+                    "[city-name|{...}"
+                })
+        void shouldKeepHeaderlessFormParameterNames(String body, String label) throws URIException {
+            HttpMessage msg = getPostMsg("https://www.example.com/ccc", "aa=bb", body, null);
 
             assertThat(
                     SessionStructure.getNodeName(model, msg),
-                    is(equalTo("https://www.example.com/ccc (aa)([filter])")));
+                    is(equalTo("https://www.example.com/ccc (aa)(" + label + ")")));
         }
 
         @ParameterizedTest

@@ -34,13 +34,35 @@ class Structure(HTMLParser):
     def __init__(self, body):
         super().__init__()
         self.elements = []
-        self.feed(body.decode())
+        self.inline_sources = {"script": [], "style": []}
+        self._raw_tag = None
+        self.feed(body.decode("utf-8"))
+        self.close()
 
     def handle_starttag(self, tag, attrs):
         self.elements.append((tag, attrs))
+        if tag in self.inline_sources:
+            self._raw_tag = tag
+            self.inline_sources[tag].append(b"")
+
+    def handle_data(self, data):
+        if self._raw_tag:
+            self.inline_sources[self._raw_tag][-1] += data.encode("utf-8")
+
+    def handle_endtag(self, tag):
+        if tag == self._raw_tag:
+            self._raw_tag = None
 
 
 class SitePairTest(unittest.TestCase):
+    def test_script_and_style_sources_keep_exact_bytes_and_ignore_comments_and_escaped_markup(self):
+        script = 'const title = "Café &amp;";\nif (1 < 2) log(title);'.encode()
+        style = b".poster::after { content: '&amp;'; }"
+        body = (b"<!-- <script>ignored</script> -->&lt;script&gt;ignored&lt;/script&gt;"
+                b'<ScRiPt type="module">' + script + b"</sCrIpT>outside"
+                b'<STYLE media="screen">' + style + b"</STyle><script></script>")
+        self.assertEqual(Structure(body).inline_sources, {"script": [script, b""], "style": [style]})
+
     def test_guest_redirects_demo_session_and_site_isolation(self):
         with site_pair("good") as good, site_pair("bad") as bad:
             for protected in ("/dashboard", "/dashboard/activity"):

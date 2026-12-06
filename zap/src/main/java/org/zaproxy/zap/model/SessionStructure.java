@@ -60,8 +60,6 @@ public class SessionStructure {
     static final int MAX_BODY_STRUCTURE_BYTES = 16 * 1024;
     private static final Pattern JSON_NUMBER =
             Pattern.compile("-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
-    private static final Pattern BRACKETED_FORM_KEY =
-            Pattern.compile("\\[[\\p{L}\\p{N}_%.~+\\[\\]-]*\\]=");
 
     public static final String DATA_DRIVEN_NODE_PREFIX = "\u00AB";
     public static final String DATA_DRIVEN_NODE_POSTFIX = "\u00BB";
@@ -758,7 +756,7 @@ public class SessionStructure {
             trimmed = trimmed.substring(1).stripLeading();
         }
         if (trimmed.startsWith("{")
-                || (trimmed.startsWith("[") && !BRACKETED_FORM_KEY.matcher(trimmed).lookingAt())
+                || (trimmed.startsWith("[") && !startsWithBracketedFormKey(trimmed))
                 || trimmed.startsWith("\"")
                 || trimmed.startsWith("'")
                 || trimmed.startsWith("/*")
@@ -804,6 +802,25 @@ public class SessionStructure {
             return "<...>";
         }
         return null;
+    }
+
+    /** Check the leading form key of a body that starts with an opening bracket. */
+    private static boolean startsWithBracketedFormKey(String body) {
+        for (int i = 1; i < body.length(); ) {
+            int c = body.codePointAt(i);
+            if (c == '=') {
+                return body.charAt(i - 1) == ']';
+            }
+            int type = Character.getType(c);
+            if (!Character.isLetterOrDigit(c)
+                    && type != Character.LETTER_NUMBER
+                    && type != Character.OTHER_NUMBER
+                    && "_%.~+[]-".indexOf(c) < 0) {
+                return false;
+            }
+            i += Character.charCount(c);
+        }
+        return false;
     }
 
     private static String getQueryParamString(List<NameValuePair> list, boolean isUrlWithPostData) {
