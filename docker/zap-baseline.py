@@ -42,17 +42,20 @@
 # You can also add your own messages for the rules by appending them after a tab
 # at the end of each line.
 
+from contextlib import ExitStack
 import getopt
 import json
 import logging
 import os
 import os.path
+import subprocess
 import sys
 import time
 import yaml
 from datetime import datetime
 from pathlib import Path
 from shutil import copyfile
+from tempfile import TemporaryDirectory
 from zapv2 import ZAPv2
 from zap_common import *
 
@@ -79,7 +82,7 @@ def usage():
     print('Options:')
     print('    -h                print this help message')
     print('    -c config_file    config file to use to INFO, IGNORE or FAIL warnings')
-    print('    -u config_url     URL of config file to use to INFO, IGNORE or FAIL warnings')
+    print('    -u config_url     final HTTP(S) rule config URL (no redirects, 1 MiB, 30 seconds)')
     print('    -g gen_file       generate default config file (all rules set to WARN)')
     print('    -m mins           the number of minutes to spider for (default 1)')
     print('    -r report_html    file to write the full ZAP HTML report')
@@ -92,9 +95,10 @@ def usage():
     print('    -D secs           delay in seconds to wait for passive scanning ')
     print('    -i                default rules not in the config file to INFO')
     print('    -I                do not return failure on warning')
-    print('    -j                use the modern spider in addition to the traditional one (default: Ajax spider)')
+    print('    -j                use the modern spider in addition to the traditional one (default: Client spider)')
     print('    -l level          minimum level to show: PASS, IGNORE, INFO, WARN or FAIL, use with -s to hide example URLs')
-    print('    -n context_file   context file which will be loaded prior to spidering the target')
+    print('    -n context_file   load a context and start at the supplied target path')
+    print('                      without a context, the legacy scan starts at the site root')
     print('    -p progress_file  progress file which specifies issues that are being addressed')
     print('    -s                short output format - dont show PASSes or example URLs')
     print('    -T mins           max time in minutes to wait for ZAP to start and the passive scan to run')
@@ -229,10 +233,37 @@ def add_af_unsupported(af_supported, no_af_reason, af_unsupported_opts, opt, rea
         no_af_reason = reason
     return af_supported, no_af_reason
 
+
+def af_summary_exit_code(summary_file, ignore_warn):
+    try:
+        with open(summary_file) as stream:
+            counts = json.load(stream)
+        if not isinstance(counts, dict) or any(
+                type(counts.get(key)) is not int or counts[key] < 0 for key in ('fail', 'warn', 'pass')):
+            raise ValueError('Invalid summary counts')
+    except (OSError, ValueError):
+        logging.warning('Failed to read the current Automation Framework summary')
+        return 3
+
+    if counts['fail']:
+        return 1
+    if counts['warn'] and not ignore_warn:
+        return 2
+    if counts['pass']:
+        return 0
+    return 3
+
+
 def main(argv):
+    with ExitStack() as resources, packaged_api_session() as api_key:
+        return _run(argv, resources, api_key)
+
+
+def _run(argv, resources, api_key):
     global min_level
     global in_progress_issues
     cid = ''
+    ajax_process = None
     context_file = ''
     progress_file = ''
     config_file = ''
@@ -251,7 +282,7 @@ def main(argv):
     ajax = False
     ajax_spider = False
     base_dir = ''
-    zap_ip = 'localhost'
+    zap_ip = '127.0.0.1'
     zap_options = ''
     delay = 0
     timeout = 0
@@ -410,15 +441,10 @@ def main(argv):
                 logging.warning("Failed to load config file " + config_file + " " + str(e))
                 sys.exit(3)
     elif config_url:
-        # load config file from url
         try:
-            config_data = urlopen(config_url).read().decode('UTF-8').splitlines()
-            load_config(config_data, config_dict, config_msg, out_of_scope_dict)
-        except ValueError as e:
-            logging.warning("Failed to read configs from " + config_url + " " + str(e))
-            sys.exit(3)
-        except:
-            logging.warning('Failed to read configs from ' + config_url)
+            load_remote_config(config_url, config_dict, config_msg, out_of_scope_dict)
+        except RuleConfigError as error:
+            logging.warning('%s', error)
             sys.exit(3)
 
     if progress_file:
@@ -461,59 +487,44 @@ def main(argv):
         if use_af and af_supported:
             print('Using the Automation Framework')
 
-            # Generate the yaml file
-            home_dir = str(Path.home())
-            yaml_file = os.path.join(home_dir, 'zap.yaml')
-            summary_file = os.path.join(home_dir, 'zap_out.json')
-            generate_af_plan(yaml_file, summary_file, target, out_of_scope_dict, debug, mins, ajax, ajax_spider, timeout, delay,
-                             detailed_output, config_dict, config_msg, report_html, report_md, report_xml,
-                             report_json, base_dir)
+            with TemporaryDirectory(prefix='zap-baseline-', dir=Path.home()) as run_dir:
+                yaml_file = os.path.join(run_dir, 'zap.yaml')
+                summary_file = os.path.join(run_dir, 'zap_out.json')
+                generate_af_plan(yaml_file, summary_file, target, out_of_scope_dict, debug, mins, ajax, ajax_spider, timeout, delay,
+                                 detailed_output, config_dict, config_msg, report_html, report_md, report_xml,
+                                 report_json, base_dir)
 
-            try:
-                if install_options:
-                    # Run ZAP inline to update the add-ons
-                    run_zap_inline(port, install_options)
+                try:
+                    if install_options:
+                        # Run ZAP inline to update the add-ons
+                        run_zap_inline(port, install_options, allowed_exit_codes=(0,))
 
-                # Run ZAP inline with the yaml file
-                params = ['-autorun', yaml_file, '-config', 'stats.pkg.baseline-af=1']
+                    # Run ZAP inline with the yaml file
+                    params = ['-autorun', yaml_file, '-config', 'stats.pkg.baseline-af=1']
 
-                add_zap_options(params, zap_options)
+                    add_zap_options(params, zap_options)
 
-                out = run_zap_inline(port, params)
+                    # The default AF exit code 2 means the plan completed with warnings.
+                    out = run_zap_inline(port, params, allowed_exit_codes=(0, 2))
 
-                ignore_strs = ["Found Java version", "Available memory", "Using JVM args", "Add-on already installed", "[main] INFO",
-                               "Automation plan succeeded"]
+                    ignore_strs = ["Found Java version", "Available memory", "Using JVM args", "Add-on already installed", "[main] INFO",
+                                   "Automation plan succeeded"]
 
-                for line in out.splitlines():
-                    if any(x in line for x in ignore_strs):
-                        continue
-                    print(line)
+                    for line in out.splitlines():
+                        if any(x in line for x in ignore_strs):
+                            continue
+                        print(line)
 
-            except OSError:
-                logging.warning('Failed to start ZAP :(')
-                sys.exit(3)
+                except subprocess.CalledProcessError as error:
+                    if error.stdout:
+                        print(error.stdout.rstrip())
+                    logging.warning('ZAP exited with status %d', error.returncode)
+                    sys.exit(3)
+                except OSError:
+                    logging.warning('Failed to start ZAP :(')
+                    sys.exit(3)
 
-            # Read the status file to find out what code we should exit with
-            if not os.path.isfile(summary_file):
-                logging.warning('Failed to access summary file ' + summary_file)
-                sys.exit(3)
-
-            try:
-                with open(summary_file) as f:
-                    summary_data = json.load(f)
-
-                    if summary_data['fail'] > 0:
-                        sys.exit(1)
-                    elif (not ignore_warn) and summary_data['warn'] > 0:
-                        sys.exit(2)
-                    elif summary_data['pass'] > 0:
-                        sys.exit(0)
-                    else:
-                        sys.exit(3)
-            except IOError:
-                logging.warning('Failed to read summary file ' + summary_file)
-
-            sys.exit(3)
+                sys.exit(af_summary_exit_code(summary_file, ignore_warn))
 
         else:
             try:
@@ -523,7 +534,10 @@ def main(argv):
                 params.extend(install_options)
                 add_zap_options(params, zap_options)
 
-                start_zap(port, params)
+                if ajax and ajax_spider:
+                    ajax_process = start_zap_in_own_session(port, params)
+                else:
+                    start_zap(port, params)
 
             except OSError:
                 logging.warning('Failed to start ZAP :(')
@@ -531,24 +545,21 @@ def main(argv):
 
     else:
         # Not running in docker, so start one
-        mount_dir = ''
-        if context_file:
-            mount_dir = os.path.dirname(os.path.abspath(context_file))
-
         params = ['-config', 'spider.maxDuration=' + str(mins), '-config', 'stats.pkg.baseline-api=1']
         params.extend(install_options)
         add_zap_options(params, zap_options)
 
         try:
-            cid = start_docker_zap('ghcr.io/zaproxy/zaproxy:weekly', port, params, mount_dir)
-            zap_ip = ipaddress_for_cid(cid)
-            logging.debug('Docker ZAP IP Addr: ' + zap_ip)
-        except OSError:
-            logging.warning('Failed to start ZAP in docker :(')
+            snapshot = resources.enter_context(staged_docker_context(context_file))
+            cid = start_docker_zap(STANDALONE_ZAP_IMAGE, port, params, snapshot)
+            if context_file:
+                context_file = STANDALONE_CONTEXT_PATH
+        except OSError as err:
+            logging.warning('Failed to prepare or start the Docker container: %s', err)
             sys.exit(3)
 
     try:
-        zap = ZAPv2(proxies={'http': 'http://' + zap_ip + ':' + str(port), 'https': 'http://' + zap_ip + ':' + str(port)})
+        zap = ZAPv2(apikey=api_key, proxies={'http': 'http://' + zap_ip + ':' + str(port), 'https': 'http://' + zap_ip + ':' + str(port)})
 
         wait_for_zap_start(zap, timeout * 60)
         trigger_hook('zap_started', zap, target)
@@ -559,15 +570,15 @@ def main(argv):
 
         if context_file:
             # handle the context file, cant use base_dir as it might not have been set up
-            zap_import_context(zap, os.path.join('/zap/wrk/', context_file))
+            if zap_import_context(zap, os.path.join('/zap/wrk/', context_file)) is None:
+                raise UserInputException('The requested context could not be loaded.')
             if (user):
                 zap_set_scan_user(zap, user)
-
-        zap_access_target(zap, target)
-
-        if target.count('/') > 2:
-            # The url can include a valid path, but always reset to spider the host
-            target = target[0:target.index('/', 8)+1]
+        else:
+            zap_access_target(zap, target)
+            if target.count('/') > 2:
+                # Without an explicit context these legacy scripts start at the site root.
+                target = target[0:target.index('/', 8)+1]
 
         time.sleep(2)
 
@@ -576,7 +587,7 @@ def main(argv):
 
         if (ajax):
             if ajax_spider:
-                zap_ajax_spider(zap, target, mins)
+                zap_baseline_ajax_spider(zap, target, mins)
             else:
                 zap_client_spider(zap, target, mins)
 
@@ -589,12 +600,12 @@ def main(argv):
         zap_wait_for_passive_scan(zap, timeout * 60)
 
         # Print out a count of the number of urls
-        num_urls = len(zap.core.urls())
+        num_urls = zap_target_url_count(zap, target)
         if num_urls == 0:
             logging.warning('No URLs found - is the target URL accessible? Local services may not be accessible from the Docker container')
         else:
             if detailed_output:
-                print('Total of ' + str(num_urls) + ' URLs')
+                print('Total of ' + str(num_urls) + ' URLs for the target in this session')
 
             alert_dict = zap_get_alerts(zap, target, ignore_scan_rules, out_of_scope_dict)
 
@@ -691,6 +702,8 @@ def main(argv):
         logging.warning('Unexpected error: ' + str(sys.exc_info()[0]))
         dump_log_file(cid)
 
+    if ajax_process is not None and exception_raised:
+        stop_zap_process_group(ajax_process)
     if not running_in_docker():
         stop_docker(cid)
 

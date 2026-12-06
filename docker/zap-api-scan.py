@@ -49,6 +49,7 @@
 # file but you can change them by supplying a configuration file with the rules
 # you dont want to be run set to IGNORE.
 
+from contextlib import ExitStack
 import getopt
 import json
 import logging
@@ -92,7 +93,7 @@ def usage():
     print('Options:')
     print('    -h                print this help message')
     print('    -c config_file    config file to use to INFO, IGNORE or FAIL warnings')
-    print('    -u config_url     URL of config file to use to INFO, IGNORE or FAIL warnings')
+    print('    -u config_url     final HTTP(S) rule config URL (no redirects, 1 MiB, 30 seconds)')
     print('    -g gen_file       generate default config file(all rules set to WARN)')
     print('    -r report_html    file to write the full ZAP HTML report')
     print('    -w report_md      file to write the full ZAP Wiki(Markdown) report')
@@ -110,6 +111,7 @@ def usage():
     print('    -s                short output format - dont show PASSes or example URLs')
     print('    -S                safe mode this will skip the active scan and perform a baseline scan')
     print('    -T                max time in minutes to wait for ZAP to start and the passive scan to run')
+    print('    ZAP_JOB_TIMEOUT_SECONDS limits the owned ZAP job (default 3600 seconds, positive integers only).')
     print('    -U user           username to use for authenticated scans - must be defined in the given context file')
     print('    -O                the hostname or URL to override in the (remote) OpenAPI spec')
     print('    -z zap_options    ZAP command line options e.g. -z "-config aaa=bbb -config ccc=ddd"')
@@ -130,6 +132,15 @@ def get_script_engine(zap, wanted):
 
 
 def main(argv):
+    run_packaged_cli(__file__, argv, run, standalone=__name__ == "__main__")
+
+
+def run(argv, resources, deadlines):
+    with packaged_api_session(resources) as api_key:
+        return _run_authenticated(argv, resources, deadlines, api_key)
+
+
+def _run_authenticated(argv, resources, deadlines, api_key):
 
     global min_level
     global in_progress_issues
@@ -153,7 +164,7 @@ def main(argv):
     baseline = False
     info_unspecified = False
     base_dir = ''
-    zap_ip = 'localhost'
+    zap_ip = '127.0.0.1'
     zap_options = ''
     delay = 0
     timeout = 0
@@ -321,15 +332,10 @@ def main(argv):
                 logging.warning("Failed to load config file " + config_file + " " + str(e))
                 sys.exit(3)
     elif config_url:
-        # load config file from url
         try:
-            config_data = urlopen(config_url).read().decode('UTF-8').splitlines()
-            load_config(config_data, config_dict, config_msg, out_of_scope_dict)
-        except ValueError as e:
-            logging.warning("Failed to read configs from " + config_url + " " + str(e))
-            sys.exit(3)
-        except:
-            logging.warning('Failed to read configs from ' + config_url)
+            load_remote_config(config_url, config_dict, config_msg, out_of_scope_dict)
+        except RuleConfigError as error:
+            logging.warning('%s', error)
             sys.exit(3)
 
     if progress_file:
@@ -342,6 +348,7 @@ def main(argv):
                 if issue["state"] == "inprogress":
                     in_progress_issues[issue["id"]] = issue
 
+    deadlines.enter_context(packaged_job_deadline(packaged_job_seconds()))
     if running_in_docker():
         try:
             params = ['-config', 'stats.pkg.apiscan-api=1']
@@ -356,7 +363,8 @@ def main(argv):
 
             add_zap_options(params, zap_options)
 
-            start_zap(port, params)
+            process = start_zap_in_own_session(port, params)
+            resources.callback(stop_zap_process_group, process)
 
         except OSError:
             logging.warning('Failed to start ZAP :(')
@@ -364,10 +372,6 @@ def main(argv):
 
     else:
         # Not running in docker, so start one
-        mount_dir = ''
-        if context_file:
-            mount_dir =  os.path.dirname(os.path.abspath(context_file))
-
         params = ['-config', 'stats.pkg.apiscan-api=1']
 
         if "-silent" not in zap_options:
@@ -379,9 +383,10 @@ def main(argv):
         add_zap_options(params, zap_options)
 
         try:
-            cid = start_docker_zap('ghcr.io/zaproxy/zaproxy:weekly', port, params, mount_dir)
-            zap_ip = ipaddress_for_cid(cid)
-            logging.debug('Docker ZAP IP Addr: ' + zap_ip)
+            snapshot = resources.enter_context(staged_docker_context(context_file))
+            cid = start_docker_zap(STANDALONE_ZAP_IMAGE, port, params, snapshot)
+            if context_file:
+                context_file = STANDALONE_CONTEXT_PATH
 
             # Copy across the files that may not be in all of the docker images
             try:
@@ -393,12 +398,12 @@ def main(argv):
                 logging.warning('Failed to copy one of the required files')
                 sys.exit(3)
 
-        except OSError:
-            logging.warning('Failed to start ZAP in docker :(')
+        except OSError as err:
+            logging.warning('Failed to prepare or start the Docker container: %s', err)
             sys.exit(3)
 
     try:
-        zap = ZAPv2(proxies={'http': 'http://' + zap_ip + ':' + str(port), 'https': 'http://' + zap_ip + ':' + str(port)})
+        zap = ZAPv2(apikey=api_key, proxies={'http': 'http://' + zap_ip + ':' + str(port), 'https': 'http://' + zap_ip + ':' + str(port)})
 
         wait_for_zap_start(zap, timeout * 60)
         trigger_hook('zap_started', zap, target)
@@ -409,7 +414,8 @@ def main(argv):
 
         if context_file:
             # handle the context file, cant use base_dir as it might not have been set up
-            zap_import_context(zap, os.path.join('/zap/wrk/', context_file))
+            if zap_import_context(zap, os.path.join('/zap/wrk/', context_file)) is None:
+                raise UserInputException('The requested context could not be loaded.')
             if (user):
                 zap_set_scan_user(zap, user)
 
@@ -509,12 +515,12 @@ def main(argv):
         zap_wait_for_passive_scan(zap, timeout * 60)
 
         # Print out a count of the number of urls
-        num_urls = len(zap.core.urls())
+        num_urls = zap_target_url_count(zap, target)
         if num_urls == 0:
             logging.warning('No URLs found - is the target URL accessible? Local services may not be accessible from the Docker container')
         else:
             if detailed_output:
-                print('Total of ' + str(num_urls) + ' URLs')
+                print('Total of ' + str(num_urls) + ' URLs for the target in this session')
 
             alert_dict = zap_get_alerts(zap, target, ignore_scan_rules, out_of_scope_dict)
 
@@ -627,14 +633,14 @@ def main(argv):
         logging.warning('I/O error: ' + str(e))
         dump_log_file(cid)
 
+    except PackagedJobInterrupted:
+        raise
+
     except:
         exception_raised = True
         print("ERROR " + str(sys.exc_info()[0]))
         logging.warning('Unexpected error: ' + str(sys.exc_info()[0]))
         dump_log_file(cid)
-
-    if not running_in_docker():
-        stop_docker(cid)
 
     trigger_hook('pre_exit', fail_count, warn_count, pass_count)
 

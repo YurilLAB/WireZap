@@ -42,6 +42,18 @@ The retained set covers:
 See the [September 2026 upstream update](https://www.zaproxy.org/blog/2026-10-01-zap-updates-september-2026/).
 These add-ons remain available separately upstream. LLM/MCP integrations, broad alpha rule packs, and gRPC are optional choices for now.
 
+## API request bodies and secure-only mode
+
+Form POSTs may supply their API key or nonce in an unencoded request body up to 1 MiB (1,048,576 bytes).
+For a larger or content-encoded POST, send the credential in `X-ZAP-API-Key` or `X-ZAP-API-Nonce`.
+GET requests and API shortcuts can also use their existing query credentials. Registered callback URLs supply their own credential.
+When core cannot verify a credential before reading, it returns HTTP 413 for a larger body or HTTP 415 for an encoded body.
+The pinned Network 0.33.0 listener assembles the request before calling core, so the core limit applies to subsequent reading and form decoding.
+
+With the secure-only API option enabled, use TLS with HTTP/1.1. Network 0.33.0 reports the client connection's TLS state for HTTP/1.
+Its HTTP/2 adapter supplies the request scheme, so secure-only mode declines HTTP/2 requests with this version.
+[Network HTTP/1 decoder](https://github.com/zaproxy/zap-extensions/blob/network-v0.33.0/addOns/network/src/main/java/org/zaproxy/addon/network/internal/codec/HttpRequestDecoder.java) · [Network HTTP/2 adapter](https://github.com/zaproxy/zap-extensions/blob/network-v0.33.0/addOns/network/src/main/java/org/zaproxy/addon/network/internal/codec/Http2MessageHelper.java)
+
 ## How installation works
 
 The build uses this sequence:

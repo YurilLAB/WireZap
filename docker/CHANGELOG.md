@@ -1,6 +1,41 @@
 # Changelog
 All notable changes to the docker containers will be documented in this file.
 
+### 2026-12-07
+
+- The three packaged scans accept UTF-8 `-u` rule files over HTTP or HTTPS, including explicitly selected internal hosts. Downloads have a 1 MiB limit and a 30-second total deadline. Supply the final URL directly. The downloader rejects all redirects. Use `-c` for local files. Rule-file errors identify the failing line without logging its contents or the remote URL.
+- Packaged API, baseline and full scans authenticate their daemon with a fresh key. Local daemons listen on loopback. Standalone containers publish the selected port on host loopback and permit API access from the Docker bridge gateway. Hooks receive the authenticated client. ZAP can save the key in its profile, so these launches use a private file creation mask and restrict an existing config.xml to its owner. Packaged daemons use error-level Java logging because upstream startup and authentication diagnostics can include credentials.
+- The legacy API and full scan CLIs now limit the lifetime of each owned ZAP job to one hour by default. Set `ZAP_JOB_TIMEOUT_SECONDS` on the CLI to a whole number from 1 through 4294942 to change it. Zero and invalid values exit with code 3 before a daemon starts. The clock starts immediately before daemon launch, including a sibling image pull, and covers startup, API import, discovery, scanning, reporting and shutdown. The existing `-T` option still governs startup and passive processing. `-T 0` leaves the job lifetime in effect.
+- On expiry or cancellation the CLI exits with code 3 and cleans up its process group or sibling container. A Linux supervisor enforces the daemon’s remaining lifetime independently of the CLI. It kills remaining processes in the daemon’s process group on expiry, cancellation or launcher exit. Local process cleanup can take up to ten additional seconds. Docker cleanup allows up to twenty seconds and reports failure when removal cannot be confirmed. A host that loses its Docker connection can be left with an exited container. A standalone host without an available POSIX signal runs the CLI in a dedicated Python worker so a blocked control request can still be interrupted.
+
+- Legacy baseline and full scans preserve the requested start URL when a context is supplied, including authenticated Traditional Spider runs. A failed or ambiguous context import stops the scan.
+- The native AJAX wrapper checks that the add-on accepted its duration and reported its terminal state. An invalid reply or expired explicit deadline fails the packaged run. The passive baseline uses one status call per poll.
+- Baseline, full and API console summaries keep the same target URL filter on every alert page and when counting session URLs. The legacy HTML, JSON, Markdown and XML exporters read the session as a whole.
+- Executed Automation Framework baselines use a private plan and summary per invocation. A failed process or a missing or invalid current summary yields exit code 3.
+- A packaged legacy scan with a positive passive-processing deadline exits with code 3 if its queue fails to drain in time. The summary is generated after a confirmed empty queue.
+- Standalone wrappers pin the upstream weekly image index and expose only the selected context file to Docker, using a read-only bind. [Image and context details](../BUILDING.md#standalone-docker-wrapper-image)
+
+### 2026-12-06
+
+- The Webswing launcher reads ZAP arguments from its environment. Previously it printed the arguments and saved them in `webswing.config`. If you reused a configuration volume, stop the container and check the `args` value under `/zap → swingConfig → launcherConfig`. If the old launcher wrote a credential there, replace that value with `"${WEBSWING_LAUNCH_ARGS}"`, set the intended options through `ZAP_WEBSWING_OPTS`, and restart. Keep intentional custom arguments as configured. Rotate credentials that appeared in earlier container logs or configuration backups and restrict or remove the affected copies according to your retention requirements.
+
+#### Webswing desktop access
+
+The standalone launcher now listens on container loopback and requires a login at `/zap/`. Its startup message gives the location of a private, temporary user file inside the container. Read it as the container user to get the generated password for `operator`. Restarting creates a new password and signing key. Use a browser in the same network namespace for this mode. On a Linux host using Docker host networking, the local URL is `http://127.0.0.1:8080/zap/`.
+
+For Docker bridge publishing, mount a user file that the image user (UID 1000) can read. A Webswing user entry takes the form `user.operator=<password-or-Webswing-hash>`. Keep the user file private and mount it read-only. The following Docker options publish the desktop on host loopback using that file:
+
+```sh
+-p 127.0.0.1:8080:8080 \
+-e ZAP_WEBSWING_BIND_ADDRESS=0.0.0.0 \
+-e ZAP_WEBSWING_USERS_FILE=/run/secrets/webswing-users \
+--mount type=bind,source="$PWD/webswing-users.properties",target=/run/secrets/webswing-users,readonly
+```
+
+Bridge mode requires the packaged desktop authentication, origin settings, and standalone signing configuration. Use a trusted TLS endpoint for access across networks. `ZAP_WEBSWING_OPTS` continues to configure the ZAP proxy separately.
+
+If configuration files persist across image upgrades, migrate the `/zap` security section and root origin list to the packaged values. Replace the former fixed `webswing.connection.secret` with `webswing.connection.secret.random=true` in `webswing.properties` and restart the standalone server. The launcher rejects the old anonymous desktop and the old packaged signing key.
+
 ### 2026-10-28
 - Updated to use Webswing 26.
 

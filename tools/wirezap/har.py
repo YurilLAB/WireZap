@@ -3,6 +3,7 @@
 import base64
 from collections import Counter, defaultdict
 import hashlib
+from ipaddress import IPv6Address
 import re
 from urllib.parse import urlsplit
 
@@ -89,6 +90,34 @@ def _expected_requests(routes, expected_routes, *, allow_status_constraint, allo
     return expected
 
 
+def _authority_matches(value, url):
+    if not _HTTP_AUTHORITY.fullmatch(value):
+        return False
+    try:
+        recorded = urlsplit("//" + value)
+        default = 443 if url.scheme == "https" else 80
+        host, expected = recorded.hostname, url.hostname
+        if ":" in host and ":" in expected:
+            host, expected = IPv6Address(host), IPv6Address(expected)
+        port = default if recorded.port is None else recorded.port
+        return host == expected and port == (url.port or default)
+    except ValueError:
+        return False
+
+
+def _document_target_matches(request, metadata):
+    # Exporters may omit the pseudo-headers. When retained they identify the
+    # actual request target and must agree with the method and URL of the entry.
+    url = urlsplit(request["url"])
+    path = (url.path or "/") + ("?" + url.query if "?" in request["url"] else "")
+    if request["method"] == "OPTIONS" and not url.path and "?" not in request["url"]:
+        path = "*"
+    return (metadata.get(":method", request["method"]) == request["method"]
+            and metadata.get(":scheme", url.scheme).lower() == url.scheme
+            and metadata.get(":path", path) == path
+            and (":authority" not in metadata or _authority_matches(metadata[":authority"], url)))
+
+
 def _document_request_failure(request):
     # Fetch Metadata is a property of this outgoing request. Response headers,
     # exporter resource types and the response media type cannot substitute.
@@ -107,10 +136,12 @@ def _document_request_failure(request):
         if _HEADER_CONTROL.search(value):
             return "document_metadata_invalid"
         key = name.lower()
-        if key in ("sec-fetch-dest", "sec-fetch-mode", "sec-purpose", "purpose"):
+        if key in _REQUEST_PSEUDO_HEADERS or key in ("sec-fetch-dest", "sec-fetch-mode", "sec-purpose", "purpose"):
             if key in metadata:
                 return "document_metadata_invalid"
-            metadata[key] = value.strip(" \t")
+            metadata[key] = value if key in _REQUEST_PSEUDO_HEADERS else value.strip(" \t")
+    if _REQUEST_PSEUDO_HEADERS.intersection(metadata) and not _document_target_matches(request, metadata):
+        return "document_metadata_invalid"
     for key in ("sec-purpose", "purpose"):
         if key in metadata:
             if metadata[key].partition(";")[0].strip().lower() in ("prefetch", "prerender"):
@@ -240,8 +271,16 @@ def _headers_and_body_failure(response, status, location, method, body_sha256, f
     # RFC 9110 defines Content-Range on 206 and 416, already excluded above.
     if seen_range:
         return "range_unexpected"
-    body_forbidden = method == "HEAD" or status in (204, 205)
-    if not body_forbidden and method != "CONNECT" and lengths and not transfer_coded:
+    body_forbidden = method in ("HEAD", "CONNECT") or status in (204, 205)
+    if status in (204, 205) and lengths and method != "CONNECT":
+        # A zero from an exporter agrees with an empty recording. A nonzero
+        # declaration contradicts these statuses even when both HAR sizes are zero.
+        length = _declared_length(lengths)
+        if length is None:
+            return "headers_invalid"
+        if length != "0":
+            return "body_inconsistent"
+    if not body_forbidden and lengths and not transfer_coded:
         failure = _fixed_length_failure(response, lengths, encoded, firefox_size)
         if failure:
             return failure
@@ -249,13 +288,7 @@ def _headers_and_body_failure(response, status, location, method, body_sha256, f
                          firefox_size=firefox_size, firefox_gzip=firefox_gzip)
 
 
-def _fixed_length_failure(response, fields, encoded, firefox_size):
-    received = response.get("bodySize") if firefox_size is None else firefox_size
-    if type(received) is int and received >= 0 and len(fields) == 1 and fields[0] == str(received):
-        return None
-    version = response.get("httpVersion")
-    if firefox_size is None and (not isinstance(version, str) or version.upper() not in ("HTTP/1.0", "HTTP/1.1")):
-        return None
+def _declared_length(fields):
     length = None
     for field in fields:
         # RFC 9112 allows repeated identical decimal values, including a
@@ -266,18 +299,34 @@ def _fixed_length_failure(response, fields, encoded, firefox_size):
             if not value:
                 continue
             if not value.isascii() or not value.isdecimal():
-                return "headers_invalid"
+                return None
             value = value.lstrip("0") or "0"
             if length is not None and value != length:
-                return "headers_invalid"
+                return None
             length = value
+    return length
+
+
+def _cached_transfer(response):
+    size = response.get("_transferSize")
+    return type(size) is int and size == 0
+
+
+def _fixed_length_failure(response, fields, encoded, firefox_size):
+    received = response.get("bodySize") if firefox_size is None else firefox_size
+    if type(received) is int and received >= 0 and len(fields) == 1 and fields[0] == str(received):
+        return None
+    version = response.get("httpVersion")
+    if firefox_size is None and (not isinstance(version, str) or version.upper() not in ("HTTP/1.0", "HTTP/1.1")):
+        return None
+    length = _declared_length(fields)
     if length is None:
         return "headers_invalid"
 
     # HAR bodySize measures the transfer. Text and content.size can describe
     # decoded or transcoded data instead. A cache may supply the entire body.
     transferred = response.get("_transferSize")
-    if type(received) is not int or received < 0 or transferred == 0:
+    if type(received) is not int or received < 0 or _cached_transfer(response):
         return None
     content = response.get("content")
     decoded = content.get("size") if isinstance(content, dict) else None
@@ -302,7 +351,7 @@ def _firefox_wire_size(response):
         return None
     size, headers, total = content.get("size"), response.get("headersSize"), response.get("bodySize")
     if (type(size) is int and size >= 0 and type(headers) is int and headers > 0
-            and type(total) is int and total == headers + size and response.get("_transferSize") != 0):
+            and type(total) is int and total == headers + size and not _cached_transfer(response)):
         return size
     return None
 

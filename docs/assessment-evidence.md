@@ -2,6 +2,12 @@
 
 WireZap reads a private assessment record and turns the evidence into a summary, a comparison of two runs, or a draft about one finding. Use a redacted archive for an external recipient. Use the standard output when teammates need stable finding IDs to track a case. An analyst or trusted recorder establishes browser readiness, identity and rule execution.
 
+## Packaged scan scope and raw reports
+
+The legacy baseline and full Docker scripts accept a starting URL with `-t`. With an imported context (`-n`), they pass that URL to the scan stages and use it for the console alert summary. The context controls which URLs the provider may visit. Without a context the legacy scripts first open the supplied URL and then use the site root for scanning and the console summary. The API scan script selects its target from the API definition and host settings.
+
+In legacy mode, the HTML, JSON, Markdown and XML files requested with `-r`, `-J`, `-w` and `-x` are raw reports from the entire current ZAP session. A reused session can include another application's alerts. Use a separate session for each assessment and review the report before sharing it.
+
 ## Table of contents
 
 - [Export alert counts from the desktop](#export-alert-counts-from-the-desktop)
@@ -20,6 +26,8 @@ WireZap reads a private assessment record and turns the evidence into a summary,
 - [Team reports and stable IDs](#team-reports-and-stable-ids)
 - [Compare two assessment runs](#compare-two-assessment-runs)
 - [Draft a finding for a teammate](#draft-a-finding-for-a-teammate)
+- [Record an analyst decision](#record-an-analyst-decision)
+- [Check the evidence for a saved decision](#check-the-evidence-for-a-saved-decision)
 - [Live loopback check](#live-loopback-check)
 - [Optional HAR fuzz check](#optional-har-fuzz-check)
 - [Optional comparison fuzz check](#optional-comparison-fuzz-check)
@@ -182,6 +190,16 @@ The following record describes one expected route, an authenticated browser visi
 
 Include the intended start route in `expected_routes`. A reached route needs a verified in-scope 2xx response in a single observation. The check excludes HTTP 206 partial and 226 delta responses. An empty inventory, failed readiness, unverified required login, missing routes, or a stop reason other than `exhausted` leaves coverage incomplete.
 
+Use assessment schema version 4 to record which spider started. For example, add `"spider_run": {"job": "spiderAjax", "started_by": "client"}` inside `coverage` if the Client add-on handled a legacy AJAX job. Record `started_by` from a trusted runtime observation for this run. A configured job, installed add-on, or earlier session alone cannot establish that the provider started. Keep the capture and observations specific to that engine and run. If the provider is unknown, omit `started_by` and coverage remains incomplete.
+
+| Automation job | Observed add-on ID | Required readiness in addition to verified routes, identity and termination |
+| --- | --- | --- |
+| `spider` | `spider` | The Traditional Spider started. It can provide HTTP route evidence. |
+| `spiderAjax` | `spiderAjax` | The native AJAX Spider started and its browser was ready. |
+| `spiderClient` or `spiderAjax` | `client` | The Client Spider started, its browser was ready and the extension was ready. |
+
+Versions 1–3 retain their original browser and extension checks. A version 4 Traditional Spider assessment rejects a HAR rule that requires a browser document request. [Browser evidence guide](browser-evidence-plan.md)
+
 Bind each finding and its evidence context to the assessment's project and run. Use `target_matched` for the target and expected build check and `rule_matched` for the rule, version, and policy check. Confirm the expected identity for anonymous findings too. Use `info`, `low`, `medium`, or `high` for severity. Give distinct affected inputs their own identifiers. Duplicate finding identities fail validation.
 
 A finding becomes `reproduced` or `did_not_reproduce` when all prerequisites pass and evidence presence or absence is observed. Missing prerequisites and mismatched evidence context yield `inconclusive`. The verifier treats HTTP 206 partial responses and 226 delta responses as inconclusive for full-response checks. [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#name-206-partial-content), [HTTP delta encoding](https://datatracker.ietf.org/doc/html/rfc3229#section-10.4.1)
@@ -216,11 +234,13 @@ When the status helps distinguish outcomes, use private assessment schema versio
 
 When a route represents a page visit, use assessment schema version `3` and set `"require_document_request": true` on that route's HAR rule. The same exchange must contain the expected response and exactly one `Sec-Fetch-Dest: document` request header. If a `Sec-Fetch-Mode` request header was captured it must be `navigate`. Prefetch or prerender markers in `Sec-Purpose` or `Purpose` disqualify that exchange. Missing destination evidence, ambiguous metadata and unknown purpose values leave the document request unverified. Fetch Metadata is normally sent for potentially trustworthy URLs. A browser capture that omitted these headers may therefore leave a genuine visit unverified. [Fetch Metadata](https://www.w3.org/TR/fetch-metadata/), [Chrome prerender metadata](https://developer.chrome.com/docs/web-platform/prerender-pages#detect-and-disable-prerender-server-side)
 
+When the archive retains HTTP/2 request pseudo-headers, a document rule also checks the method, scheme, authority, and path with its query against the HAR request. A conflicting field or duplicate leaves the document unverified. An exporter may omit these fields. Repeated visits are evaluated independently, so a later corroborated visit can still count. [HTTP/2 request pseudo-headers](https://httpwg.org/specs/rfc9113.html#RequestPseudoHeaders)
+
 This option expects a trustworthy capture of the browser's outgoing request. Use the browser state recording to verify the intended role, tab and foreground screen. For a Traditional Spider HTTP route or an API request, omit `require_document_request` to keep counting matching verified HTTP exchanges. An explicit `false` has the same effect in version 3. Versions 1 and 2 reject this field. The public report retains its existing format. [Browser coverage](browser-evidence-plan.md#review-a-recorded-browser-map)
 
 - The HAR file is limited to 16 MiB. Its digest covers the exact exported bytes. Record the digest when you capture the evidence and keep both inputs private. The digest links the report input to those bytes. The recorder still establishes which run produced them.
 - Supply one rule per expected route using the exact captured method and URL, including the query when present. Use unique route IDs and unique method and URL pairs. Get expected body digests from a known-good response for the intended fixture and identity. For HAR text, hash the text encoded as UTF-8. For base64, hash the decoded bytes. HAR text may already represent a decoded HTTP body. [HAR 1.2 specification](https://w3c.github.io/web-performance/specs/HAR/Overview.html)
-- A route counts once when a matching request carries a qualifying successful response and the expected body. A partial (206) or delta (226) response is insufficient. A HEAD, 204 or 205 response can match the empty-body digest when the capture shows an empty body. If ZAP omits the text, both the recorded content size and transfer body size must be zero. Contradictory sizes disqualify the entry. The Content-Length header on HEAD can describe the corresponding GET representation. For an ordinary GET returning 200 with omitted text, the body stays unknown even when both sizes are zero. [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#name-head), [ZAP HAR exporter](../zap/src/main/java/org/zaproxy/zap/utils/HarUtils.java)
+- A route counts once when a matching request carries a qualifying successful response and the expected body. A partial (206) or delta (226) response is insufficient. A HEAD, 204 or 205 response can match the empty-body digest when the capture shows an empty body. If ZAP omits the text, both the recorded content size and transfer body size must be zero. Contradictory sizes disqualify the entry. A nonzero or inconsistent Content-Length on a 204 or 205 leaves the exchange unverified. A recorded zero is accepted for compatibility with existing exports. On an ordinary HEAD response, Content-Length can describe the corresponding GET representation. A successful CONNECT can verify an empty response. Bytes carried through the established tunnel cannot verify response content. For an ordinary GET returning 200 with omitted text, the body stays unknown even when both sizes are zero. [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#name-head), [ZAP HAR exporter](../zap/src/main/java/org/zaproxy/zap/utils/HarUtils.java)
 - If present, the HAR header list must contain valid fields. A captured HTTP/2 `:status` must appear once and agree with the numeric status. A `Content-Range` field on an otherwise qualifying response leaves a full-route visit unverified. Existing captures can omit the headers array unless a populated `redirectURL` on 201 or 202 needs corroboration. [Content-Range semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.4)
 - A 201 Created can use Location to identify a new resource. A 202 Accepted can use it to identify the status monitor for an asynchronous operation. ZAP copies both into the HAR `redirectURL` field. For either status, WireZap requires one matching Location header and a relative or HTTP(S) reference when that field is populated. It then checks the body of the original response. Ambiguous values, including a literal comma that could join two headers, remain unverified. Crediting the linked resource requires a separate captured request and response. A 202 confirms acceptance of the request. Verifying eventual completion requires additional evidence. [HTTP Location semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.2), [Microsoft asynchronous request-reply pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/asynchronous-request-reply)
 - Browser readiness, required authentication, normal termination, and finding evidence still need their own observations. HAR input only establishes qualifying route visits. The command reads the export locally without replaying its requests.
@@ -244,6 +264,8 @@ python3 -m tools.wirezap.browser_map inventory.json capture.json --share-to outg
 ```
 
 Open `wirezap-browser-states.zip` in the desktop review or read its `report.json`. The location counts distinguish references, responses and navigations. The separate visible-state count requires an expected condition visible in the viewport during the matching navigation and verified role. A valid HTTP response can be an error page. A recorded reference can point to a screen the user never opened. Exit code 3 means the report was written with incomplete evidence. Treat these counts separately from verified HTTP route totals and vulnerability verdicts.
+
+To see which visit first revealed each screen, run the same inventory and capture with `--state-diagnostics private-states.json`. Each row records the location's qualifying navigation count and the first visit that showed that condition. A missing first visit is represented by `null`. The file also preserves partial observations when a run ends early. [Browser-state evidence](browser-evidence-plan.md)
 
 ## Private route diagnostics
 
@@ -325,6 +347,7 @@ The JSON comparison has schema version 1, a `before` and `after` assessment iden
 | `har_route_rules_changed` | At least one route present in both HAR inventories changed its method, URL, expected body digest, status constraint or document request requirement. |
 | `har_capture_reused` | The validated HAR inputs have the same SHA-256 digest. Confirm which run produced the capture. |
 | `finding_set_changed` | At least one finding identity appears in only one run. |
+| `spider_provider_changed`, `spider_provider_unknown` | At least one input uses schema version 4. The observed providers differ, or one could not be established. Two job names handled by the same observed provider compare as the same engine. |
 | `comparison_context_missing` | Only one run declares its comparison context, or context was required and neither run declares it. |
 | `environment_changed`, `role_changed`, `policy_changed` | The runs declare different environments, roles or rule policies. Each difference has its own code. A mismatch preserves both finding verdicts for review. |
 
@@ -360,6 +383,15 @@ python3 -m tools.wirezap.draft assessment.json --finding "$finding_id" > issue-d
 ```
 
 The text names the finding and assessment, gives the rule, severity, recorded verdict and run coverage, and suggests what the reviewer should check. A negative verdict prompts review of the earlier evidence. By default the command writes the draft to standard output. Use `--share-to` for an external draft without the stable IDs. Both modes work locally. An incomplete run or inconclusive selected finding produces a draft and exit code 3. Code 0 means the selected evidence is determinate and the run coverage is complete. Code 1 means the input failed validation or the selected finding was absent. Argument errors return 2.
+
+To include an analyst decision in a team draft, select a numbered revision from your trusted private review directory. For example, this command includes the decision as it stood at revision 1. Add `--har capture.har` if the assessment used a capture.
+
+```sh
+python3 -m tools.wirezap.draft assessment.json --finding "$finding_id" \
+    --review "private-reviews/$finding_id.1.json"
+```
+
+The draft names the selected revision and its decision alongside the automated verdict. Coverage and verification still determine the exit code. WireZap checks the project, assessment, finding and exact bytes of each evidence file. Changing the recorded role, run or even JSON whitespace requires a fresh review for those bytes. A mismatch returns 1 before writing a draft. The author's name and free-text reason stay in the private history. Use `--review` for internal drafts and `--share-to` for recipient archives.
 
 ## Live loopback check
 
@@ -433,4 +465,26 @@ JSON
 
 Decisions are `confirmed`, `dismissed`, or `needs_review`. Read the numbered JSON files for that finding in revision order. Use zero for the first edit, then the last accepted revision number. Exit code 2 means a revision conflict. Read the accepted entry before resubmitting. Repeating an identical accepted edit returns its original revision. An interrupted process can leave a private temporary file. Only numbered entries are accepted decisions.
 
-Each entry identifies the project, assessment, finding, author and evidence digests. Retain the original assessment and HAR separately to revisit the evidence. The command leaves those inputs and automated verdicts intact. Review reasons may contain sensitive details. Keep the directory out of recipient exports.
+Before appending a decision, WireZap checks the preceding numbered entry’s structure, finding and project. Numbered entries must be regular files in the private history directory. A damaged entry stops the append so the reviewer can inspect the history. Each entry identifies the project, assessment, finding, author and evidence digests. Retain the original assessment and HAR separately to revisit the evidence. The command leaves those inputs and automated verdicts intact. Review reasons may contain sensitive details. Keep the directory out of recipient exports.
+
+## Check the evidence for a saved decision
+
+Reopen a numbered review to see whether the original assessment and HTTP capture are still available. Supply their current paths even if the files have moved. Omit `--har` for a review that used only an assessment.
+
+```sh
+python3 -m tools.wirezap.review_evidence "private-reviews/$finding_id.1.json" \
+    --record assessment.json --har capture.har
+```
+
+The JSON output gives the revision, decision and a separate status for each input.
+
+| Status | Meaning |
+| --- | --- |
+| `matches` | The file matches the SHA-256 digest recorded when the reviewer saved the decision. |
+| `changed` | The bytes differ or exceed the size allowed for the original input. |
+| `missing` | The supplied path could not be found. |
+| `unreadable` | WireZap could not read the supplied path as a regular file. |
+| `not_supplied` | The review records a digest, but the command received no path to check. |
+| `not_recorded` | The review was saved without a HAR. |
+
+Exit 0 means every recorded input matches. Exit 3 preserves the historical decision in the output and identifies an evidence gap. Exit 1 indicates an invalid review, an unexpected capture or a command failure. The check reads the files without modifying the decision. It trusts the saved review and the permissions on its directory. People with write access to that directory can alter the stored decision and its digests.

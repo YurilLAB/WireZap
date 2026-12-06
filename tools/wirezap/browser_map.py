@@ -106,7 +106,9 @@ def evaluate_browser_map(inventory_raw, capture_raw, *, include_diagnostics=Fals
     ):
         raise ValueError("Invalid browser capture footer")
 
-    referenced, responded, navigated, visible = set(), set(), set(), set()
+    referenced, responded = set(), set()
+    location_visits = {}
+    first_visible_on_visit = {}
     visibility_gaps = {}
     authorized = False
     current = None
@@ -141,7 +143,7 @@ def evaluate_browser_map(inventory_raw, capture_raw, *, include_diagnostics=Fals
             # An in-scope sign-in page can establish identity loss even outside the inventory.
             current = (nav, location) if authorized and in_scope else None
             if current is not None and location in locations:
-                navigated.add(location)
+                location_visits[location] = location_visits.get(location, 0) + 1
         elif kind == "visible":
             (nav, location, condition, document, element, viewport,
              observed_role, identity_verified) = fields
@@ -153,7 +155,7 @@ def evaluate_browser_map(inventory_raw, capture_raw, *, include_diagnostics=Fals
             elif (location, condition) in expected:
                 state = (location, condition)
                 if document and element and viewport:
-                    visible.add(state)
+                    first_visible_on_visit.setdefault(state, location_visits[location])
                 elif include_diagnostics:
                     gaps = visibility_gaps.setdefault(state, set())
                     if not document:
@@ -174,6 +176,7 @@ def evaluate_browser_map(inventory_raw, capture_raw, *, include_diagnostics=Fals
         reasons.append("final_identity_unverified")
     if stop != "exhausted":
         reasons.append(stop)
+    visible = first_visible_on_visit.keys()
     if visible != expected:
         reasons.append("states_unverified")
     report = {
@@ -183,7 +186,7 @@ def evaluate_browser_map(inventory_raw, capture_raw, *, include_diagnostics=Fals
             "expected": len(expected), "visible": len(visible), "unverified": len(expected) - len(visible),
         },
         "locations": {"expected": len(locations), "referenced": len(referenced),
-                      "with_http_response": len(responded), "navigated": len(navigated)},
+                      "with_http_response": len(responded), "navigated": len(location_visits)},
     }
     diagnostics = None
     if include_diagnostics:
@@ -194,7 +197,9 @@ def evaluate_browser_map(inventory_raw, capture_raw, *, include_diagnostics=Fals
             rows.append({
                 "location_id": location, "condition_id": condition,
                 "referenced": location in referenced, "with_http_response": location in responded,
-                "navigated": location in navigated, "visible": state in visible,
+                "navigated": location in location_visits, "visible": state in visible,
+                "location_visits": location_visits.get(location, 0),
+                "first_visible_on_visit": first_visible_on_visit.get(state),
                 "visibility_gaps": [] if state in visible else sorted(visibility_gaps.get(state, ())),
             })
         diagnostics = {

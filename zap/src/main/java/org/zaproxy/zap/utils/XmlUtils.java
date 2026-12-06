@@ -28,6 +28,7 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Node;
 import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
+import org.xml.sax.helpers.DefaultHandler;
 import org.zaproxy.zap.model.SessionStructure;
 
 /** A class with utility methods related to XML parsing. */
@@ -60,7 +61,12 @@ public final class XmlUtils {
         StringBuilder sb = new StringBuilder();
 
         DocumentBuilderFactory factory = newXxeDisabledDocumentBuilderFactory();
+        factory.setAttribute(
+                "http://www.oracle.com/xml/jaxp/properties/maxElementDepth",
+                SessionStructure.MAX_BODY_STRUCTURE_DEPTH);
         DocumentBuilder builder = factory.newDocumentBuilder();
+        // The default builder writes input-dependent parse errors to stderr.
+        builder.setErrorHandler(new DefaultHandler());
         InputSource inputSource = new InputSource(new StringReader(xmlString));
         Document document = builder.parse(inputSource);
 

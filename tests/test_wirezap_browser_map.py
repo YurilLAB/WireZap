@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-from tools.wirezap.browser_map import MAX_BYTES, MAX_EVENTS, MAX_STATES, summarize
+from tools.wirezap.browser_map import MAX_BYTES, MAX_EVENTS, MAX_STATES, evaluate_browser_map, summarize
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -203,11 +203,12 @@ class BrowserMapTests(unittest.TestCase):
             self.assertEqual(data["capture_sha256"], hashlib.sha256(encoded).hexdigest())
             self.assertEqual(data["states"], [
                 {**third, "referenced": True, "with_http_response": False, "navigated": False,
-                 "visible": False, "visibility_gaps": []},
+                 "visible": False, "visibility_gaps": [], "location_visits": 0, "first_visible_on_visit": None},
                 {**SECOND, "referenced": False, "with_http_response": True, "navigated": True,
-                 "visible": False, "visibility_gaps": ["element_hidden", "outside_viewport"]},
+                 "visible": False, "visibility_gaps": ["element_hidden", "outside_viewport"],
+                 "location_visits": 1, "first_visible_on_visit": None},
                 {**FIRST, "referenced": False, "with_http_response": True, "navigated": True,
-                 "visible": True, "visibility_gaps": []},
+                 "visible": True, "visibility_gaps": [], "location_visits": 1, "first_visible_on_visit": 1},
             ])
             if os.name == "posix":
                 self.assertEqual(diagnostic.stat().st_mode & 0o777, 0o600)
@@ -220,6 +221,30 @@ class BrowserMapTests(unittest.TestCase):
             invalid = invoke(*args)
             self.assertEqual((invalid.returncode, invalid.stdout), (1, b""))
             self.assertFalse(diagnostic.exists())
+
+    def test_revisits_count_new_visible_information_in_the_intended_tab_and_role(self):
+        events = [
+            IDENTITY, NAV, VISIBLE, {**VISIBLE, **SECOND, "element_visible": False},
+            {**NAV, "tab_id": "other", "navigation_id": "other-tab"},
+            {**NAV, "navigation_id": "out", "in_scope": False},
+            {**IDENTITY, "verified": False}, {**NAV, "navigation_id": "guest"},
+            IDENTITY, {**NAV, "navigation_id": "return"},
+            {**VISIBLE, **SECOND},  # delayed visibility event from the first visit
+            {**VISIBLE, "navigation_id": "return"},
+            {**VISIBLE, **SECOND, "navigation_id": "return"},
+            {**NAV, "navigation_id": "third"}, {**VISIBLE, **SECOND, "navigation_id": "third"},
+        ]
+        raw, cap = records(events)
+        cap["events"].extend(reversed(cap["events"]))
+        cap["stop_reason"] = "time_limit"
+        capture = json.dumps(cap).encode()
+        report, diagnostics = evaluate_browser_map(raw, capture, include_diagnostics=True)
+        self.assertEqual(report, summarize(raw, capture))
+        self.assertEqual(report["reasons"], ["time_limit"])
+        self.assertEqual(report["locations"]["navigated"], 1)
+        self.assertEqual(report["states"]["visible"], 2)
+        self.assertEqual([(row["location_visits"], row["first_visible_on_visit"])
+                          for row in diagnostics["states"]], [(3, 1), (3, 2)])
 
     def test_cli_recipient_output_contains_counts_without_private_evidence(self):
         with TemporaryDirectory() as tmp:

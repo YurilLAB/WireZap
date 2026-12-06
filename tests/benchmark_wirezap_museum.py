@@ -1,0 +1,240 @@
+"""Measure the three packaged providers against the two-origin public museum fixture."""
+
+import argparse
+from collections import Counter
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+from evidence_wirezap_site_pair import EvidenceError, _field, _match_response, _response_body
+from fixture_wirezap_museum import HELD_OUT, ROUTES, museum_site
+from fixture_wirezap_site_pair import RECEIPT_HEADER, receipt_fetch_metadata
+from live_wirezap_spider_discovery import (
+    fixture_spider_job, har_headers, launch_fixture_plan, terminate_run,
+)
+from tools.wirezap.har import MAX_HAR_BYTES
+from tools.wirezap.json_input import decode_json, read_bytes
+
+
+ENGINES = ("spider", "spiderClient", "spiderAjax")
+SCOPES = {"both": ("museum", "collection"), "museum-only": ("museum",)}
+
+
+def _plan(site, engine, scope, output):
+    # Only the museum entrance is a seed. An allowed catalogue origin is not a starting URL.
+    context = {"name": "docs", "urls": [site.base],
+               "includePaths": [re.escape(site.origins[o]) + r"(?:/.*)?" for o in SCOPES[scope]]}
+    return {
+        "env": {"contexts": [context], "parameters": {"failOnError": True}},
+        "jobs": [fixture_spider_job(engine, site.base, native_ajax=engine == "spiderAjax"),
+                 {"type": "export", "parameters": {"type": "har", "source": "all", "context": "docs",
+                                                    "fileName": str(output)}}],
+    }
+
+
+def _empty_reference(request, response, headers, allowed):
+    content = response["content"]
+    return (request["method"] == "GET" and request["url"] in allowed and not headers
+            and not response.get("redirectURL") and _response_body(response) == b""
+            and all(type(n) in (int, float) and n == 0 for n in
+                    (response.get("bodySize"), content.get("size"), content.get("compression", 0))))
+
+
+def measure_capture(entries, site, arrivals, allowed_origins):
+    """Require a matching origin receipt for each credited request and report scope escapes."""
+    expected = {}
+    references = {site.base, site.base + "/"}
+    outside = 0
+    for origin, arrival in arrivals:
+        if origin not in allowed_origins:
+            outside += 1
+            continue
+        if arrival.receipt in expected:
+            raise EvidenceError("duplicate_origin_receipt")
+        expected[arrival.receipt] = (origin, arrival)
+        if arrival.status == 200 and (origin, arrival.path) in ROUTES:
+            base = site.origins[origin]
+            references.update((base, base + "/"))
+            parent = arrival.path.rpartition("/")[0]
+            while parent:
+                references.add(base + parent)
+                parent = parent.rpartition("/")[0]
+
+    gets, documents = Counter(), Counter()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise EvidenceError("invalid_har")
+        request, response = entry["request"], entry["response"]
+        if (not isinstance(request, dict) or not isinstance(request.get("url"), str)
+                or not isinstance(response, dict) or not isinstance(response.get("content"), dict)):
+            raise EvidenceError("invalid_har")
+        headers = har_headers(response)
+        status = response["status"]
+        if type(status) is not int or any(response.get(k) not in (None, "") for k in ("_error", "_failureText")):
+            raise EvidenceError("invalid_transfer")
+        if status == 0 and _empty_reference(request, response, headers, references):
+            continue
+        markers = _field(headers, RECEIPT_HEADER.lower())
+        if len(markers) != 1 or markers[0] not in expected:
+            raise EvidenceError("unmatched_receipt")
+        origin, arrival = expected.pop(markers[0])
+        base = site.origins[origin]
+        url = request["url"]
+        if url == base:
+            url += "/"
+        if not url.startswith(base + "/") or hashlib.sha256(
+                url[len(base):].encode("latin-1")).hexdigest() != arrival.target_sha256:
+            raise EvidenceError("origin_or_target_mismatch")
+        if (request["method"] != arrival.method or status != arrival.status
+                or receipt_fetch_metadata(har_headers(request)) != arrival.fetch_metadata):
+            raise EvidenceError("request_or_status_mismatch")
+        body = _match_response(response, headers, arrival)
+        route = ROUTES.get((origin, arrival.path))
+        if route is not None and arrival.method == "GET" and status == 200:
+            if body != site.expected_body(origin, arrival.path):
+                raise EvidenceError("edition_mismatch")
+            gets[route] += 1
+            if arrival.destination == "document":
+                documents[route] += 1
+    if expected:
+        raise EvidenceError("missing_exported_exchange")
+    return {"http": sorted(gets), "documents": sorted(documents),
+            "successful_page_gets": sum(gets.values()), "repeat_page_gets": sum(gets.values()) - len(gets),
+            "out_of_scope_requests": outside}
+
+
+def measure(installation, firefox, engine, scope, omit_link):
+    with museum_site(named_hosts=True, omit_object_link=omit_link) as site, TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        capture = work / "museum.har"
+        with (work / "automation.log").open("wb") as log:
+            try:
+                stop, code = launch_fixture_plan(_plan(site, engine, scope, capture), installation, firefox,
+                                                 work, 160, stdout=log)
+            except KeyboardInterrupt as interruption:
+                stop, code = ("terminated", 143) if interruption.args == (signal.SIGTERM,) else ("cancelled", 130)
+        arrivals = site.arrivals()
+        forbidden = HELD_OUT | ({"tide-block"} if omit_link else set())
+        # Count boundary crossings and disconnected routes even after an interrupted run or filtered export.
+        outside = sum(origin not in SCOPES[scope] for origin, _ in arrivals)
+        unexpected = sorted({ROUTES.get((origin, arrival.path)) for origin, arrival in arrivals} & forbidden)
+        row = {"engine": engine, "scope": scope, "removed_object_link": omit_link,
+               "runner_stop": stop, "exit_code": code, "origin_requests": len(arrivals),
+               "provider_budget_seconds": 60, "provider_stop_reason": "unobserved",
+               "out_of_scope_requests": outside, "control_hits": unexpected, "status": "incomplete"}
+        if stop != "finished" or code != 0:
+            return {**row, "reason": "runner_incomplete"}
+        try:
+            with capture.open("rb") as stream:
+                har = decode_json(read_bytes(stream, MAX_HAR_BYTES), allow_bom=True)["log"]
+            if har["version"] != "1.2" or not isinstance(har["entries"], list):
+                raise EvidenceError("invalid_har")
+            evidence = measure_capture(har["entries"], site, arrivals, SCOPES[scope])
+        except EvidenceError as e:
+            return {**row, "reason": str(e)}
+        except (KeyError, OSError, TypeError, ValueError, RecursionError, OverflowError):
+            return {**row, "reason": "invalid_har"}
+        reached = set(evidence["http"])
+        row.update(evidence, missing=sorted(_eligible_pages(scope, omit_link) - reached))
+        if outside or unexpected or "home" not in reached:
+            return {**row, "reason": "scope_or_control_violation" if outside or unexpected else "missing_entrance"}
+        if engine in ("spiderClient", "spiderAjax") and not evidence["documents"]:
+            return {**row, "reason": "missing_browser_document"}
+        row["status"] = "measured"
+        return row
+
+
+def _eligible_pages(scope, omit_link):
+    pages = {route for (origin, _), route in ROUTES.items() if origin in SCOPES[scope]} - HELD_OUT
+    if omit_link:
+        pages.discard("tide-block")
+    return pages
+
+
+def _consistent_measurement(row, eligible):
+    for key in ("http", "documents", "missing"):
+        routes = row.get(key)
+        if not isinstance(routes, list) or any(not isinstance(route, str) for route in routes):
+            return False
+        if len(routes) != len(set(routes)):
+            return False
+    pages = set(row["http"])
+    documents = set(row["documents"])
+    if ("home" not in pages or not documents <= pages <= eligible or set(row["missing"]) != eligible - pages
+            or (row["engine"] != "spider" and not documents)):
+        return False
+    for key in ("origin_requests", "successful_page_gets", "repeat_page_gets", "out_of_scope_requests", "exit_code"):
+        if type(row.get(key)) is not int:
+            return False
+    return (row.get("status") == "measured" and row.get("runner_stop") == "finished"
+            and row["exit_code"] == 0 and row["out_of_scope_requests"] == 0 and row.get("control_hits") == []
+            and len(pages) <= row["successful_page_gets"] <= row["origin_requests"]
+            and row["repeat_page_gets"] == row["successful_page_gets"] - len(pages))
+
+
+def summarize_team(rows):
+    """Report overlap only for finished provider rows whose counts and route sets agree."""
+    if (not isinstance(rows, (list, tuple)) or len(rows) != len(ENGINES)
+            or any(not isinstance(row, dict) for row in rows)
+            or tuple(row.get("engine") for row in rows) != ENGINES):
+        return {"status": "incomplete"}
+    scope = rows[0].get("scope")
+    omit_link = rows[0].get("removed_object_link")
+    if not isinstance(scope, str) or scope not in SCOPES or type(omit_link) is not bool:
+        return {"status": "incomplete"}
+    eligible = _eligible_pages(scope, omit_link)
+    if any(row.get("scope") != scope or row.get("removed_object_link") is not omit_link
+           or not _consistent_measurement(row, eligible) for row in rows):
+        return {"status": "incomplete"}
+    seen = set()
+    contributions = {}
+    for row in rows:
+        pages = set(row["http"])
+        contributions[row["engine"]] = {"new": sorted(pages - seen), "overlap": sorted(pages & seen)}
+        seen.update(pages)
+    return {"status": "measured", "http": sorted(seen),
+            "documents": sorted(set().union(*(row["documents"] for row in rows))),
+            "contributions_in_listed_order": contributions}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("installation", type=Path)
+    parser.add_argument("native_installation", type=Path)
+    parser.add_argument("firefox", type=Path)
+    parser.add_argument("--scope", choices=SCOPES, default="both")
+    parser.add_argument("--omit-object-link", action="store_true")
+    args = parser.parse_args()
+    if os.environ.get("WIREZAP_LOOPBACK_NETNS") != os.readlink("/proc/self/ns/net"):
+        parser.error("Run through the museum loopback launcher.")
+    with museum_site(named_hosts=True) as site:
+        for base in site.origins.values():
+            name = urlsplit(base).hostname
+            addresses = {a[4][0] for a in socket.getaddrinfo(name, None, type=socket.SOCK_STREAM)}
+            if not addresses or not addresses <= {"127.0.0.1", "::1"}:
+                parser.error("Museum origins must resolve exclusively to loopback.")
+    rows = []
+    for engine in ENGINES:
+        install = args.native_installation if engine == "spiderAjax" else args.installation
+        row = measure(install.resolve(), args.firefox.resolve(), engine, args.scope, args.omit_object_link)
+        rows.append(row)
+        print(json.dumps(row, sort_keys=True), flush=True)
+        if row["runner_stop"] in ("terminated", "cancelled"):
+            break
+    team = summarize_team(rows)
+    print(json.dumps({"team": team, "scope": args.scope, "removed_object_link": args.omit_object_link},
+                     sort_keys=True), flush=True)
+    if rows[-1]["runner_stop"] in ("terminated", "cancelled"):
+        return rows[-1]["exit_code"]
+    return int(team["status"] != "measured")
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate_run)
+    raise SystemExit(main())

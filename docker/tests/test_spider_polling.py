@@ -1,7 +1,11 @@
+from contextlib import ExitStack
+import importlib.util
+import logging
+from pathlib import Path
 import signal
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, call, patch
 
 import zap_common
 
@@ -30,6 +34,135 @@ class TestSpiderPolling(unittest.TestCase):
                 zap_common.zap_spider(zap, "http://fixture.invalid/")
             else:
                 zap_common.zap_client_spider(zap, "http://fixture.invalid/", minutes)
+
+    def test_passive_native_ajax_polls_only_the_status_even_with_debug_logging(self):
+        for debug in (False, True):
+            with self.subTest(debug=debug):
+                provider = Mock()
+                provider.scan.return_value = "OK"
+                status = PropertyMock(side_effect=["running"] * 4 + ["stopped"])
+                result_count = PropertyMock(side_effect=AssertionError("Unexpected result-count read"))
+                type(provider).status = status
+                type(provider).number_of_results = result_count
+                zap = Mock(ajaxSpider=provider)
+                hooks = Mock()
+                hooks.zap_ajax_spider.return_value = None
+                capture = self.assertLogs(level=logging.DEBUG) if debug else self.assertNoLogs(level=logging.INFO)
+                with capture as logs, patch.object(zap_common.time, "sleep") as sleep, \
+                        patch.object(zap_common, "zap_hooks", hooks):
+                    zap_common.zap_baseline_ajax_spider(zap, "http://fixture.invalid/", None)
+                self.assertEqual(status.call_count, 5)
+                self.assertEqual(sleep.call_count, 5)
+                result_count.assert_not_called()
+                hooks.zap_ajax_spider.assert_called_once_with(zap, "http://fixture.invalid/", None)
+                hooks.zap_ajax_spider_wrap.assert_called_once_with(None)
+                if debug:
+                    self.assertEqual([record.getMessage() for record in logs.records].count("Ajax Spider running"), 4)
+
+    def test_ajax_rejected_budget_prevents_start(self):
+        engine = Mock()
+        engine.set_option_max_duration.return_value = "illegal_parameter"
+        with patch.object(zap_common.time, "sleep"), self.assertRaisesRegex(IOError, "time budget"):
+            zap_common.zap_ajax_spider(Mock(ajaxSpider=engine), "http://fixture.invalid/", 1)
+        engine.scan.assert_not_called()
+        engine.stop.assert_not_called()
+
+    def test_ajax_checks_the_requested_deadline_and_declines_a_global_stop(self):
+        for last_status, extra_delay, error in (("running", 0, TimeoutError),
+                                                ("stopped", 5, TimeoutError),
+                                                ("stopped", 0, None)):
+            with self.subTest(status=last_status, delay=extra_delay):
+                elapsed = 0
+                engine = Mock()
+                engine.set_option_max_duration.return_value = "OK"
+                engine.scan.return_value = "OK"
+
+                def advance(seconds):
+                    nonlocal elapsed
+                    elapsed += seconds
+                    if elapsed > 90:
+                        raise AssertionError("runner continued after its deadline")
+
+                def read_status():
+                    if elapsed < 60:
+                        return "running"
+                    advance(extra_delay)
+                    return last_status
+
+                status = PropertyMock(side_effect=read_status)
+                type(engine).status = status
+                with patch.object(zap_common.time, "monotonic", side_effect=lambda: elapsed), \
+                        patch.object(zap_common.time, "sleep", side_effect=advance):
+                    if error:
+                        with self.assertRaises(error):
+                            zap_common.zap_ajax_spider(Mock(ajaxSpider=engine), "http://fixture.invalid/", 1)
+                    else:
+                        zap_common.zap_ajax_spider(Mock(ajaxSpider=engine), "http://fixture.invalid/", 1)
+                self.assertEqual(status.call_count, 12)
+                engine.stop.assert_not_called()
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "requires POSIX interval timers")
+    def test_ajax_control_calls_are_bounded_without_stopping_a_shared_daemon(self):
+        for stage in ("set_option_max_duration", "scan", "status", "number_of_results"):
+            with self.subTest(stage=stage):
+                engine = Mock()
+                engine.set_option_max_duration.return_value = "OK"
+                engine.scan.return_value = "OK"
+                engine.status = "running"
+
+                def stalled(*args, **kwargs):
+                    threading.Event().wait(.5)
+                    raise AssertionError("control call outlived the watchdog")
+
+                if stage in ("status", "number_of_results"):
+                    setattr(type(engine), stage, PropertyMock(side_effect=stalled))
+                else:
+                    getattr(engine, stage).side_effect = stalled
+                with patch.object(zap_common, "_SPIDER_CONTROL_SECONDS", .05), \
+                        patch.object(zap_common.time, "sleep"), self.assertRaises(TimeoutError):
+                    zap_common.zap_ajax_spider(Mock(ajaxSpider=engine), "http://fixture.invalid/", 1)
+                engine.stop.assert_not_called()
+                if stage == "set_option_max_duration":
+                    engine.scan.assert_not_called()
+
+    def test_ajax_cli_timeout_stops_its_own_launcher_and_skips_remaining_stages(self):
+        docker_dir = Path(zap_common.__file__).parent
+        for script, options in (("zap-baseline", ["--autooff"]), ("zap-full-scan", [])):
+            with self.subTest(script=script), ExitStack() as mocks:
+                spec = importlib.util.spec_from_file_location("packaged_scan", docker_dir / (script + ".py"))
+                runner = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(runner)
+                for name in ("ZAPv2", "start_zap_in_own_session", "wait_for_zap_start", "zap_tune",
+                             "zap_access_target", "zap_spider", "dump_log_file", "stop_zap_process_group",
+                             "zap_active_scan", "zap_wait_for_passive_scan", "zap_get_alerts"):
+                    mocks.enter_context(patch.object(runner, name))
+                mocks.enter_context(patch.object(runner.time, "sleep"))
+                mocks.enter_context(patch.object(runner, "running_in_docker", return_value=True))
+                provider_name = "zap_baseline_ajax_spider" if script == "zap-baseline" else "zap_ajax_spider"
+                provider = mocks.enter_context(patch.object(runner, provider_name, side_effect=TimeoutError("fixture deadline")))
+                mocks.enter_context(patch("builtins.print"))
+                with self.assertRaises(SystemExit) as result:
+                    runner.main(["-t", "http://fixture.invalid/", "-P", "19864", "-j", "--ajax-spider", *options])
+                self.assertEqual(result.exception.code, 3)
+                provider.assert_called_once()
+                runner.stop_zap_process_group.assert_called_once_with(runner.start_zap_in_own_session.return_value)
+                runner.zap_active_scan.assert_not_called()
+                runner.zap_wait_for_passive_scan.assert_not_called()
+                runner.zap_get_alerts.assert_not_called()
+
+    def test_ajax_owned_process_group_is_signalled_before_reaping_and_only_once(self):
+        proc = Mock(pid=8452, returncode=None)
+        def reaped(timeout):
+            proc.returncode = 0
+        proc.wait.side_effect = reaped
+        with patch("builtins.open"), patch.object(zap_common.subprocess, "Popen", return_value=proc) as spawn, \
+                patch.object(zap_common.os, "killpg") as killpg, patch.object(zap_common.time, "sleep"):
+            owner = zap_common.start_zap_in_own_session(19864, [])
+            self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+            zap_common.stop_zap_process_group(owner)
+            zap_common.stop_zap_process_group(owner)
+        self.assertEqual(killpg.call_args_list, [call(8452, signal.SIGTERM), call(8452, signal.SIGKILL)])
+        proc.wait.assert_called_once_with(timeout=5)
 
     def test_each_reported_percentage_is_sampled_once(self):
         for name in ("spider", "clientSpider"):

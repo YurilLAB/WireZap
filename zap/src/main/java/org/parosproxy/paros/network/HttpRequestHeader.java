@@ -165,6 +165,7 @@ public class HttpRequestHeader extends HttpHeader {
     private int mHostPort;
 
     private boolean mIsSecure;
+    private boolean transportSecure;
 
     /** Constructor for an empty header. */
     public HttpRequestHeader() {
@@ -203,6 +204,7 @@ public class HttpRequestHeader extends HttpHeader {
 
         mMethod = "";
         mUri = null;
+        transportSecure = false;
         mHostName = "";
         setHostPort(-1);
     }
@@ -295,6 +297,12 @@ public class HttpRequestHeader extends HttpHeader {
 
         try {
             parse(isSecure);
+            // Network 0.33.0 passes the channel TLS state with complete HTTP/1 headers. Its
+            // HTTP/2 adapter passes only a synthetic request line and the peer's :scheme.
+            transportSecure =
+                    isSecure
+                            && (HTTP10.equals(mVersion) || HTTP11.equals(mVersion))
+                            && data.endsWith("\n");
 
         } catch (HttpMalformedHeaderException e) {
             mMalformedHeader = true;
@@ -389,6 +397,20 @@ public class HttpRequestHeader extends HttpHeader {
      */
     public boolean isSecure() {
         return mIsSecure;
+    }
+
+    /** Returns whether the receiving transport established TLS for this request. */
+    public boolean isTransportSecure() {
+        return transportSecure;
+    }
+
+    /**
+     * Records the TLS state of the client connection for adapters that decode requests.
+     *
+     * @param secure whether the transport established TLS, independently of the request URI
+     */
+    public void setTransportSecure(boolean secure) {
+        transportSecure = secure;
     }
 
     /**

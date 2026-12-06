@@ -8,9 +8,10 @@ import unittest
 
 from test_wirezap_cli import cli
 from test_wirezap_comparison import bind
-from test_wirezap_har import BODY, ROUTE, archive, entry, record_for
+from test_wirezap_har import BODY, ROUTE, archive, entry, record_for, specification
 from tools.wirezap.assessment import assessment_reports
 from tools.wirezap.comparison import compare_assessments
+from tools.wirezap.har import evaluate_har
 from tools.wirezap.sharing import assessment_document
 
 
@@ -43,7 +44,15 @@ class DocumentRequestEvidenceTest(unittest.TestCase):
     profiles = (
         ("document only", [DEST], None),
         ("document navigation", DOCUMENT, None),
-        ("HTTP/2 request", [header(":method", "GET"), header(":path", "/private-query"), *DOCUMENT], None),
+        ("HTTP/2 request", [header(":method", "GET"), header(":path", "/a%2Fb?marker=private-url-canary"), *DOCUMENT], None),
+        ("equivalent authority", [header(":authority", "FIXTURE.INVALID:443"), *DOCUMENT], None),
+        ("wrong method", [header(":method", "POST"), *DOCUMENT], "document_metadata_invalid"),
+        ("wrong scheme", [header(":scheme", "http"), *DOCUMENT], "document_metadata_invalid"),
+        ("wrong authority", [header(":authority", "other.invalid"), *DOCUMENT], "document_metadata_invalid"),
+        ("wrong port", [header(":authority", "fixture.invalid:81"), *DOCUMENT], "document_metadata_invalid"),
+        ("wrong path", [header(":path", "/private-query"), *DOCUMENT], "document_metadata_invalid"),
+        ("missing query", [header(":path", "/a%2Fb"), *DOCUMENT], "document_metadata_invalid"),
+        ("duplicate method", [header(":method", "GET")] * 2 + DOCUMENT, "document_metadata_invalid"),
         ("case insensitive name, outer OWS", [header("seC-fetch-DEST", "\tdocument "), MODE], None),
         ("missing headers", None, "document_metadata_missing"),
         ("empty headers", [], "document_metadata_missing"),
@@ -88,6 +97,36 @@ class DocumentRequestEvidenceTest(unittest.TestCase):
                     self.assertNotIn("private", public)
                     self.assertNotIn("document", public)
                     self.assertNotIn(BODY, public)
+
+    def test_document_target_preserves_query_escaping_and_normalizes_origin(self):
+        for url, method, path, authority, matches in (
+            ("https://museum.test", "GET", "/", "museum.test", True),
+            ("https://museum.test?", "GET", "/?", "museum.test", True),
+            ("https://museum.test?", "GET", "/", "museum.test", False),
+            ("https://museum.test", "OPTIONS", "*", "museum.test", True),
+            ("http://[::1]:8080/hall", "GET", "/hall", "[0:0:0:0:0:0:0:1]:8080", True),
+            ("https://museum.test/a%2Fb", "GET", "/a/b", "museum.test", False),
+            ("http://museum.test/hall", "GET", "/hall", "museum.test:80", True),
+            ("http://museum.test/hall", "GET", "/hall", "museum.test:0", False),
+            ("https://museum.test/hall", "GET", "/hall", "museum.test:65536", False),
+            ("https://museum.test/hall", "GET", "/hall", "museum.test/", False),
+        ):
+            with self.subTest(url=url, path=path, authority=authority):
+                row = exchange([header(":authority", authority), header(":path", path), DEST], url=url, method=method)
+                raw = archive(row)
+                rule = specification(raw)
+                rule["routes"][0].update(url=url, method=method, require_document_request=True)
+                self.assertEqual(bool(evaluate_har(raw, rule, [ROUTE])[0]), matches)
+
+    def test_later_consistent_request_can_supply_document_evidence(self):
+        first = exchange([header(":path", "/other"), DEST])
+        later = exchange([header(":method", "GET"), DEST])
+        for rows in ([first, later], [later, first]):
+            with self.subTest(first=rows[0]):
+                report, diagnostics = evaluate(rows, rule={"require_document_request": True})
+                self.assertEqual(report["coverage"]["reached"], 1)
+                self.assertEqual(diagnostics["routes"][0]["observations"], 2)
+                self.assertEqual(diagnostics["routes"][0]["reasons"], [])
 
     def test_separate_entries_never_supply_each_others_missing_evidence(self):
         for first_doc, first_ok, second_doc, second_ok in product((False, True), repeat=4):

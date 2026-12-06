@@ -21,6 +21,8 @@ def fuzz(data):
         "role_id": "private-role", "tab_id": "private-tab", "states": expected,
     }).encode()
     seen, referenced, responded, navigated = set(), set(), set(), set()
+    visits = [0] * len(expected)
+    first_visible = [None] * len(expected)
     events = []
 
     def event(kind, **fields):
@@ -47,12 +49,31 @@ def fuzz(data):
               tab_id="private-tab" if target_tab else "other-tab")
         if role_ok and scope:
             navigated.add(slot)
+            visits[slot] += 1
             if referred:
                 referenced.add(slot)
             if received:
                 responded.add(slot)
             if all((target_tab, current, document, element, viewport, identity)):
+                if slot not in seen:
+                    first_visible[slot] = visits[slot]
                 seen.add(slot)
+    # Always include a valid revisit when requested, so the oracle exercises first
+    # witnesses on later visits without relying on several rare booleans coinciding.
+    if source.ConsumeBool():
+        slot = source.ConsumeIntInRange(0, len(expected) - 1)
+        place = expected[slot]["location_id"]
+        event("identity", role_id="private-role", verified=True)
+        for nav in ("revisit-start", "revisit-return"):
+            event("navigation", in_scope=True, location_id=place, navigation_id=nav)
+        event("visible", navigation_id="revisit-return", location_id=place,
+              condition_id="private-heading", document_visible=True, element_visible=True,
+              in_viewport=True, identity_verified=True, role_id="private-role")
+        navigated.add(slot)
+        visits[slot] += 2
+        if slot not in seen:
+            first_visible[slot] = visits[slot]
+        seen.add(slot)
     event("identity", role_id="private-role", verified=True)
     final_identity = True
     if source.ConsumeBool():
@@ -97,6 +118,8 @@ def fuzz(data):
         assert row["referenced"] == (i in referenced)
         assert row["with_http_response"] == (i in responded)
         assert row["navigated"] == (i in navigated)
+        assert row["location_visits"] == visits[i]
+        assert row["first_visible_on_visit"] == first_visible[i]
         assert row["visible"] == (i in seen)
         if row["visible"]:
             assert not row["visibility_gaps"]

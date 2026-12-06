@@ -141,6 +141,8 @@ def fuzz_structured_har(data):
             ({**fixed, "headers": [{"name": "Content-Length", "value": "1234, 01234"}]}, "body_inconsistent"),
             ({**fixed, "headers": [{"name": "Content-Length", "value": "1, 2"}]}, "headers_invalid"),
             ({**fixed, "bodySize": 0, "_transferSize": 0}, None),
+            ({**fixed, "bodySize": len(BODY) - 1, "_transferSize": False}, "body_inconsistent"),
+            ({**fixed, "bodySize": len(BODY) - 1, "_transferSize": 0.0}, "body_inconsistent"),
             ({"status": 200, "_failureText": "aborted", "content": {"text": BODY.decode()}}, "transfer_failed"),
             ({"status": 200, "_error": [], "content": {"text": BODY.decode()}}, "transfer_status_invalid"),
             ({"status": 202, "headers": [{"name": ":status", "value": "202"}],
@@ -189,6 +191,12 @@ def fuzz_structured_har(data):
     document = {"name": "Sec-Fetch-Dest", "value": "document"}
     metadata = [
         ([document], None), ([], "document_metadata_missing"),
+        ([document, {"name": ":path", "value": "/start"}], None),
+        ([document, {"name": ":authority", "value": "FIXTURE.INVALID:443"}], None),
+        ([document, {"name": ":scheme", "value": "http"}], "document_metadata_invalid"),
+        ([document, {"name": ":authority", "value": "other.invalid"}], "document_metadata_invalid"),
+        ([document, {"name": ":path", "value": "/other"}], "document_metadata_invalid"),
+        ([document, {"name": ":method", "value": "POST"}], "document_metadata_invalid"),
         ([{"name": "Sec-Fetch-Dest", "value": "iframe"}], "request_not_document"),
         ([document, document], "document_metadata_invalid"),
         ([document, {"name": "Sec-Purpose", "value": "prefetch;prerender"}], "request_speculative"),

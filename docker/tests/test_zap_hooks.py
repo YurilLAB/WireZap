@@ -186,14 +186,14 @@ class TestZapHooks(unittest.TestCase):
         docker_image = "docker_image"
         port = 1234
         extra_zap_params = ["-config", "key=value"]
-        mount_dir = "/some/dir"
+        context_file = ""
 
         cid = "123"
 
-        with patch('subprocess.check_output', new=Mock(return_value=cid.encode())):
-            zap_common.start_docker_zap(docker_image, port, extra_zap_params, mount_dir)
+        with patch('subprocess.check_output', side_effect=[b'', '172.17.0.1', cid.encode(), b'']):
+            zap_common.start_docker_zap(docker_image, port, extra_zap_params, context_file)
 
-        hooks.start_docker_zap.assert_called_once_with(docker_image, port, extra_zap_params, mount_dir)
+        hooks.start_docker_zap.assert_called_once_with(docker_image, port, extra_zap_params, context_file)
         hooks.start_docker_zap_wrap.assert_called_once_with(cid)
 
     def test_zap_access_target_triggers_hook(self):
@@ -231,6 +231,8 @@ class TestZapHooks(unittest.TestCase):
 
         zap = Mock()
         zap.ajaxSpider.scan.return_value = "OK"
+        zap.ajaxSpider.set_option_max_duration.return_value = "OK"
+        zap.ajaxSpider.status = "stopped"
         target = "http://target.example.com"
         max_time = 10
 
@@ -282,6 +284,7 @@ class TestZapHooks(unittest.TestCase):
         zap = Mock()
         zap.context.import_context.return_value = context_id
         type(zap.context).context_list = PropertyMock(return_value=["Default Context", "My Context"])
+        zap.context.context.side_effect = lambda name: {"name": name, "id": context_id if name == "My Context" else "1"}
         context_file = "/path/to/context"
 
         zap_common.zap_import_context(zap, context_file)

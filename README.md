@@ -17,15 +17,15 @@ From a checkout of this repository, use a JDK supported by the build (Java 17 an
 ./gradlew :zap:run
 ```
 
-On Windows, run `gradlew.bat :zap:run` from Command Prompt. The first build downloads dependencies and checks the pinned add-ons before staging the desktop in `zap/build/run/`. Open **Help > WireZap Walkthrough...** to practice reviewing and redacting a sample report. [Build instructions](BUILDING.md) · [Walkthrough](docs/desktop-walkthrough.md) · [Desktop appearance](docs/desktop-appearance.md)
+On Windows, run `gradlew.bat :zap:run` from Command Prompt. The first build downloads dependencies and checks the pinned add-ons before staging the desktop in `zap/build/run/`. Open **Help > WireZap Walkthrough...** to practice reviewing and redacting a sample report. [Build instructions](BUILDING.md) · [Walkthrough](docs/desktop-walkthrough.md) · [Desktop appearance](docs/desktop-appearance.md) · [API file transfer](docs/api-file-transfer.md)
 
 ## Work with an assessment
 
 | Task | What WireZap provides |
 | --- | --- |
-| Inspect traffic and explore an application | Review requests in History and use the bundled Traditional or Client Spider. The benchmark compares server arrivals with exported evidence and distinguishes browser document visits from background requests. [Bundled add-ons](docs/default-addons.md) · [Spider measurements](docs/browser-evidence-plan.md) |
+| Inspect traffic and explore an application | Review requests in History and use the bundled Traditional or Client Spider. The live benchmark compares both with the optional native AJAX Spider and shows which pages and findings each contributes on paired good and bad sites. [Bundled add-ons](docs/default-addons.md) · [Spider benchmark](docs/browser-evidence-plan.md#good-and-bad-site-benchmark) |
 | Verify coverage and findings | Check a recorded assessment against its expected routes, inspect missing evidence, and compare two runs. [Assessment guide](docs/assessment-evidence.md) |
-| Record a review decision | Keep a private revision history for a finding, linked to the assessment and evidence used by the reviewer. [Analyst review](docs/assessment-evidence.md#record-an-analyst-decision) |
+| Record a review decision | Keep a private revision history, check whether the original evidence is still available, and include a selected decision in a team draft. [Analyst review](docs/assessment-evidence.md#record-an-analyst-decision) |
 | Share a reviewed report | Redact selected text, save a recipient PDF, copy it or prepare an email draft. Keep any protected original separately. [Report review](docs/assessment-evidence.md#review-a-report-and-redact-text) · [Desktop privacy](docs/desktop-privacy.md) |
 
 ## Project and development

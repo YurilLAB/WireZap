@@ -6,6 +6,9 @@ WireZap can now summarize a private recording of which screens a particular brow
 
 - [What the tools show](#what-the-tools-show)
 - [Five-page discovery check](#five-page-discovery-check)
+- [Good and bad site benchmark](#good-and-bad-site-benchmark)
+- [Live handoff on a shared reading list](#live-handoff-on-a-shared-reading-list)
+- [Museum coverage and shared-session history](#museum-coverage-and-shared-session-history)
 - [Crawler measurement research and checks](#crawler-measurement-research-and-checks)
 - [Repeat a paired package comparison](#repeat-a-paired-package-comparison)
 - [Review a recorded browser map](#review-a-recorded-browser-map)
@@ -18,6 +21,10 @@ WireZap can now summarize a private recording of which screens a particular brow
 ## What the tools show
 
 The upstream references were checked on 6 December 2026.
+
+Demir and colleagues compared 24 web-measurement setups and found that configuration choices affected the results. Zeber and colleagues measured differences between automated crawls and human browsing of the same domains. For WireZap this motivates recording the provider that ran and measuring HTTP arrivals and browser document requests separately. The five-page fixture measures those events on that site. [Demir et al., WWW 2022](https://doi.org/10.1145/3485447.3512214), [Zeber et al., WWW 2020](https://doi.org/10.1145/3366423.3380104)
+
+The isolated package check exercises the Traditional and Client jobs, then runs the legacy AJAX job on the default installation and checks the Client compatibility warning. A final fresh-profile run uses a temporary installation with the separately pinned native AJAX add-on. Its native URL statistic, browser document requests and matching HAR exchanges provide independent checks. The paired package benchmark continues to compare the two default engines. [Assessment readiness by provider](assessment-evidence.md#coverage-and-finding-prerequisites)
 
 | Engine | WireZap Linux preview | What to use as evidence |
 | --- | --- | --- |
@@ -37,6 +44,106 @@ We gave the unmodified Traditional Spider 0.20.0 HTML parser two in-memory HTTP 
 We exercised the context-filtered YAML writer in that package on Java 17. A fixture with two eligible URLs produced four nodes. The export included the root and an out-of-context parent's name to preserve the tree, plus one visited and one unvisited child. Only the unvisited child had a `visited` field. Across 256 combinations of scope and visit flags on four ordinary nodes, the output matched the expected names, URLs, counts, and visit fields. An additional storage node was omitted in all cases. Raw map labels can therefore disclose information outside the intended context, and the node total includes more than visited pages. [Pinned Client Map writer](https://github.com/zaproxy/zap-extensions/blob/client-v0.35.0/addOns/client/src/main/java/org/zaproxy/addon/client/internal/ClientMapWriter.java#L70-L149)
 
 Burp Suite Professional's crawl paths view shows the first path discovered to a location, its actions and associated HTTP messages. It can show a browser screenshot. Its regular project view combines runs, while an isolated scan has its own view. Burp documents that a fragment can change an application's screen without another server request. These are useful distinctions for a WireZap review. An isolated capture identifies which run supplied the evidence, and a browser observation can explain a screen change absent from HTTP history. This is a comparison of documented behavior. We have no head-to-head measurement of coverage or speed. [Burp Professional crawl paths](https://portswigger.net/burp/documentation/desktop/tools/target/crawl-paths), [Burp crawl settings](https://portswigger.net/burp/documentation/scanner/scan-configurations/crawl-settings)
+
+### Good and bad site benchmark
+
+Each spider starts at the home page of two local sites with the same navigation. Eight public routes include a link inside a collapsed archive, a button that opens more resources, release notes and a JSON catalog. A local sign-in form opens a demo session for three protected routes: the dashboard, its activity page and a profile API requested by the browser. A twelfth route has no inbound link. Reaching that control fails the benchmark.
+
+| Site | Expected observations |
+| --- | --- |
+| Good | Zero findings for the three checks below. The catalog sets `X-Content-Type-Options: nosniff`. |
+| Bad | The archive contains an inert credential marker in an HTML comment. The catalog contains a synthetic policy marker and omits the security header. |
+
+The marker checks search verified response bodies. Only a matching instance in the packaged scanner's passive report earns credit for rule 10021. The fixture keeps these three labels separate in the JSON so a marker match cannot stand in for a scanner detection. Rule 10021 is a low-risk configuration check. These results measure only the declared cases. [ZAP rule 10021](https://www.zaproxy.org/docs/alerts/10021/)
+
+Java 17 CI runs Traditional, Client and native AJAX against both sites inside a loopback-only network. Every attempt gets a fresh site, session and profile. The scorer matches response receipts, bodies and request metadata between the server and the spider's HAR. A login redirect counts as blocked. A successful response from a protected route requires the server to have accepted the demo session. HTTP retrieval and browser document requests have separate denominators. A browser document request alone cannot establish what the user saw on screen.
+
+The CI summary shows each engine and the union of its site's three runs. The JSON also lists misses, routes and findings unique to each engine, and differences between site variants. Duplicate visits earn credit once. The team result is available only after all three runs for that site have complete evidence. It measures how the engines complement each other when they start independently from the same seed.
+
+The first complete packaged run reached the same routes on both variants. The CI gate expects the team to retrieve all 11 eligible routes and navigate to all nine HTML pages on each site. Individual engine scores remain visible. [Packaged run and scorecard](https://github.com/YurilLAB/WireZap/actions/runs/47609626963/job/145956084572)
+
+| Engine | Public routes | Protected routes | Bad-site labels found | Observed gap |
+| --- | ---: | ---: | ---: | --- |
+| Traditional | 6/8 | 0/3 | 3/3 | Missed the button-opened resources, release notes and authenticated routes. |
+| Client | 8/8 | 3/3 | 3/3 | Reached the full eligible inventory. |
+| Native AJAX | 7/8 | 3/3 | 2/3 | Missed the archive behind the collapsed disclosure and its credential marker. |
+| Combined | 8/8 | 3/3 | 3/3 | Matched Client alone on this pair. |
+
+All three engines produced zero scored findings on the clean site and left the unlinked control untouched. All three supplied traffic that triggered the missing-header rule on the bad catalog.
+
+To reproduce the six runs, use the Linux archive, its expected digest, Firefox and the pinned native AJAX add-on from the [Java CI workflow](../.github/workflows/ci.yml). Supply a new output filename:
+
+```sh
+python3 tests/with_loopback_only.py python3 tests/live_wirezap_har.py \
+  "$archive" --sha256 "$sha256" --spider-firefox "$firefox" \
+  --native-ajax-addon "$addon" --site-pair-output "$PWD/site-pair.json"
+python3 tests/summarize_wirezap_site_pair.py site-pair.json
+```
+
+### Live handoff on a shared reading list
+
+This experiment asks whether three spiders can finish a fixed reading list with fewer duplicate requests. The loopback site serves three public documents: a guide behind an ordinary link, an archive inside a collapsed disclosure, and release notes behind a JavaScript button. A fourth page holds the index.
+
+Traditional runs first, followed by native AJAX and Client. In the independent group every engine sees the full index. In the handoff group the runner verifies each completed engine's HAR against the server receipts and the fixed edition of each document. It passes the verified document IDs to the next index, which omits the links for documents already retrieved. A failed capture contributes no IDs. Each engine starts a fresh profile and site. The three leaf documents remain directly available with identical content in both groups.
+
+CI runs both groups twice, reversing which group goes first for each engine in the second round. It reports successful GETs of the three documents and the number of times a different engine retrieved a document already read. An extra request by the same browser counts toward the GET total only. The comparison requires all six attempts in each round and full coverage in both groups. Passing both rounds requires fewer GETs and fewer cross-engine revisits. Request counts exclude the index and browser housekeeping. The experiment measures retrieval of public documents; the paired good/bad site separately measures login coverage and passive findings.
+
+To reproduce it, add `--reading-output "$PWD/reading.json"` to the packaged fixture command above and choose a new output file. Render its two-round table with `python3 tests/benchmark_wirezap_reading.py summarize reading.json`.
+
+### Museum coverage and shared-session history
+
+The museum has 11 public pages on `museum.localhost` and five on its collection subdomain. Both names resolve to loopback inside the launcher. Visitors can follow links through exhibitions and object records, open a disclosure or activate a button that inserts a trail link. Removing one editorial link leaves its object record directly accessible. An unlinked exhibition brochure is a second control. A Firefox visitor following the controls reached 16/16 pages with the link and 15/16 without it. Neither visit requested the brochure. [Fixture and inventory](../tests/fixture_wirezap_museum.py), [Firefox navigation check](../tests/check_wirezap_museum_browser.py)
+
+Every spider receives the museum entrance as its only starting URL. Each engine has a one-minute provider budget. The independent runs compare the URLs in the origin receipts with the packaged HTTP archive, including the host, port, request target, method, response and browser fetch metadata. The output counts successful page GETs, repeated page GETs and distinct routes with a browser document request. A measured row describes the observed interval. The provider's own reason for ending can be unavailable. A scope escape, a disconnected-page request, a failed process or a missing exchange prevents a team coverage verdict. [Measurement runner](../tests/benchmark_wirezap_museum.py)
+
+The packaged baseline runs the Traditional Spider and, when requested, one browser provider. They share a ZAP session and a Sites tree. Each starts with the target and its own provider interface. The next spider receives no list of confirmed page visits from its predecessor. Browser document requests can contribute evidence about a page that the Traditional Spider already fetched. Client integration also listens for native AJAX completion and can issue direct HTTP requests for in-scope DOM references. These requests appear in the same history. A native URL statistic counts processed messages and can include repeats. [Packaged baseline](../docker/zap-baseline.py), [Client integration](https://www.zaproxy.org/docs/desktop/addons/client-side-integration/ajax-scan/), [pinned native AJAX statistic](https://github.com/zaproxy/zap-extensions/blob/06c3ade40fcc51a85d1227734c64451b95794ba2/addOns/spiderAjax/src/main/java/org/zaproxy/zap/extension/spiderAjax/automation/AjaxSpiderJob.java#L478-L494)
+
+The shared-session control runs Traditional and Client in one packaged process. It checks a Traditional export against the museum receipts before releasing the Client job. The second export distinguishes receipts retained from the first stage, fresh exchanges for previously visited pages, and first visits. Timing identifies the interval in which a request arrived. Per-request attribution to an individual Java component needs a separate observer. The reading-list experiment above measures a publisher that deliberately changes the links it serves between runs. [Shared-session check](../tests/benchmark_wirezap_museum_session.py)
+
+For independent runs, pass the extracted WireZap installation, the WireZap installation with the pinned native AJAX add-on, and the Firefox executable. The shared-session run takes the base WireZap installation and Firefox. The Linux launcher uses util-linux to create user, mount and network namespaces and bind a temporary hosts file inside the private mount namespace.
+
+```sh
+tests/run_museum_benchmark.sh "$wirezap" "$wirezap_native" "$firefox"
+tests/run_museum_benchmark.sh "$wirezap" "$wirezap_native" "$firefox" --scope museum-only
+tests/run_museum_benchmark.sh "$wirezap" "$wirezap_native" "$firefox" --omit-object-link
+tests/run_museum_benchmark.sh --shared-session "$wirezap" "$firefox"
+```
+
+Stafeev and Pellegrino found that crawler rankings depend on workload, settings and resources. These fixture results apply to the tested build, browser, time budget and site edition. A general performance claim would require repeated paired measurements across more than one type of site. [USENIX Security 2024](https://www.usenix.org/conference/usenixsecurity24/presentation/stafeev)
+
+On 7 December 2026 the local runs used WireZap `2ad7d11`, Firefox 153.8 ESR, Traditional 0.20.0, Client 0.35.0 and optional native AJAX 23.33.0. The Linux archive SHA-256 was `d152ff4661035575be7dc321f1703554dc4af2c3154c53c56bc3ff1fc6e31501`. All three independent jobs had both origins in scope. Each row below is a fresh session from the first trial.
+
+| Provider | Public routes with verified GETs (of 16) | Routes with a browser document request | Successful page GETs | Repeat page GETs |
+| --- | ---: | ---: | ---: | ---: |
+| Traditional | 15 | 0 | 17 | 2 |
+| Client | 15 | 15 | 49 | 34 |
+| Native AJAX | 13 | 13 | 36 | 23 |
+
+Traditional missed the button-generated trail. Client reached the trail and missed the teachers' pack. Together their HTTP receipts cover all 16 pages. Across all three jobs, browser document requests covered 15 pages. No job requested the unlinked brochure.
+
+In a second independent run of the same package with the same scope and budgets, Client missed the trail as well. It made 54 successful page GETs, including 40 repeats, and reached 14 routes. Traditional and native AJAX repeated their first results. The combined second trial reached 15/16 HTTP routes and had browser document receipts for 14/16. The first trial used an earlier version of the grader. The repeat and both controls used the final grader, which also requires a document receipt from browser providers. Both trials met that condition. [Per-engine results for all four trials](benchmarks/museum-independent-2026-12-07.jsonl)
+
+When only the museum origin was allowed, the independent jobs together reached all 11 eligible pages and recorded document requests for all 11. Removing the object link gave 15/15 for both measures across the independent jobs. Across the four trials, all 12 provider runs recorded zero out-of-scope origin requests and zero requests for disconnected controls.
+
+| Shared-session case | Routes reached in Traditional stage | New HTTP routes in Client stage | Verified Client document routes | Client page GETs to previously reached routes / all Client page GETs | First-stage and fresh receipts retained in final export |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Both origins, 16 pages | 15 | 1 | 13 | 52 / 54 | 19 / 19 and 64 / 64 |
+| Museum only, 11 pages | 11 | 0 | 8 | 39 / 39 | 15 / 15 and 49 / 49 |
+| Object link removed, 15 pages | 14 | 1 | 13 | 49 / 51 | 18 / 18 and 61 / 61 |
+
+The new page in both two-origin sessions was the river trail. No shared-session run requested the brochure, departed from its declared scope, or requested the catalogue object after its link was removed. These measurements show how much traffic revisited known pages and how many of those pages received browser evidence. Skipping every previously fetched URL would discard that distinction. [Recorded shared-session results](benchmarks/museum-shared-session-2026-12-07.jsonl)
+
+A second both-origin shared session on the same build reached 16/16 again. Client made 57 successful page GETs and 55 were to previously fetched routes. Twelve previously fetched routes received their first browser document request. The river trail was the only newly fetched page. Both exports together corroborated all 86 origin receipts.
+
+The shared-session result lists `first_document_on_previously_fetched_pages` for routes fetched in the first stage that receive their first verified browser document request during the second. Repeated document requests for the same route contribute one label. Both HAR graders compare the fetch metadata for every receipt, including previously unseen header values. An unrecognized value can establish a matching HTTP exchange while receiving no document credit.
+
+With Atheris installed, run the following command from the repository root to fuzz receipt retention, repeats and first document observations. It records exchanges once on the local museum and mutates the captures in memory.
+
+```sh
+PYTHONPATH=. python3 tests/fuzz_wirezap_museum_session.py -runs=25000 -seed=261207 -max_len=64
+```
+
+A further run used the consolidated Linux archive (SHA-256 `d53cfcd2785f68cef6da27ca0ae6277740ad8f570a8a6c316c178d98d58d4707`). Traditional, Client and native AJAX independently reached 15, 15 and 13 pages. All three missed the button-generated river trail, so the combined result was 15/16. They made 2, 36 and 23 repeat page GETs respectively. In a shared session restricted to the primary museum host, HTTP coverage was 11/11. All 40 Client page GETs revisited pages Traditional had already fetched, and nine pages gained their first browser-document evidence. All 65 origin receipts were corroborated. The excluded subdomain and unlinked brochure received zero requests.
 
 ### Five-page discovery check
 
@@ -106,7 +213,11 @@ Two genuine captures from each packaged spider supplied 10 equivalent controls a
 
 A second replay used six genuine exports from the two packaged engines. Each export supplied seven equivalent variations and twelve damaged variations. At `f650d09` the benchmark accepted 66 of the 72 damaged variations and rejected six valid ones where every root request used an empty path. The corrected grader accepted all 42 equivalent variations and rejected all 72 damaged ones. The empty path and slash identify the same HTTP root for these GET requests. Failed or redirected seed entries now fail the comparison, as do range or encoding claims on the fixture’s known full, uncompressed responses. [Results by variation](benchmarks/spider-har-replay-2026-12-06.csv), [HTTP URI normalization](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.3)
 
-The packaged CI run also removes the chapter’s only link to the appendix while preserving the five-page inventory. A valid negative control reports successful engine exit, a matching HAR, and the appendix as the only missing required page. Traditional then reaches two pages and Client reaches four. A crash or an unreadable export fails the control even if the appendix is missing.
+The five-page removal control removes the chapter’s only link to the appendix while preserving the inventory. A valid negative control reports successful engine exit, a matching HAR, and the appendix as the only missing required page. Traditional then reaches two pages and Client reaches four. A crash or an unreadable export fails the control even if the appendix is missing.
+
+The packaged discovery job now selects the eight-page field-guide edition. From the appendix a public field notebook links to a winter survey method and boardwalk access notes. The latter link includes a section fragment. Each engine row lists the exact notebook pages it reached and missed. The site-tree exporter can also create an empty GET reference for an intermediate directory. The grader recognizes these references only at the root or at an exact ancestor of an observed inventory page. The expanded result counts root seeds and directory references separately. Both contribute zero page visits, and each origin response still needs its own receipt. The original five-page inventory is still the default for the standalone comparison command. Run the same command with `--field-guide` to select the expanded edition.
+
+The expanded removal control deletes only the chapter-to-appendix link. The appendix and all three notebook pages still serve their full responses. The positive run checks retrieval of the notebook, and the control requires zero requests for those four disconnected paths and a matching export for the remaining pages. Traditional is graded on verified HTTP retrieval and browser engines on document requests. This control also catches a crawler that receives the answer paths as seeds.
 
 A separate manual control replaced the root page’s button click handler with the HTML `disabled` attribute while keeping its destination in the inventory. Upstream ZAP 2.17.1 and WireZap each reached the same three pages with Traditional. Client reached four pages in both packages and reported only `/button-page` missing. The fixture recorded 7 upstream and 11 WireZap GETs for Client. All four launches exited successfully and their exports matched the server records.
 
@@ -123,6 +234,10 @@ python3 -m tools.wirezap.browser_map inventory.json recording.json --share-to ou
 The **browser state report** gives the number of distinct expected states observed in the foreground and the number still unverified. Its location counts give distinct inventory locations with a reference, any HTTP response, or a top-level navigation recorded in the intended tab and identity interval. A 404 or a prefetch may contribute a response. Locations may appear in several columns. Multiple expected screens can also share one location. The report contains only totals, fixed status labels and completion reasons. For external recipients, the ZIP contains a fresh `report.json` with neutral archive metadata. [Sharing guide](assessment-evidence.md#share-a-redacted-archive)
 
 To investigate a missed screen, run the reader with `--state-diagnostics private-states.json`. Choose a new private filename. Each row identifies the expected location and condition, and shows whether that location was referenced, returned any HTTP response or was navigated to. The `visible` flag applies to the individual condition. Two conditions at the same location can have different outcomes. The file includes SHA-256 hashes of both inputs.
+
+The private row also reports `location_visits`, counting recorded navigations to that location in the selected tab with the expected identity and scope. `first_visible_on_visit` gives the one-based visit on which the condition first satisfied all visibility checks, or `null` if it was never verified. Replayed events retain their original sequence number and count once. These fields can explain what a revisit contributed even when the run ended early.
+
+A loopback Firefox fixture served identical HTML on four requests to the same planner URL. The first visit showed the initial screen. The second showed a returning-visitor message using session storage. The third added no new visible state, and a fresh browser context showed the initial screen again. The regression checks the visible result, the input bytes and the first visit recorded for each condition. [Firefox fixture](../tests/live_wirezap_browser_states.py), [browser session storage](https://developer.mozilla.org/en-US/docs/Web/API/Window/sessionStorage)
 
 Unverified conditions may list `document_hidden`, `element_hidden` or `outside_viewport` when a correctly bound observation recorded that condition. The list can combine failures from several attempts. An empty list on an unverified condition means there was no qualifying observation to explain the miss. One valid visible observation verifies the state and clears earlier gaps from its row. The public JSON and recipient ZIP retain their existing totals. Publish the ZIP in a separate invocation.
 

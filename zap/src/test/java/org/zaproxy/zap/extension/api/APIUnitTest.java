@@ -22,9 +22,11 @@ package org.zaproxy.zap.extension.api;
 import static org.hamcrest.CoreMatchers.notNullValue;
 import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.BDDMockito.given;
@@ -35,15 +37,23 @@ import static org.mockito.Mockito.withSettings;
 import java.net.Inet4Address;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import net.sf.json.JSON;
 import net.sf.json.JSONObject;
 import org.apache.commons.httpclient.URI;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.quality.Strictness;
+import org.parosproxy.paros.Constant;
 import org.parosproxy.paros.model.Model;
 import org.parosproxy.paros.model.OptionsParam;
 import org.parosproxy.paros.network.HttpHeader;
@@ -55,6 +65,9 @@ import org.parosproxy.paros.view.View;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.zaproxy.zap.network.DomainMatcher;
+import org.zaproxy.zap.network.HttpRequestBody;
+import org.zaproxy.zap.testutils.Log4jTestAppender;
+import org.zaproxy.zap.utils.I18N;
 import org.zaproxy.zap.utils.ZapXmlConfiguration;
 
 /** Unit test for {@link API}. */
@@ -723,7 +736,11 @@ class APIUnitTest {
             // When
             HttpMessage requestHandled =
                     api.handleApiRequest(
-                            createApiRequest(new byte[] {127, 0, 0, 1}, hostHeader, baseUrl),
+                            createApiRequest(
+                                    new byte[] {127, 0, 0, 1},
+                                    hostHeader,
+                                    baseUrl,
+                                    "https".equals(uri.getScheme())),
                             createMockedHttpInputStream(),
                             createMockedHttpOutputStream(),
                             true);
@@ -766,9 +783,16 @@ class APIUnitTest {
 
     private static HttpRequestHeader createApiRequest(
             byte[] remoteAddress, String hostname, String requestUri) throws Exception {
+        return createApiRequest(remoteAddress, hostname, requestUri, false);
+    }
+
+    private static HttpRequestHeader createApiRequest(
+            byte[] remoteAddress, String hostname, String requestUri, boolean transportSecure)
+            throws Exception {
         HttpRequestHeader httpRequestHeader =
                 new HttpRequestHeader(
-                        "GET " + requestUri + " HTTP/1.1\r\n" + "Host: " + hostname + "\r\n");
+                        "GET " + requestUri + " HTTP/1.1\r\n" + "Host: " + hostname + "\r\n\r\n",
+                        transportSecure);
         httpRequestHeader.setSenderAddress(Inet4Address.getByAddress(remoteAddress));
         return httpRequestHeader;
     }
@@ -804,6 +828,237 @@ class APIUnitTest {
         API api = new API();
         api.setOptionsParamApi(options);
         return api;
+    }
+
+    @Nested
+    class RequestAdmission {
+        private static final String KEY = "synthetic-form-key";
+        private static final String PATH = "/JSON/test/action/test/";
+        private final API api = new API();
+        private final OptionsParamApi options = createOptionsParamApi();
+        private final TestApiImplementor impl = new TestApiImplementor();
+        private final HttpInputStream input = createMockedHttpInputStream();
+        private final HttpOutputStream output = createMockedHttpOutputStream();
+
+        @BeforeEach
+        void setUp() {
+            options.setKey(KEY);
+            api.setOptionsParamApi(options);
+            api.registerApiImplementor(impl);
+        }
+
+        private HttpRequestHeader request(String method, String path) throws Exception {
+            HttpRequestHeader header =
+                    new HttpRequestHeader(method + " " + path + " HTTP/1.1\r\nHost: zap\r\n\r\n");
+            header.setSenderAddress(Inet4Address.getLoopbackAddress());
+            header.setHeader(HttpHeader.CONTENT_TYPE, HttpHeader.FORM_URLENCODED_CONTENT_TYPE);
+            return header;
+        }
+
+        @Test
+        void shouldRejectOversizedDeclaredBodyBeforeRead() throws Exception {
+            HttpRequestHeader req = request("POST", PATH);
+            req.setContentLength(API.MAX_UNAUTHENTICATED_BODY_BYTES + 1);
+            HttpMessage result = api.handleApiRequest(req, input, output);
+            assertThat(result.getResponseHeader().getStatusCode(), is(413));
+            assertThat(result.getResponseHeader().isConnectionClose(), is(true));
+            Mockito.verify(input, Mockito.never()).readRequestBody(req);
+            assertThat(impl.wasUsed(), is(false));
+        }
+
+        @Test
+        void shouldRejectEncodedBodyBeforeReadingWhenNoCredentialsAreAvailable() throws Exception {
+            HttpRequestHeader req = request("POST", PATH);
+            req.setContentLength(1);
+            req.addHeader(HttpHeader.CONTENT_ENCODING, "identity");
+            req.addHeader(HttpHeader.CONTENT_ENCODING, "gzip");
+            assertThat(
+                    api.handleApiRequest(req, input, output).getResponseHeader().getStatusCode(),
+                    is(415));
+            Mockito.verify(input, Mockito.never()).readRequestBody(req);
+        }
+
+        @Test
+        void shouldAcceptFormBodyKeyAtAdmissionLimit() throws Exception {
+            HttpRequestHeader req = request("POST", PATH);
+            req.setContentLength(API.MAX_UNAUTHENTICATED_BODY_BYTES);
+            when(input.readRequestBody(req)).thenReturn(new HttpRequestBody("apikey=" + KEY));
+            assertThat(
+                    api.handleApiRequest(req, input, output).getResponseHeader().getStatusCode(),
+                    is(200));
+            assertThat(impl.wasUsed(), is(true));
+        }
+
+        @Test
+        void shouldAllowLargerDeclaredBodyWithHeaderKey() throws Exception {
+            HttpRequestHeader req = request("POST", PATH);
+            req.setContentLength(API.MAX_UNAUTHENTICATED_BODY_BYTES + 1);
+            req.setHeader(HttpHeader.X_ZAP_API_KEY, KEY);
+            when(input.readRequestBody(req)).thenReturn(new HttpRequestBody("field=value"));
+            assertThat(
+                    api.handleApiRequest(req, input, output).getResponseHeader().getStatusCode(),
+                    is(200));
+            assertThat(impl.wasUsed(), is(true));
+        }
+
+        @Test
+        void shouldHonorQueryNonceOnceWhenItAdmitsBody() throws Exception {
+            String nonce = api.getOneTimeNonce(PATH);
+            HttpRequestHeader req = request("GET", PATH + "?apinonce=" + nonce);
+            req.setContentLength(API.MAX_UNAUTHENTICATED_BODY_BYTES + 1);
+            when(input.readRequestBody(req)).thenReturn(new HttpRequestBody("x"));
+            assertThat(
+                    api.handleApiRequest(req, input, output).getResponseHeader().getStatusCode(),
+                    is(200));
+            assertThat(
+                    api.handleApiRequest(req, input, output).getResponseHeader().getStatusCode(),
+                    is(413));
+            Mockito.verify(input).readRequestBody(req);
+        }
+
+        @Test
+        void shouldHonorHeaderKeyPrecedenceAndPostParameterSource() throws Exception {
+            HttpRequestHeader req = request("GET", PATH + "?apikey=" + KEY);
+            req.setContentLength(API.MAX_UNAUTHENTICATED_BODY_BYTES + 1);
+            req.setHeader(HttpHeader.X_ZAP_API_KEY, "incorrect");
+            assertThat(
+                    api.handleApiRequest(req, input, output).getResponseHeader().getStatusCode(),
+                    is(413));
+            HttpRequestHeader post = request("POST", PATH + "?apikey=" + KEY);
+            post.setContentLength(API.MAX_UNAUTHENTICATED_BODY_BYTES + 1);
+            assertThat(
+                    api.handleApiRequest(post, input, output).getResponseHeader().getStatusCode(),
+                    is(413));
+            Mockito.verify(input, Mockito.never()).readRequestBody(Mockito.any());
+        }
+
+        @Test
+        void shouldRequireReceivedTransportTlsInSecureOnlyMode() throws Exception {
+            options.setSecureOnly(true);
+            HttpRequestHeader req = request("GET", "https://zap" + PATH);
+            req.setHeader(HttpHeader.X_ZAP_API_KEY, KEY);
+            assertThat(req.isSecure(), is(true));
+            assertThat(
+                    api.handleApiRequest(req, input, output).getRequestHeader().isEmpty(),
+                    is(true));
+            assertThat(impl.wasUsed(), is(false));
+
+            req.setMessage("GET " + PATH + " HTTP/1.1\r\nHost: zap\r\n\r\n", true);
+            req.setHeader(HttpHeader.X_ZAP_API_KEY, KEY);
+            assertThat(
+                    api.handleApiRequest(req, input, output).getResponseHeader().getStatusCode(),
+                    is(200));
+            assertThat(impl.wasUsed(), is(true));
+        }
+
+        @Test
+        void shouldRequireTransportEvidenceForHttp2AndResetItOnReuse() throws Exception {
+            options.setSecureOnly(true);
+            HttpRequestHeader req = request("GET", PATH);
+            req.setMessage("GET https://zap" + PATH + " HTTP/2", true);
+            req.setHeader(HttpHeader.X_ZAP_API_KEY, KEY);
+            assertThat(
+                    api.handleApiRequest(req, input, output).getRequestHeader().isEmpty(),
+                    is(true));
+            req.setTransportSecure(true);
+            assertThat(
+                    api.handleApiRequest(req, input, output).getResponseHeader().getStatusCode(),
+                    is(200));
+            req.setMessage("GET https://zap" + PATH + " HTTP/1.1\r\nHost: zap\r\n\r\n", false);
+            assertThat(req.isTransportSecure(), is(false));
+        }
+    }
+
+    @Nested
+    class RequestLogging {
+
+        private static final String PRIVATE = "synthetic-private-value";
+        private final byte[] address = {127, 0, 0, 1};
+        private final API api = new API();
+        private final Logger logger = LoggerContext.getContext().getLogger(API.class.getName());
+        private final Log4jTestAppender appender = new Log4jTestAppender();
+        private Level previousLevel;
+        private I18N previousMessages;
+
+        @BeforeEach
+        void captureLogs() {
+            previousMessages = Constant.messages;
+            Constant.messages = new I18N(Locale.ROOT);
+            previousLevel = logger.getLevel();
+            logger.addAppender(appender);
+            logger.setLevel(Level.DEBUG);
+            OptionsParamApi options = createOptionsParamApi();
+            options.setKey(PRIVATE);
+            options.setReportPermErrors(true);
+            api.setOptionsParamApi(options);
+        }
+
+        @AfterEach
+        void restoreLogger() {
+            logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+            Constant.messages = previousMessages;
+        }
+
+        private void assertPrivateLogs(String sensitive) {
+            assertThat(appender.getLogEvents().isEmpty(), is(false));
+            for (var event : appender.getLogEvents()) {
+                assertThat(event.getMessage(), not(containsString(sensitive)));
+                assertThat(event.getException(), is(nullValue()));
+            }
+        }
+
+        @Test
+        void shouldKeepKeysOutOfLogsForAcceptedAndDeniedRequests() throws Exception {
+            TestApiImplementor impl = new TestApiImplementor();
+            impl.addApiShortcut("shortcut");
+            api.registerApiImplementor(impl);
+            String url = "/shortcut?apikey=" + PRIVATE;
+            api.handleApiRequest(
+                    createApiRequest(address, API.API_DOMAIN, url),
+                    createMockedHttpInputStream(),
+                    createMockedHttpOutputStream());
+            assertThat(impl.wasUsed(), is(true));
+            HttpRequestHeader denied = createApiRequest(address, API.API_DOMAIN, url);
+            denied.setHeader(HttpHeader.X_ZAP_API_KEY, PRIVATE + "-wrong");
+            assertThat(api.hasValidKey(denied, new JSONObject()), is(false));
+            denied.setHeader(HttpHeader.X_ZAP_API_NONCE, PRIVATE + "-nonce");
+            assertThat(api.hasValidKey(denied, new JSONObject()), is(false));
+            api.handleApiRequest(
+                    createApiRequest(new byte[] {10, 0, 0, 2}, API.API_DOMAIN, url),
+                    createMockedHttpInputStream(),
+                    createMockedHttpOutputStream());
+            assertPrivateLogs(PRIVATE);
+        }
+
+        @Test
+        void shouldKeepMalformedParameterValuesOutOfLogs() throws Exception {
+            JSONObject parsed = API.getParams("apikey=" + PRIVATE + "&bad=%GG&missing-separator");
+            assertThat(parsed.getString("apikey"), is(PRIVATE));
+            assertPrivateLogs(PRIVATE);
+        }
+
+        @Test
+        void shouldKeepCallbackTokensAndExceptionDetailsOutOfLogs() throws Exception {
+            ApiImplementor impl = mock(ApiImplementor.class);
+            given(impl.handleCallBack(Mockito.any()))
+                    .willThrow(new ApiException(ApiException.Type.ILLEGAL_PARAMETER, PRIVATE))
+                    .willThrow(new IllegalStateException(PRIVATE));
+            String callback = api.getCallBackUrl(impl, "http://example.com");
+            for (int expected : List.of(400, 500)) {
+                HttpMessage result =
+                        api.handleApiRequest(
+                                createApiRequest(
+                                        address, "example.com", callback + "?key=" + PRIVATE),
+                                createMockedHttpInputStream(),
+                                createMockedHttpOutputStream());
+                assertThat(result.getResponseHeader().getStatusCode(), is(expected));
+            }
+            api.removeCallBackUrl(callback);
+            assertPrivateLogs(callback);
+            assertPrivateLogs(PRIVATE);
+        }
     }
 
     private static class TestApiImplementor extends ApiImplementor {

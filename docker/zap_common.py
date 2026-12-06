@@ -19,24 +19,39 @@
 
 # This script provides a set of common functions for other scripts
 
+import csv
+import io
+import ipaddress
 import json
 import logging
 import os
+import posixpath
 import re
+import secrets
 import shlex
+import select
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
+import tarfile
+import tempfile
 import threading
 import traceback
 import errno
 import zapv2
-from contextlib import contextmanager
+from zap_control_profile import protect_profile_config
+from contextlib import ExitStack, contextmanager, nullcontext
+from contextvars import ContextVar
+from pathlib import Path
 from types import ModuleType
 from importlib.machinery import SourceFileLoader
 from random import randint
+from urllib.error import HTTPError
+from urllib.parse import unquote, urlsplit
+from urllib.request import HTTPRedirectHandler, build_opener
 from six.moves.urllib.request import urlopen
 from six import binary_type
 
@@ -56,6 +71,11 @@ class UserInputException(Exception):
 OLD_ZAP_CLIENT_WARNING = '''A newer version of zaproxy is available.
  Please run \'pip install -U zaproxy\' to update to
  the latest version.'''.replace('\n', '')
+
+# Upstream 20261203-weekly OCI index (linux/amd64 and linux/arm64).
+STANDALONE_ZAP_IMAGE = 'ghcr.io/zaproxy/zaproxy@sha256:291e3fde81b6f4d6ee840e1d01d92bbe28eb153a263183c34b2caa6981651e3d'
+STANDALONE_CONTEXT_PATH = '/zap/wrk/wirezap-selected.context'
+_MAX_CONTEXT_BYTES = 64 * 1024 * 1024
 
 zap_conf_lvls = ["PASS", "IGNORE", "INFO", "WARN", "FAIL"]
 zap_hooks = None
@@ -147,6 +167,83 @@ def trigger_hook(name, *args, **kwargs):
     return response
 
 
+_CONFIG_MAX_BYTES = 1024 * 1024
+_CONFIG_TIMEOUT_SECONDS = 30
+_CONFIG_TIMEOUT_MESSAGE = 'The remote rule configuration download timed out.'
+
+
+class RuleConfigError(ValueError):
+    """A rule configuration error safe to show to the operator."""
+
+
+class _ConfigRedirectHandler(HTTPRedirectHandler):
+    # Return the redirect without following it or reading its response body.
+    def http_error_302(self, req, fp, code, msg, headers):
+        return fp
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _remote_config_lines(url):
+    if any(ord(ch) <= 32 or ord(ch) == 127 or ch == '\\' for ch in url):
+        raise RuleConfigError('Invalid remote rule configuration URL.')
+    parts = urlsplit(url)
+    if parts.scheme not in ('http', 'https') or not parts.hostname or parts.username is not None or parts.port == 0:
+        raise RuleConfigError('Use an HTTP or HTTPS configuration URL without embedded user information.')
+
+    deadline = time.monotonic() + _CONFIG_TIMEOUT_SECONDS
+
+    def time_left():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuleConfigError(_CONFIG_TIMEOUT_MESSAGE)
+        return remaining
+
+    opener = build_opener(_ConfigRedirectHandler())
+    with _spider_control_timeout(_CONFIG_TIMEOUT_SECONDS, _CONFIG_TIMEOUT_MESSAGE):
+        with opener.open(url, timeout=time_left()) as response:
+            if 300 <= response.status < 400:
+                raise RuleConfigError('The remote rule configuration redirected. Supply the final URL directly.')
+            if response.status != 200:
+                raise RuleConfigError('The remote rule configuration did not return HTTP 200.')
+            length = response.headers.get('Content-Length')
+            if length is not None:
+                if not re.fullmatch(r'[0-9]+', length):
+                    raise RuleConfigError('Invalid remote rule configuration length.')
+                length = int(length)
+                if length > _CONFIG_MAX_BYTES:
+                    raise RuleConfigError('The remote rule configuration exceeds the size limit.')
+            body = bytearray()
+            while True:
+                time_left()
+                chunk = response.read1(min(65536, _CONFIG_MAX_BYTES + 1 - len(body)))
+                time_left()
+                if not chunk:
+                    break
+                body.extend(chunk)
+                if len(body) > _CONFIG_MAX_BYTES:
+                    raise RuleConfigError('The remote rule configuration exceeds the size limit.')
+            if length is not None and len(body) != length:
+                raise RuleConfigError('The remote rule configuration download is incomplete.')
+            return body.decode('utf-8').splitlines()
+
+
+def load_remote_config(url, config_dict, config_msg, out_of_scope_dict):
+    try:
+        lines = _remote_config_lines(url)
+        load_config(lines, config_dict, config_msg, out_of_scope_dict)
+    except RuleConfigError:
+        raise
+    except HTTPError as error:
+        error.close()
+        raise RuleConfigError('The remote rule configuration returned an HTTP error.') from None
+    except TimeoutError:
+        raise RuleConfigError(_CONFIG_TIMEOUT_MESSAGE) from None
+    except Exception:
+        # Network, decoder and hook errors can contain the URL or configuration text.
+        raise RuleConfigError('Could not read the remote rule configuration.') from None
+
+
 @hook()
 def load_config(config, config_dict, config_msg, out_of_scope_dict):
     """ Loads the config file specified into:
@@ -154,29 +251,29 @@ def load_config(config, config_dict, config_msg, out_of_scope_dict):
     config_msg - a dictionary which maps plugin_ids to optional user specified descriptions
     out_of_scope_dict - a dictionary which maps plugin_ids to out of scope regexes
     """
-    for line in config:
-        if line.startswith('#') or len(line.strip()) == 0:
-          # Ignore
-          pass
-        elif line.count('\t') < 2:
-          raise ValueError("Unexpected number of tokens on line - there should be at least 3, tab separated: {0}".format(line))
+    for number, line in enumerate(config, 1):
+        if line.startswith('#') or not line.strip():
+            continue
+        fields = line.rstrip().split('\t', 2)
+        if len(fields) != 3:
+            raise RuleConfigError(f'Expected three tab-separated fields on configuration line {number}.')
+        key, val, optional = fields
+        if val == 'OUTOFSCOPE':
+            try:
+                pattern = re.compile(optional)
+            except re.error:
+                raise RuleConfigError(f'Invalid scope expression on configuration line {number}.') from None
+            for plugin_id in key.split(','):
+                out_of_scope_dict.setdefault(plugin_id, []).append(pattern)
+        elif val not in zap_conf_lvls:
+            raise RuleConfigError(f'Unsupported rule level on configuration line {number}.')
         else:
-            (key, val, optional) = line.rstrip().split('\t', 2)
-            if val == 'OUTOFSCOPE':
-                for plugin_id in key.split(','):
-                    if plugin_id not in out_of_scope_dict:
-                        out_of_scope_dict[plugin_id] = []
-                    out_of_scope_dict[plugin_id].append(re.compile(optional))
-            elif val not in zap_conf_lvls:
-                raise ValueError("Level {0} is not a supported level: {1}".format(val, zap_conf_lvls))
-            else:
-                config_dict[key] = val
-                if '\t' in optional:
-                    (ignore, usermsg) = optional.rstrip().split('\t')
-                    config_msg[key] = usermsg
-                else:
-                    config_msg[key] = ''
-    logging.debug('Loaded config: {0}'.format(config_dict))
+            parts = optional.split('\t')
+            if len(parts) > 2:
+                raise RuleConfigError(f'Too many fields on configuration line {number}.')
+            config_dict[key] = val
+            config_msg[key] = parts[1] if len(parts) == 2 else ''
+    logging.debug('Loaded %d rule overrides', len(config_dict))
 
 
 def is_in_scope(plugin_id, url, out_of_scope_dict):
@@ -280,33 +377,222 @@ def add_zap_options(params, zap_options):
             params.append(zap_opt)
 
 
-def create_start_options(mode, port, extra_params):
-    params = [
-        '/zap/zap-x.sh', mode,
-        '-port', str(port),
-        '-host', '0.0.0.0',
-        '-config', 'database.recoverylog=false',
-        '-config', 'api.disablekey=true',
-        '-config', 'api.addrs.addr.name=.*',
-        '-config', 'api.addrs.addr.regex=true']
+_packaged_api = ContextVar('packaged_api', default=None)
+
+
+@contextmanager
+def packaged_api_session(resources=None):
+    """Give one CLI invocation its own credential, outside argv and the work mount."""
+    with ExitStack() as own_resources:
+        cleanup = resources if resources is not None else own_resources
+        directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix='wirezap-control-'))
+        key = secrets.token_hex(32)
+        keyfile = Path(directory, 'control.properties')
+        with os.fdopen(
+                os.open(keyfile, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
+            stream.write('api.key=' + key + '\n')
+        token = _packaged_api.set((keyfile, resources))
+        try:
+            yield key
+        finally:
+            _packaged_api.reset(token)
+
+
+def create_start_options(mode, port, extra_params, *, docker_gateway=None, keyfile=None):
+    host = '0.0.0.0' if docker_gateway else '127.0.0.1'
+    params = ['/zap/zap-x.sh', mode, '-port', str(port), '-config', 'database.recoverylog=false']
     params.extend(extra_params)
-    logging.debug('Params: ' + str(params))
+    params.extend(['-host', host, '-config', 'api.disablekey=false',
+                   '-config', 'api.nokeyforsafeops=false', '-config', 'api.autofillkey=false'])
+    if docker_gateway:
+        # The API checks both the socket peer and the virtual API host.
+        for index, address in enumerate((docker_gateway, 'zap', '127.0.0.1', 'localhost')):
+            field = 'api.addrs.addr(' + str(index) + ')'
+            params.extend(['-config', field + '.name=' + address,
+                           '-config', field + '.regex=false', '-config', field + '.enabled=true'])
+    if mode == '-daemon':
+        session = _packaged_api.get()
+        keyfile = keyfile or (session[0] if session is not None else None)
+        if keyfile:
+            if not docker_gateway:
+                protect_profile_config(extra_params)
+            # Stock releases log configuration values at INFO and rejected keys at WARN.
+            params.extend(['-configfile', str(keyfile), '-loglevel', 'ERROR'])
     return params
+
+
+def _launch_zap(port, extra_zap_params, new_session):
+    logging.debug('Starting ZAP')
+    with open('zap.out', 'w') as outfile:
+        return subprocess.Popen(
+            _owned_job_prefix() + create_start_options('-daemon', port, extra_zap_params),
+            stdout=outfile, stderr=subprocess.DEVNULL, start_new_session=new_session, umask=0o077)
+
 
 @hook()
 def start_zap(port, extra_zap_params):
-    logging.debug('Starting ZAP')
-    with open('zap.out', "w") as outfile:
-        subprocess.Popen(
-            create_start_options('-daemon', port, extra_zap_params), 
-            stdout=outfile, stderr=subprocess.DEVNULL)
+    _launch_zap(port, extra_zap_params, False)
 
 
-def run_zap_inline(port, extra_zap_params):
+@hook('start_zap')
+def start_zap_in_own_session(port, extra_zap_params):
+    return _launch_zap(port, extra_zap_params, True)
+
+
+def stop_zap_process_group(process):
+    # The CLI holds the unreaped launcher until all signals have been sent, so its
+    # PID cannot be recycled as another process group ID during cleanup.
+    if process.returncode is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            if hasattr(os, 'pidfd_open'):
+                try:
+                    pidfd = os.pidfd_open(process.pid)
+                except OSError:
+                    time.sleep(5)
+                else:
+                    try:
+                        ready = select.poll()
+                        ready.register(pidfd, select.POLLIN)
+                        ready.poll(5000)
+                    finally:
+                        os.close(pidfd)
+            else:
+                time.sleep(5)
+        finally:
+            os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError as error:
+        logging.warning('Could not stop the packaged ZAP process group: %s', error)
+    finally:
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            logging.warning('The packaged ZAP launcher did not exit after cancellation')
+
+
+class PackagedJobInterrupted(BaseException):
+    """Abort the CLI without entering a provider's diagnostic or retry loop."""
+
+
+# Windows uses unsigned millisecond waits. Reserve the cleanup allowance and
+# keep the sum strictly below the special infinite wait value.
+_JOB_CLEANUP_ALLOWANCE = 25
+_MAX_JOB_SECONDS = (2**32 - 2) // 1000 - _JOB_CLEANUP_ALLOWANCE
+
+
+def packaged_job_seconds():
+    value = os.environ.get('ZAP_JOB_TIMEOUT_SECONDS', '3600')
+    if not re.fullmatch(r'[0-9]{1,10}', value) or not 1 <= int(value) <= _MAX_JOB_SECONDS:
+        raise PackagedJobInterrupted(f'ZAP_JOB_TIMEOUT_SECONDS must be a whole number from 1 to {_MAX_JOB_SECONDS}.')
+    return int(value)
+
+
+def _job_signal_available():
+    return (hasattr(signal, 'pthread_kill') and threading.current_thread() is threading.main_thread()
+            and signal.getsignal(signal.SIGUSR1) == signal.SIG_DFL
+            and signal.SIGUSR1 not in signal.pthread_sigmask(signal.SIG_BLOCK, []))
+
+
+_worker_cleanup = ContextVar('worker_cleanup', default=None)
+_owned_job_expires = ContextVar('owned_job_expires', default=None)
+
+
+def run_packaged_cli(script, argv, run, *, standalone):
+    # A separate interpreter lets a watchdog stop a blocked worker on hosts
+    # without POSIX signals and leaves an embedding caller's handlers intact.
+    worker_marker = '_WIREZAP_STANDALONE_DEADLINE_WORKER'
+    worker = standalone and os.environ.pop(worker_marker, None) == '1'
+    try:
+        if not worker and not _job_signal_available():
+            environment = dict(os.environ, **{worker_marker: '1'})
+            try:
+                result = subprocess.run([sys.executable, script, *argv], env=environment,
+                                        timeout=packaged_job_seconds() + _JOB_CLEANUP_ALLOWANCE)
+            except subprocess.TimeoutExpired as error:
+                raise PackagedJobInterrupted('The packaged worker did not exit after its cleanup allowance.') from error
+            sys.exit(result.returncode if result.returncode >= 0 else 3)
+        with ExitStack() as resources, ExitStack() as deadlines:
+            token = _worker_cleanup.set(resources.close if worker else None)
+            try:
+                run(argv, resources, deadlines)
+            finally:
+                _worker_cleanup.reset(token)
+    except PackagedJobInterrupted as error:
+        logging.warning('%s', error)
+        sys.exit(3)
+
+
+def _owned_job_prefix(*, standalone=False):
+    # The daemon retains its own deadline if the controlling CLI disappears.
+    expires = _owned_job_expires.get()
+    if expires is None:
+        return []
+    remaining = expires - time.monotonic()
+    if remaining <= 0:
+        raise PackagedJobInterrupted('The packaged ZAP job expired before its daemon started.')
+    guard = '/tmp/wirezap-job-guard.py' if standalone else str(Path(__file__).with_name('zap_job_guard.py').resolve())
+    return ['python3' if standalone else sys.executable, guard, '{:.6f}'.format(max(.000001, remaining))]
+
+
+@contextmanager
+def packaged_job_deadline(seconds):
+    # SIGALRM belongs to the shorter, nested control API timers. A distinct
+    # signal interrupts a blocked provider read without disabling those timers.
+    deadline = time.monotonic() + seconds
+    message = 'The packaged ZAP job exceeded its {}-second lifetime.'.format(seconds)
+    active = True
+
+    def interrupt(signum, _frame):
+        if active:
+            if cleanup is None and signum == signal.SIGUSR1:
+                raise PackagedJobInterrupted(message)
+            raise PackagedJobInterrupted('The packaged ZAP job was cancelled.')
+
+    cleanup = _worker_cleanup.get()
+    handlers = {}
+    if cleanup is None:
+        timer = threading.Timer(seconds, signal.pthread_kill, args=(threading.get_ident(), signal.SIGUSR1))
+    else:
+        def stop_worker():
+            try:
+                logging.warning('%s', message)
+                cleanup()
+            except (PackagedJobInterrupted, Exception):
+                logging.warning('Could not confirm complete cleanup of the expired packaged job.')
+            finally:
+                os._exit(3)  # This interpreter belongs solely to the packaged CLI.
+        timer = threading.Timer(seconds, stop_worker)
+    timer.daemon = True
+    token = _owned_job_expires.set(deadline)
+    try:
+        signals = (signal.SIGTERM, signal.SIGINT) if cleanup else (signal.SIGUSR1, signal.SIGTERM, signal.SIGINT)
+        for signum in signals:
+            handlers[signum] = signal.signal(signum, interrupt)
+        timer.start()
+        yield
+    finally:
+        active = False
+        _owned_job_expires.reset(token)
+        timer.cancel()
+        if timer.ident is not None:
+            timer.join()
+        for signum, previous in handlers.items():
+            signal.signal(signum, previous)
+        if time.monotonic() >= deadline:
+            raise PackagedJobInterrupted(message)
+
+
+def run_zap_inline(port, extra_zap_params, *, allowed_exit_codes=None):
     logging.debug('Starting ZAP')
     process = subprocess.run(
         create_start_options('-cmd', port, extra_zap_params),
         universal_newlines = True, stdout = subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if allowed_exit_codes is not None and process.returncode not in allowed_exit_codes:
+        raise subprocess.CalledProcessError(process.returncode, process.args, output=process.stdout)
     return process.stdout
 
 
@@ -331,8 +617,40 @@ def wait_for_zap_start(zap, timeout_in_secs = 600):
           'Failed to connect to ZAP after {0} seconds'.format(timeout_in_secs))
 
 
+@contextmanager
+def staged_docker_context(context_file):
+    """Keep a private, read-only snapshot of the selected file for the container's lifetime."""
+    if not context_file:
+        yield ''
+        return
+
+    def open_nonblocking(path, flags):
+        return os.open(path, flags | getattr(os, 'O_NONBLOCK', 0))
+
+    with tempfile.TemporaryDirectory(prefix='wirezap-context-') as directory:
+        snapshot = os.path.join(directory, 'selected.context')
+        with open(context_file, 'rb', opener=open_nonblocking) as source:
+            attrs = os.fstat(source.fileno())
+            if not stat.S_ISREG(attrs.st_mode):
+                raise OSError(errno.EINVAL, 'Select a regular file for the Docker context.')
+            if attrs.st_size > _MAX_CONTEXT_BYTES:
+                raise OSError(errno.EFBIG, 'Docker context exceeds 64 MiB.')
+            with open(snapshot, 'xb') as output:
+                remaining = _MAX_CONTEXT_BYTES
+                while chunk := source.read(min(65536, remaining + 1)):
+                    if len(chunk) > remaining:
+                        raise OSError(errno.EFBIG, 'Docker context exceeds 64 MiB.')
+                    output.write(chunk)
+                    remaining -= len(chunk)
+        # The host directory is owner-only. The non-root container user sees just this file.
+        os.chmod(snapshot, 0o444)
+        yield snapshot
+
+
 @hook(wrap=True)
-def start_docker_zap(docker_image, port, extra_zap_params, mount_dir):
+def start_docker_zap(docker_image, port, extra_zap_params, context_file):
+    if context_file and not os.path.isfile(context_file):
+        raise OSError(errno.EINVAL, 'Expected a staged Docker context file.')
     try:
         logging.debug('Pulling ZAP Docker image: ' + docker_image)
         ls_output = subprocess.check_output(['docker', 'pull', docker_image])
@@ -341,28 +659,60 @@ def start_docker_zap(docker_image, port, extra_zap_params, mount_dir):
         raise err
 
     logging.debug('Starting ZAP')
-    params = ['docker', 'run']
+    gateway = subprocess.check_output(
+        ['docker', 'network', 'inspect', 'bridge', '--format', '{{(index .IPAM.Config 0).Gateway}}'],
+        text=True).strip()
+    gateway = str(ipaddress.ip_address(gateway))
+    params = ['docker', 'create']
 
-    if mount_dir:
-        params.extend(['-v', mount_dir + ':/zap/wrk/:rw'])
+    if context_file:
+        # Docker parses --mount as CSV, including on hosts with commas in the temp path.
+        mount = io.StringIO()
+        csv.writer(mount).writerow(
+            ('type=bind', 'source=' + os.path.abspath(context_file), 'target=' + STANDALONE_CONTEXT_PATH, 'readonly'))
+        params.extend(['--mount', mount.getvalue().removesuffix('\r\n')])
 
-    params.extend([
-            '-u', 'zap',
-            '-p', str(port) + ':' + str(port),
-            '-d', docker_image,
-            'zap-x.sh', '-daemon',
-            '-port', str(port),
-            '-host', '0.0.0.0',
-            '-config', 'database.recoverylog=false',
-            '-config', 'api.disablekey=true',
-            '-config', 'api.addrs.addr.name=.*',
-            '-config', 'api.addrs.addr.regex=true'])
-
-    params.extend(extra_zap_params)
-
-    logging.debug('Params: ' + str(params))
-
+    session = _packaged_api.get()
+    keyfile, resources = session if session is not None else (None, None)
+    container_keyfile = '/tmp/wirezap-control.properties' if keyfile else None
+    params.extend(['-u', 'zap', '-p', '127.0.0.1:' + str(port) + ':' + str(port), docker_image])
+    job_guard = _owned_job_prefix(standalone=True)
+    params.extend(job_guard)
+    params.extend(['sh', '-c', 'umask 077; exec "$@"', 'zap-launch'])
+    if keyfile:
+        params.extend(['python3', '/tmp/wirezap-control-profile.py'])
+    params.extend(create_start_options('-daemon', port, extra_zap_params,
+                                       docker_gateway=gateway, keyfile=container_keyfile))
     cid = subprocess.check_output(params).rstrip().decode('utf-8')
+    # Own the container before copying credentials or starting the service.
+    if resources is not None:
+        resources.callback(stop_docker, cid, owned_job=True)
+    try:
+        files = []
+        if keyfile:
+            files.extend([('wirezap-control.properties', keyfile),
+                          ('wirezap-control-profile.py', Path(__file__).with_name('zap_control_profile.py'))])
+        if job_guard:
+            files.append(('wirezap-job-guard.py', Path(__file__).with_name('zap_job_guard.py')))
+        if files:
+            # docker cp reads an in-memory archive. Numeric ownership lets the
+            # non-root image user read its private files regardless of the host UID.
+            archive = io.BytesIO()
+            with tarfile.open(fileobj=archive, mode='w') as tar:
+                for name, source in files:
+                    data = source.read_bytes()
+                    entry = tarfile.TarInfo(name)
+                    entry.size = len(data)
+                    entry.uid = entry.gid = 1000
+                    entry.mode = 0o600
+                    tar.addfile(entry, io.BytesIO(data))
+            subprocess.run(['docker', 'cp', '-a', '-', cid + ':/tmp/'],
+                           input=archive.getvalue(), check=True)
+        subprocess.check_output(['docker', 'start', cid])
+    except BaseException:
+        if resources is None:
+            stop_docker(cid, owned_job=True)
+        raise
     logging.debug('Docker CID: ' + cid)
     return cid
 
@@ -382,7 +732,20 @@ def ipaddress_for_cid(cid):
     return str(insp_json[0]['NetworkSettings']['IPAddress'])
 
 
-def stop_docker(cid):
+def stop_docker(cid, *, owned_job=False):
+    if owned_job:
+        try:
+            subprocess.run(['docker', 'stop', '--time=5', cid], check=True, timeout=10,
+                           stdout=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            logging.warning('Graceful stop of the owned container was not confirmed.')
+        try:
+            subprocess.run(['docker', 'rm', '--force', cid], check=True, timeout=10,
+                           stdout=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise PackagedJobInterrupted('Could not confirm removal of the owned ZAP container.') from error
+        return
+
     # Close container - ignore failures
     try:
         logging.debug('Stopping Docker container')
@@ -427,7 +790,7 @@ _SPIDER_FINAL_STATUS_SECONDS = 1
 
 
 @contextmanager
-def _spider_control_timeout(seconds):
+def _spider_control_timeout(seconds, message='Timed out waiting for the spider control API.'):
     if (not hasattr(signal, 'setitimer') or threading.current_thread() is not threading.main_thread()
             or signal.getsignal(signal.SIGALRM) != signal.SIG_DFL
             or signal.getitimer(signal.ITIMER_REAL) != (0, 0)):
@@ -436,7 +799,7 @@ def _spider_control_timeout(seconds):
         return
 
     def timed_out(_signum, _frame):
-        raise TimeoutError('Timed out waiting for the spider control API.')
+        raise TimeoutError(message)
 
     previous = signal.signal(signal.SIGALRM, timed_out)
     try:
@@ -514,7 +877,7 @@ def zap_spider(zap, target):
     with _spider_start_acknowledgement('Spider'):
         if scan_user:
             logging.debug('Spider %s as user %s', target, scan_user['name'])
-            spider_scan_id = zap.spider.scan_as_user(context_id, scan_user['id'])
+            spider_scan_id = zap.spider.scan_as_user(context_id, scan_user['id'], url=target)
         else:
             logging.debug('Spider %s', target)
             spider_scan_id = zap.spider.scan(target, contextname=context_name)
@@ -526,22 +889,56 @@ def zap_spider(zap, target):
 
 @hook(wrap=True)
 def zap_ajax_spider(zap, target, max_time):
-    if max_time:
-        zap.ajaxSpider.set_option_max_duration(str(max_time))
-    if scan_user:
-        logging.debug('AjaxSpider %s as user %s', target, scan_user['name'])
-        result = zap.ajaxSpider.scan_as_user(context_name, scan_user['name'], target)
-    else:
-        logging.debug('AjaxSpider %s', target)
-        result = zap.ajaxSpider.scan(target, contextname=context_name)
-    if result != "OK":
-        raise_scan_not_started()
-    time.sleep(5)
+    return _zap_ajax_spider(zap, target, max_time, report_result_count=True)
 
-    while (zap.ajaxSpider.status == 'running'):
-        logging.debug('Ajax Spider running, found urls: %s', zap.ajaxSpider.number_of_results)
-        time.sleep(5)
-    logging.debug('Ajax Spider complete')
+
+@hook('zap_ajax_spider', wrap=True)
+def zap_baseline_ajax_spider(zap, target, max_time):
+    return _zap_ajax_spider(zap, target, max_time, report_result_count=False)
+
+
+def _zap_ajax_spider(zap, target, max_time, *, report_result_count):
+    deadline = None
+    if max_time:
+        if not re.fullmatch(r'[0-9]+', str(max_time)):
+            raise ValueError('Ajax Spider requires a nonnegative time budget.')
+        with _spider_control_timeout(_SPIDER_CONTROL_SECONDS):
+            result = zap.ajaxSpider.set_option_max_duration(str(max_time))
+        if result != 'OK':
+            raise IOError('Ajax Spider did not accept its requested time budget.')
+        if int(max_time) > 0:
+            deadline = time.monotonic() + 60 * int(max_time)
+
+    with _spider_control_timeout(_spider_status_timeout(deadline, 'Ajax Spider')):
+        if scan_user:
+            logging.debug('AjaxSpider %s as user %s', target, scan_user['name'])
+            result = zap.ajaxSpider.scan_as_user(context_name, scan_user['name'], target)
+        else:
+            logging.debug('AjaxSpider %s', target)
+            result = zap.ajaxSpider.scan(target, contextname=context_name)
+    if result != 'OK':
+        raise_scan_not_started()
+
+    # The native add-on has a single global stop action and supplies no run ID.
+    # A shared client cannot safely cancel a particular run on error.
+    while True:
+        delay = 5 if deadline is None else min(5, max(0, deadline - time.monotonic()))
+        time.sleep(delay)
+        with _spider_control_timeout(_spider_status_timeout(deadline, 'Ajax Spider')):
+            status = zap.ajaxSpider.status
+            if status == 'running':
+                if report_result_count:
+                    logging.debug('Ajax Spider running, found urls: %s', zap.ajaxSpider.number_of_results)
+                else:
+                    logging.debug('Ajax Spider running')
+        _spider_status_timeout(deadline, 'Ajax Spider')
+        if status == 'stopped':
+            logging.debug('Ajax Spider stopped')
+            return
+        if status != 'running':
+            raise IOError('Ajax Spider returned an invalid status. Completion was not confirmed.')
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError('Ajax Spider did not finish within its configured duration.')
 
 
 @hook(wrap=True)
@@ -582,22 +979,71 @@ def zap_active_scan(zap, target, policy):
     logging.debug(zap.ascan.scan_progress(ascan_scan_id))
 
 
-def zap_wait_for_passive_scan(zap, timeout_in_secs = 0):
-    rtc = zap.pscan.records_to_scan
-    logging.debug('Records to scan...')
-    time_taken = 0
-    timed_out = False
-    while (int(zap.pscan.records_to_scan) > 0):
-        logging.debug('Records to passive scan : ' + zap.pscan.records_to_scan)
-        time.sleep(2)
-        time_taken += 2
-        if timeout_in_secs and time_taken > timeout_in_secs:
-            timed_out = True
-            break
-    if timed_out:
-      logging.debug('Exceeded passive scan timeout')
-    else:
-      logging.debug('Passive scanning complete')
+def zap_wait_for_passive_scan(zap, timeout_in_secs=0):
+    deadline = time.monotonic() + timeout_in_secs if timeout_in_secs else None
+    timeout_message = 'Timed out waiting for the passive scan queue to drain.'
+
+    def time_left():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(timeout_message)
+        return remaining
+
+    while True:
+        timer = nullcontext() if deadline is None else _spider_control_timeout(time_left(), timeout_message)
+        with timer:
+            records = str(zap.pscan.records_to_scan)
+        delay = 2 if deadline is None else min(2, time_left())
+        if not re.fullmatch(r'[0-9]+', records):
+            raise IOError('Invalid passive scan queue count.')
+        if not records.lstrip('0'):
+            logging.debug('Passive scanning complete')
+            return
+        logging.debug('Records to passive scan: %s', records)
+        time.sleep(delay)
+
+
+def _path_in_report_subtree(path, base_path):
+    # The route must belong to the subtree at each decoding depth. A browser
+    # and a server may interpret nested escapes differently.
+    for _ in range(4):
+        for value in (path, base_path):
+            if re.search(r'\\|%(?:2f|5c)', value, re.IGNORECASE):
+                return False
+            if '//' in value and '..' in value.split('/'):
+                return False
+        normalized = posixpath.normpath(path)
+        subtree = posixpath.normpath(base_path)
+        if normalized != subtree and not normalized.startswith(subtree.rstrip('/') + '/'):
+            return False
+        decoded = unquote(path, errors='strict')
+        decoded_base = unquote(base_path, errors='strict')
+        if (decoded, decoded_base) == (path, base_path):
+            return True
+        path, base_path = decoded, decoded_base
+    return False
+
+
+def _in_report_subtree(url, baseurl):
+    # The Core API matches plain string prefixes, including lookalike hosts and sibling paths.
+    if not baseurl or not isinstance(url, str) or not url.startswith(baseurl):
+        return False
+    if url != baseurl and not baseurl.endswith('/') and url[len(baseurl)] not in '/?#':
+        return False
+    try:
+        base = urlsplit(baseurl)
+        candidate = urlsplit(url)
+        if base.scheme not in ('http', 'https') or not base.hostname or candidate.netloc != base.netloc:
+            return False
+        if base.path in ('', '/'):
+            return True
+        return _path_in_report_subtree(candidate.path, base.path)
+    except ValueError:
+        return False
+
+
+def zap_target_url_count(zap, baseurl):
+    return sum(_in_report_subtree(url, baseurl) for url in zap.core.urls(baseurl=baseurl))
 
 
 @hook(wrap=True)
@@ -607,15 +1053,20 @@ def zap_get_alerts(zap, baseurl, ignore_scan_rules, out_of_scope_dict):
     pg = 5000
     alert_dict = {}
     alert_count = 0
-    alerts = zap.core.alerts(baseurl=baseurl, start=st, count=pg)
-    while len(alerts) > 0:
+    while True:
+        alerts = zap.core.alerts(baseurl=baseurl, start=st, count=pg)
+        if not alerts:
+            break
         logging.debug('Reading ' + str(pg) + ' alerts from ' + str(st))
-        alert_count += len(alerts)
         for alert in alerts:
+            url = alert.get('url')
+            if not _in_report_subtree(url, baseurl):
+                continue
+            alert_count += 1
             plugin_id = alert.get('pluginId')
             if plugin_id in ignore_scan_rules:
                 continue
-            if not is_in_scope(plugin_id, alert.get('url'), out_of_scope_dict):
+            if not is_in_scope(plugin_id, url, out_of_scope_dict):
                 continue
             if alert.get('risk') == 'Informational':
                 # Ignore all info alerts - some of them may have been downgraded by security annotations
@@ -624,7 +1075,6 @@ def zap_get_alerts(zap, baseurl, ignore_scan_rules, out_of_scope_dict):
                 alert_dict[plugin_id] = []
             alert_dict[plugin_id].append(alert)
         st += pg
-        alerts = zap.core.alerts(start=st, count=pg)
     logging.debug('Total number of alerts: ' + str(alert_count))
     return alert_dict
 
@@ -682,19 +1132,27 @@ def write_report(file_path, report):
 
 @hook(wrap=True)
 def zap_import_context(zap, context_file):
-    global context_id
-    global context_name
-    global context_users
-    res = context_id = zap.context.import_context(context_file)
-    try:
-        int(res)
-        context_name = zap.context.context_list[-1]
-        context_users = zap.users.users_list(context_id)
-        
-    except ValueError:
-        context_id = None
-        logging.error('Failed to load context file ' + context_file + ' : ' + res)
+    global context_id, context_name, context_users, scan_user
+    context_id = context_name = context_users = scan_user = None
+    imported = zap.context.import_context(context_file)
+    if not re.fullmatch(r'[0-9]+', str(imported)):
+        logging.error('Failed to import the requested context.')
+        return None
+
+    # Some providers take a name while others take the ID. The newest context
+    # in a shared session can belong to another caller.
+    matches = []
+    for name in zap.context.context_list:
+        details = zap.context.context(name)
+        if isinstance(details, dict) and details.get('name') == name and details.get('id') == str(imported):
+            matches.append(name)
+    if len(matches) != 1:
+        logging.error('Could not identify the imported context in the current session.')
+        return None
+    context_users = zap.users.users_list(imported)
+    context_id, context_name = imported, matches[0]
     return context_id
+
 
 @hook(wrap=True)
 def zap_set_scan_user(zap, username):

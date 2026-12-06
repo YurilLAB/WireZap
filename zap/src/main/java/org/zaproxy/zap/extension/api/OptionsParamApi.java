@@ -21,7 +21,8 @@ package org.zaproxy.zap.extension.api;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -112,16 +113,14 @@ public class OptionsParamApi extends AbstractParam {
                 getString(
                         TRANSFER_DIR,
                         new File(Constant.getZapHome(), "transfer").getAbsolutePath());
-        File transferFile = new File(transferDir);
-        if (!transferFile.exists()) {
-            try {
-                Files.createDirectories(transferFile.toPath());
-            } catch (IOException e) {
-                LOGGER.error(
-                        "Failed to create API transfer directory {}",
-                        transferFile.getAbsolutePath(),
-                        e);
+        try {
+            TransferFiles.createRoot(Path.of(transferDir));
+        } catch (TransferFiles.UnavailableException e) {
+            if (isFileTransferAllowed()) {
+                LOGGER.warn("API file transfer unavailable: {}", e.getMessage());
             }
+        } catch (IOException | InvalidPathException e) {
+            LOGGER.error("Failed to prepare API transfer directory {}", transferDir, e);
         }
     }
 

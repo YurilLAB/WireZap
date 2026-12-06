@@ -1,4 +1,4 @@
-"""Check two fragment views in a real Firefox browser against an isolated HTTP fixture."""
+"""Check fragment views and repeated document visits in Firefox against an isolated HTTP fixture."""
 
 import hashlib
 import json
@@ -37,6 +37,17 @@ SHELL = b"""<!doctype html>
   render();
 </script></html>"""
 
+VISIT_PLANNER = b"""<!doctype html><html lang="en"><meta charset="utf-8">
+<title>Visit planner</title><link rel="icon" href="data:,">
+<h1>Visit planner</h1><p id="welcome">Plan your first visit</p>
+<p id="returning" hidden>Welcome back to your planner</p>
+<script>
+  const returning = sessionStorage.getItem("visited") === "yes";
+  document.querySelector("#welcome").hidden = returning;
+  document.querySelector("#returning").hidden = !returning;
+  sessionStorage.setItem("visited", "yes");
+</script></html>"""
+
 
 class Fixture(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -44,15 +55,16 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.arrivals.append(self.path)
-        if self.path not in ("/healthy", "/missing"):
+        body = {"/healthy": SHELL, "/missing": SHELL, "/planner": VISIT_PLANNER}.get(self.path)
+        if body is None:
             self.send_error(404)
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(SHELL)))
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(SHELL)
+        self.wfile.write(body)
 
 
 def check_views(browser, url, *, details_expected):
@@ -137,6 +149,45 @@ def check_views(browser, url, *, details_expected):
             raise AssertionError("The evidence map confused a fragment change with another response.")
 
 
+def check_planner_revisits(browser, url):
+    """Read both conditions after each load, including a fresh-context control."""
+    conditions = ("welcome", "returning")
+    for context_id, visit_count in (("repeat", 3), ("fresh-control", 1)):
+        binding = {"schema_version": 1, "run_id": "planner", "context_id": context_id}
+        inventory = json.dumps({**binding, "tab_id": "planner-tab", "role_id": "public",
+                                "states": [{"location_id": "planner", "condition_id": name}
+                                           for name in conditions]}).encode()
+        with browser.new_context(viewport={"width": 400, "height": 180}) as context:
+            page = context.new_page()
+            events = [{"kind": "identity", "role_id": "public", "verified": not context.cookies()}]
+            for visit in range(1, visit_count + 1):
+                response = page.goto(url) if visit == 1 else page.reload()
+                assert response is not None and page.url == url
+                assert response.status == 200 and response.body() == VISIT_PLANNER
+                navigation = {"location_id": "planner", "navigation_id": f"visit-{visit}"}
+                events.extend([{"kind": "response", "location_id": "planner", "in_scope": True, "status": 200},
+                               {"kind": "navigation", **navigation, "in_scope": True}])
+                for name in conditions:
+                    flags, pixels = observe_visibility(page, "#" + name)
+                    expected = name == ("welcome" if visit == 1 else "returning")
+                    assert (pixels > 0) == expected and all(flags.values()) == expected
+                    events.append({"kind": "visible", **navigation, "condition_id": name, **flags,
+                                   "role_id": "public", "identity_verified": not context.cookies()})
+                capture = {**binding, "inventory_sha256": hashlib.sha256(inventory).hexdigest(),
+                           "event_count": len(events), "stop_reason": "exhausted",
+                           "events": [dict(row, seq=i, tab_id="planner-tab") for i, row in enumerate(events, 1)]}
+                report, diagnostics = evaluate_browser_map(inventory, json.dumps(capture).encode(),
+                                                           include_diagnostics=True)
+                assert report["states"]["visible"] == min(visit, 2)
+                assert report["status"] == ("incomplete" if visit == 1 else "complete")
+                assert report["locations"]["navigated"] == report["locations"]["with_http_response"] == 1
+                assert [(row["condition_id"], row["location_visits"], row["first_visible_on_visit"])
+                        for row in diagnostics["states"]] == [
+                            ("welcome", visit, 1), ("returning", visit, 2 if visit >= 2 else None)]
+    print("Planner fixture passed: four identical HTTP responses, first-visible visits 1 and 2, "
+          "no new condition on visit 3, and a fresh context reset to the first screen.")
+
+
 def main():
     if not __debug__:
         raise SystemExit("The browser fixture requires Python assertions. Run without -O or PYTHONOPTIMIZE.")
@@ -154,13 +205,14 @@ def main():
                 base = f"http://127.0.0.1:{server.server_port}"
                 check_views(browser, base + "/healthy", details_expected=True)
                 check_views(browser, base + "/missing", details_expected=False)
+                check_planner_revisits(browser, base + "/planner")
                 check_roles(browser)
                 check_clipping(browser)
                 version = browser.version
         finally:
             server.shutdown()
             thread.join()
-        if Counter(server.arrivals) != {"/healthy": 1, "/missing": 1}:
+        if Counter(server.arrivals) != {"/healthy": 1, "/missing": 1, "/planner": 4}:
             raise AssertionError(f"Unexpected fixture requests: {server.arrivals}")
     print(f"Firefox {version}: one HTTP 200 shell per run; recorded map matched 2/2 and 1/2 visible states.")
 

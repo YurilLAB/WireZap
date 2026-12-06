@@ -20,25 +20,37 @@
 package org.zaproxy.zap.extension.api;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.sameInstance;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.withSettings;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SecureDirectoryStream;
 import net.sf.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.quality.Strictness;
 import org.parosproxy.paros.Constant;
 import org.parosproxy.paros.model.Model;
+import org.parosproxy.paros.model.OptionsParam;
 import org.parosproxy.paros.network.HttpMessage;
 import org.zaproxy.zap.utils.I18N;
 
@@ -97,6 +109,72 @@ class CoreAPIUnitTest {
         // Then
         verify(networkApi).handleApiOther(message, "rootCaCert", params);
         assertThat(response, is(sameInstance(message)));
+    }
+
+    @Test
+    void shouldUploadAndDownloadFileThroughApi(@TempDir Path temp) throws Exception {
+        Path root = temp.toRealPath();
+        try (var directory = Files.newDirectoryStream(root)) {
+            assumeTrue(directory instanceof SecureDirectoryStream);
+        }
+        enableFileTransfer(root);
+        String name = "notes/chapter.txt";
+        String contents = "Edition café.";
+        var upload = new HttpMessage();
+        upload.getRequestHeader().setMethod("POST");
+        var params = new JSONObject();
+        params.put("fileName", name);
+        params.put("fileContents", contents);
+
+        coreApi.handleApiOther(upload, "fileUpload", params);
+
+        assertThat(Files.readString(root.resolve(name)), is(contents));
+        var download = new HttpMessage();
+        var downloadParams = new JSONObject();
+        downloadParams.put("fileName", name);
+        coreApi.handleApiOther(download, "fileDownload", downloadParams);
+        assertArrayEquals(
+                contents.getBytes(StandardCharsets.UTF_8), download.getResponseBody().getBytes());
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void shouldReportUnavailableForTransfersOnWindows(@TempDir Path root) throws Exception {
+        assertThat(root.getFileSystem(), is(sameInstance(FileSystems.getDefault())));
+        enableFileTransfer(root);
+        String name = "chapter.txt";
+        Path existing = Files.writeString(root.resolve(name), "First edition.");
+        var params = new JSONObject();
+        params.put("fileName", name);
+
+        assertTransferUnavailable(
+                coreApi.handleApiOther(new HttpMessage(), "fileDownload", params));
+
+        var upload = new HttpMessage();
+        upload.getRequestHeader().setMethod("POST");
+        params.put("fileContents", "Second edition.");
+        assertTransferUnavailable(coreApi.handleApiOther(upload, "fileUpload", params));
+        assertThat(Files.readString(existing), is("First edition."));
+
+        params.put("fileName", "notes/chapter.txt");
+        assertTransferUnavailable(coreApi.handleApiOther(upload, "fileUpload", params));
+        assertFalse(Files.exists(root.resolve("notes")));
+    }
+
+    private void enableFileTransfer(Path root) {
+        OptionsParam options = mock(OptionsParam.class);
+        OptionsParamApi api = mock(OptionsParamApi.class);
+        given(Model.getSingleton().getOptionsParam()).willReturn(options);
+        given(options.getApiParam()).willReturn(api);
+        given(api.getTransferDir()).willReturn(root.toString());
+        given(api.isFileTransferAllowed()).willReturn(true);
+        given(api.isIncErrorDetails()).willReturn(true);
+    }
+
+    private static void assertTransferUnavailable(HttpMessage response) {
+        JSONObject error = JSONObject.fromObject(response.getResponseBody().toString());
+        assertThat(error.getString("code"), is("bad_other"));
+        assertThat(error.getString("detail"), containsString("secure directory handles"));
     }
 
     @Test

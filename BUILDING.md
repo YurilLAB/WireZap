@@ -27,6 +27,23 @@ GitHub Actions as well as their normal code-change triggers. The Python packaged
 Inherited upstream publishing, service uploads, scheduled external-target checks, and bot jobs are guarded to run only in `zaproxy/zaproxy`.
 Configure release destinations and integration targets for this project before adapting those jobs.
 
+## Standalone Docker wrapper image
+
+When the baseline, full or API wrapper launches Docker itself, it pulls the upstream ZAP weekly image by its immutable multi-platform index digest. The pinned edition is `20261203-weekly` for Linux amd64 and arm64. Docker chooses the matching platform manifest. The wrappers' existing add-on update options still apply. [Upstream image and dated release](https://github.com/zaproxy/zaproxy/pkgs/container/zaproxy/1691553707?tag=20261203-weekly)
+
+To review an update, choose a dated weekly release and inspect both the GHCR index and its corresponding Docker Hub release. The first digest printed for each reference should match. Check that the index lists both required Linux architectures and that the source annotation identifies `https://github.com/zaproxy/zaproxy`.
+
+```sh
+edition=20261203
+docker buildx imagetools inspect "ghcr.io/zaproxy/zaproxy:${edition}-weekly"
+docker buildx imagetools inspect "zaproxy/zap-weekly:${edition}"
+docker buildx imagetools inspect --raw "ghcr.io/zaproxy/zaproxy:${edition}-weekly"
+```
+
+Update `STANDALONE_ZAP_IMAGE` in `docker/zap_common.py` with the index digest, update the edition above, and run `python3 docker/tests/suite.py`.
+
+With `-n`, a standalone wrapper opens the selected local context, copies up to 64 MiB into a private temporary directory and mounts that one file read-only at `/zap/wrk/wirezap-selected.context`. The temporary directory is removed when the invocation finishes. The Docker daemon must be able to bind files from the client's temporary directory. When you run the wrapper inside an existing container, continue to supply the context path visible inside that container.
+
 ## Distributions
 The distributions bundle WireZap and its dependencies. Standard snapshot and release distributions use the same
 [pinned default add-ons], downloaded and verified at build time. This applies to daily, cross-platform, Linux, macOS,
