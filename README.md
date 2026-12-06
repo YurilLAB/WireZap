@@ -25,7 +25,7 @@ On Windows, run `gradlew.bat :zap:run` from Command Prompt. The first build down
 | --- | --- |
 | Inspect traffic and explore an application | Review requests in History and use the bundled Traditional or Client Spider. The benchmark compares server arrivals with exported evidence and distinguishes browser document visits from background requests. [Bundled add-ons](docs/default-addons.md) · [Spider measurements](docs/browser-evidence-plan.md) |
 | Verify coverage and findings | Check a recorded assessment against its expected routes, inspect missing evidence, and compare two runs. [Assessment guide](docs/assessment-evidence.md) |
-| Record a review decision | Keep a private revision history for a finding, linked to the assessment and evidence used by the reviewer. [Analyst review](docs/assessment-evidence.md#record-an-analyst-decision) |
+| Record a review decision | Keep a private revision history, check whether the original evidence is still available, and include a selected decision in a team draft. [Analyst review](docs/assessment-evidence.md#record-an-analyst-decision) |
 | Share a reviewed report | Redact selected text, save a recipient PDF, copy it or prepare an email draft. Keep any protected original separately. [Report review](docs/assessment-evidence.md#review-a-report-and-redact-text) · [Desktop privacy](docs/desktop-privacy.md) |
 
 ## Project and development

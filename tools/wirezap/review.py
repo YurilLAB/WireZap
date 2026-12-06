@@ -1,7 +1,10 @@
 """Append a private analyst decision to the revision history of one finding."""
 
 import hashlib
+import os
 from pathlib import Path
+import re
+import stat
 import sys
 
 from .arguments import ReportArgumentParser
@@ -15,12 +18,11 @@ class RevisionConflict(ValueError):
     pass
 
 
-def append_review(directory, raw, finding_id, edit, har=None):
-    record = decode_json(raw)
-    report = report_from_record(record, har=har)
-    if not any(row["finding_id"] == finding_id for row in report["findings"]):
-        raise ValueError("Unknown finding")
-    if not isinstance(edit, dict) or set(edit) != {"author", "decision", "reason", "expected_revision"}:
+EDIT_FIELDS = ("author", "decision", "reason", "expected_revision")
+
+
+def validate_edit(edit):
+    if not isinstance(edit, dict) or set(edit) != set(EDIT_FIELDS):
         raise ValueError("Invalid review fields")
     validate_selector(edit["author"], "author")
     if edit["decision"] not in ("confirmed", "dismissed", "needs_review"):
@@ -31,8 +33,61 @@ def append_review(directory, raw, finding_id, edit, har=None):
     previous = edit["expected_revision"]
     if type(previous) is not int or not 0 <= previous < 1_000_000_000:
         raise ValueError("Invalid revision")
-    if previous and not (directory / f"{finding_id}.{previous}.json").is_file():
-        raise RevisionConflict()
+
+
+def read_regular_file(path, limit, *, numbered=False):
+    # A named pipe without a writer would otherwise block before fstat.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    if numbered:
+        expected = path.lstat()
+        if not stat.S_ISREG(expected.st_mode):
+            raise OSError("Expected a regular numbered revision")
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    with open(path, "rb", opener=lambda name, _: os.open(name, flags)) as stream:
+        actual = os.fstat(stream.fileno())
+        if not stat.S_ISREG(actual.st_mode) or (numbered and not os.path.samestat(expected, actual)):
+            raise OSError("Expected a regular file")
+        return read_bytes(stream, limit)
+
+
+def read_review(path):
+    entry = decode_json(read_regular_file(path, 64 * 1024, numbered=True))
+    required = {"schema_version", "revision", "project_id", "assessment_id", "finding_id",
+                "assessment_sha256", *EDIT_FIELDS}
+    if not isinstance(entry, dict) or set(entry) not in (required, required | {"har_sha256"}):
+        raise ValueError("Invalid review fields")
+    if type(entry["schema_version"]) is not int or entry["schema_version"] != 1:
+        raise ValueError("Unsupported review schema")
+    validate_edit({key: entry[key] for key in EDIT_FIELDS})
+    validate_selector(entry["project_id"], "project_id")
+    for key, prefix in (("finding_id", "wz1-"), ("assessment_id", "wza1-"),
+                        ("assessment_sha256", ""), ("har_sha256", "")):
+        if key in entry and (not isinstance(entry[key], str)
+                             or not re.fullmatch(prefix + "[0-9a-f]{64}", entry[key])):
+            raise ValueError("Invalid review reference")
+    revision = entry["revision"]
+    if type(revision) is not int or revision != entry["expected_revision"] + 1:
+        raise ValueError("Invalid review revision")
+    if path.name != f"{entry['finding_id']}.{revision}.json":
+        raise ValueError("Review differs from its numbered filename")
+    return entry
+
+
+def append_review(directory, raw, finding_id, edit, har=None):
+    record = decode_json(raw)
+    report = report_from_record(record, har=har)
+    if not any(row["finding_id"] == finding_id for row in report["findings"]):
+        raise ValueError("Unknown finding")
+    validate_edit(edit)
+    previous = edit["expected_revision"]
+    if previous:
+        path = directory / f"{finding_id}.{previous}.json"
+        try:
+            predecessor = read_review(path)
+        except FileNotFoundError:
+            raise RevisionConflict() from None
+        if predecessor["project_id"] != record["project_id"]:
+            raise ValueError("Review history belongs to a different project")
     revision = previous + 1
     entry = {"schema_version": 1, "revision": revision, "project_id": record["project_id"],
              "assessment_id": report["assessment_id"], "finding_id": finding_id,
@@ -45,9 +100,12 @@ def append_review(directory, raw, finding_id, edit, har=None):
         with new_output(destination) as stream:
             stream.write(payload)
     except FileExistsError:
-        with destination.open("rb") as stream:
-            if stream.read(len(payload) + 1) != payload:
-                raise RevisionConflict() from None
+        try:
+            existing = read_regular_file(destination, len(payload), numbered=True)
+        except ValueError:
+            raise RevisionConflict() from None
+        if existing != payload:
+            raise RevisionConflict() from None
     return revision
 
 
