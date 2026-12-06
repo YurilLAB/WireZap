@@ -589,7 +589,7 @@ def main(argv):
 
         if (ajax):
             if ajax_spider:
-                zap_ajax_spider(zap, target, mins)
+                zap_baseline_ajax_spider(zap, target, mins)
             else:
                 zap_client_spider(zap, target, mins)
 

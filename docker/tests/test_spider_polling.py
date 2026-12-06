@@ -1,5 +1,6 @@
 from contextlib import ExitStack
 import importlib.util
+import logging
 from pathlib import Path
 import signal
 import threading
@@ -33,6 +34,30 @@ class TestSpiderPolling(unittest.TestCase):
                 zap_common.zap_spider(zap, "http://fixture.invalid/")
             else:
                 zap_common.zap_client_spider(zap, "http://fixture.invalid/", minutes)
+
+    def test_passive_native_ajax_polls_only_the_status_even_with_debug_logging(self):
+        for debug in (False, True):
+            with self.subTest(debug=debug):
+                provider = Mock()
+                provider.scan.return_value = "OK"
+                status = PropertyMock(side_effect=["running"] * 4 + ["stopped"])
+                result_count = PropertyMock(side_effect=AssertionError("Unexpected result-count read"))
+                type(provider).status = status
+                type(provider).number_of_results = result_count
+                zap = Mock(ajaxSpider=provider)
+                hooks = Mock()
+                hooks.zap_ajax_spider.return_value = None
+                capture = self.assertLogs(level=logging.DEBUG) if debug else self.assertNoLogs(level=logging.INFO)
+                with capture as logs, patch.object(zap_common.time, "sleep") as sleep, \
+                        patch.object(zap_common, "zap_hooks", hooks):
+                    zap_common.zap_baseline_ajax_spider(zap, "http://fixture.invalid/", None)
+                self.assertEqual(status.call_count, 5)
+                self.assertEqual(sleep.call_count, 5)
+                result_count.assert_not_called()
+                hooks.zap_ajax_spider.assert_called_once_with(zap, "http://fixture.invalid/", None)
+                hooks.zap_ajax_spider_wrap.assert_called_once_with(None)
+                if debug:
+                    self.assertEqual([record.getMessage() for record in logs.records].count("Ajax Spider running"), 4)
 
     def test_ajax_rejected_budget_prevents_start(self):
         engine = Mock()
@@ -113,12 +138,13 @@ class TestSpiderPolling(unittest.TestCase):
                     mocks.enter_context(patch.object(runner, name))
                 mocks.enter_context(patch.object(runner.time, "sleep"))
                 mocks.enter_context(patch.object(runner, "running_in_docker", return_value=True))
-                mocks.enter_context(patch.object(runner, "zap_ajax_spider", side_effect=TimeoutError("fixture deadline")))
+                provider_name = "zap_baseline_ajax_spider" if script == "zap-baseline" else "zap_ajax_spider"
+                provider = mocks.enter_context(patch.object(runner, provider_name, side_effect=TimeoutError("fixture deadline")))
                 mocks.enter_context(patch("builtins.print"))
                 with self.assertRaises(SystemExit) as result:
                     runner.main(["-t", "http://fixture.invalid/", "-P", "19864", "-j", "--ajax-spider", *options])
                 self.assertEqual(result.exception.code, 3)
-                runner.zap_ajax_spider.assert_called_once()
+                provider.assert_called_once()
                 runner.stop_zap_process_group.assert_called_once_with(runner.start_zap_in_own_session.return_value)
                 runner.zap_active_scan.assert_not_called()
                 runner.zap_wait_for_passive_scan.assert_not_called()

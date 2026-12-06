@@ -1,6 +1,8 @@
+import signal
+import threading
 import unittest
 from datetime import datetime
-from unittest.mock import Mock, PropertyMock, patch
+from unittest.mock import Mock, PropertyMock, call, patch
 
 import zap_common
 import zapv2
@@ -197,30 +199,68 @@ class TestZapCommon(unittest.TestCase):
         zap.ascan.status.assert_not_called()
 
     def test_zap_wait_for_passive_scan(self):
-        """Waits for the passive scan to finish."""
-        zap = Mock()
-        records_to_scan = PropertyMock(side_effect=Mock(side_effect=["15", "10", "5", "0"]))
-        type(zap.pscan).records_to_scan = records_to_scan
-        timeout_in_secs = None
-
-        with patch("time.sleep"):
-            zap_common.zap_wait_for_passive_scan(zap, timeout_in_secs)
-
-        records_to_scan.assert_called_with()
-        self.assertEqual(4, records_to_scan.call_count)
+        for budget in (None, 0, 60):
+            with self.subTest(budget=budget):
+                zap = Mock()
+                queue = PropertyMock(side_effect=["15", 10, "5", "0"])
+                type(zap.pscan).records_to_scan = queue
+                with patch("time.sleep") as sleep:
+                    zap_common.zap_wait_for_passive_scan(zap, budget)
+                self.assertEqual(queue.call_count, 4)
+                self.assertEqual(sleep.call_args_list, [call(2)] * 3)
 
     def test_zap_wait_for_passive_scan_until_timeout(self):
-        """Waits for the passive scan to finish until timeout."""
         zap = Mock()
-        records_to_scan = PropertyMock(return_value="10")
-        type(zap.pscan).records_to_scan = records_to_scan
-        timeout_in_secs = 10
+        queue = PropertyMock(return_value="10")
+        type(zap.pscan).records_to_scan = queue
+        elapsed = 0
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+            self.assertLessEqual(elapsed, 3)
+        with patch("time.monotonic", side_effect=lambda: elapsed), patch("time.sleep", side_effect=advance):
+            with self.assertRaisesRegex(TimeoutError, "passive scan"):
+                zap_common.zap_wait_for_passive_scan(zap, 3)
+        self.assertEqual(elapsed, 3)
+        self.assertEqual(queue.call_count, 2)
 
-        with patch("time.sleep"):
-            zap_common.zap_wait_for_passive_scan(zap, timeout_in_secs)
+    def test_passive_queue_requires_a_nonnegative_integer(self):
+        for value in ("-1", -1, "", None, True, 0.0, {"code": "internal_error"}):
+            with self.subTest(value=value):
+                zap = Mock()
+                zap.pscan.records_to_scan = value
+                with patch("time.sleep") as sleep, self.assertRaisesRegex(IOError, "queue count"):
+                    zap_common.zap_wait_for_passive_scan(zap)
+                sleep.assert_not_called()
+        for value in (0, "0"):
+            with self.subTest(value=value):
+                zap = Mock()
+                zap.pscan.records_to_scan = value
+                with patch("time.sleep") as sleep:
+                    zap_common.zap_wait_for_passive_scan(zap, 10)
+                sleep.assert_not_called()
 
-        records_to_scan.assert_called_with()
-        self.assertGreater(records_to_scan.call_count, 5)
+    def test_passive_queue_rejects_late_zero(self):
+        # A delayed response still consumes elapsed time when the caller owns the OS timer.
+        elapsed = 0
+        def late_zero():
+            nonlocal elapsed
+            elapsed = 4
+            return "0"
+        zap = Mock()
+        type(zap.pscan).records_to_scan = PropertyMock(side_effect=late_zero)
+        with patch("time.monotonic", side_effect=lambda: elapsed), self.assertRaisesRegex(TimeoutError, "passive scan"):
+            zap_common.zap_wait_for_passive_scan(zap, 3)
+
+    @unittest.skipUnless(hasattr(signal, 'setitimer'), 'requires POSIX interval timers')
+    def test_passive_queue_read_honors_the_requested_timeout(self):
+        def stalled():
+            threading.Event().wait(.5)
+            raise AssertionError("queue read outlived its timeout")
+        zap = Mock()
+        type(zap.pscan).records_to_scan = PropertyMock(side_effect=stalled)
+        with self.assertRaisesRegex(TimeoutError, "passive scan"):
+            zap_common.zap_wait_for_passive_scan(zap, .05)
 
     def test_zap_import_context(self):
         """Context is imported."""

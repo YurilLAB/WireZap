@@ -34,7 +34,7 @@ import threading
 import traceback
 import errno
 import zapv2
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import ModuleType
 from importlib.machinery import SourceFileLoader
 from random import randint
@@ -462,7 +462,7 @@ _SPIDER_FINAL_STATUS_SECONDS = 1
 
 
 @contextmanager
-def _spider_control_timeout(seconds):
+def _spider_control_timeout(seconds, message='Timed out waiting for the spider control API.'):
     if (not hasattr(signal, 'setitimer') or threading.current_thread() is not threading.main_thread()
             or signal.getsignal(signal.SIGALRM) != signal.SIG_DFL
             or signal.getitimer(signal.ITIMER_REAL) != (0, 0)):
@@ -471,7 +471,7 @@ def _spider_control_timeout(seconds):
         return
 
     def timed_out(_signum, _frame):
-        raise TimeoutError('Timed out waiting for the spider control API.')
+        raise TimeoutError(message)
 
     previous = signal.signal(signal.SIGALRM, timed_out)
     try:
@@ -561,6 +561,15 @@ def zap_spider(zap, target):
 
 @hook(wrap=True)
 def zap_ajax_spider(zap, target, max_time):
+    return _zap_ajax_spider(zap, target, max_time, report_result_count=True)
+
+
+@hook('zap_ajax_spider', wrap=True)
+def zap_baseline_ajax_spider(zap, target, max_time):
+    return _zap_ajax_spider(zap, target, max_time, report_result_count=False)
+
+
+def _zap_ajax_spider(zap, target, max_time, *, report_result_count):
     deadline = None
     if max_time:
         if not re.fullmatch(r'[0-9]+', str(max_time)):
@@ -590,7 +599,10 @@ def zap_ajax_spider(zap, target, max_time):
         with _spider_control_timeout(_spider_status_timeout(deadline, 'Ajax Spider')):
             status = zap.ajaxSpider.status
             if status == 'running':
-                logging.debug('Ajax Spider running, found urls: %s', zap.ajaxSpider.number_of_results)
+                if report_result_count:
+                    logging.debug('Ajax Spider running, found urls: %s', zap.ajaxSpider.number_of_results)
+                else:
+                    logging.debug('Ajax Spider running')
         _spider_status_timeout(deadline, 'Ajax Spider')
         if status == 'stopped':
             logging.debug('Ajax Spider stopped')
@@ -639,22 +651,28 @@ def zap_active_scan(zap, target, policy):
     logging.debug(zap.ascan.scan_progress(ascan_scan_id))
 
 
-def zap_wait_for_passive_scan(zap, timeout_in_secs = 0):
-    rtc = zap.pscan.records_to_scan
-    logging.debug('Records to scan...')
-    time_taken = 0
-    timed_out = False
-    while (int(zap.pscan.records_to_scan) > 0):
-        logging.debug('Records to passive scan : ' + zap.pscan.records_to_scan)
-        time.sleep(2)
-        time_taken += 2
-        if timeout_in_secs and time_taken > timeout_in_secs:
-            timed_out = True
-            break
-    if timed_out:
-      logging.debug('Exceeded passive scan timeout')
-    else:
-      logging.debug('Passive scanning complete')
+def zap_wait_for_passive_scan(zap, timeout_in_secs=0):
+    deadline = time.monotonic() + timeout_in_secs if timeout_in_secs else None
+    timeout_message = 'Timed out waiting for the passive scan queue to drain.'
+
+    def time_left():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(timeout_message)
+        return remaining
+
+    while True:
+        timer = nullcontext() if deadline is None else _spider_control_timeout(time_left(), timeout_message)
+        with timer:
+            records = str(zap.pscan.records_to_scan)
+        delay = 2 if deadline is None else min(2, time_left())
+        if not re.fullmatch(r'[0-9]+', records):
+            raise IOError('Invalid passive scan queue count.')
+        if not records.lstrip('0'):
+            logging.debug('Passive scanning complete')
+            return
+        logging.debug('Records to passive scan: %s', records)
+        time.sleep(delay)
 
 
 def _path_in_report_subtree(path, base_path):
