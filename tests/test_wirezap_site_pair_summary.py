@@ -61,6 +61,27 @@ class SitePairSummaryTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     summary(data)
 
+    def test_passing_summary_requires_a_team_union_supported_by_the_engine_rows(self):
+        rows = {(v, e): observed(v, e) for v in ("good", "bad") for e in ENGINES}
+        complete = {"schema_version": 1, **score_site_pair(ENGINES, rows), "acceptance_issues": []}
+        for problem in ("team_fp", "team_route_ids", "unsupported_union", "wrong_matched_finding"):
+            with self.subTest(problem=problem):
+                report = deepcopy(complete)
+                good, bad = (report["variants"][v] for v in ("good", "bad"))
+                if problem == "team_fp":
+                    good["team"]["findings"]["fp"] = 1
+                elif problem == "team_route_ids":
+                    good["team"]["http"]["public"]["routes"].clear()
+                elif problem == "unsupported_union":
+                    for engine in ENGINES:
+                        group = bad["engines"][engine]["http"]["public"]
+                        group["missed"] = sorted(group["routes"] + group["missed"])
+                        group.update(routes=[], reached=0)
+                else:
+                    bad["team"]["findings"]["matched"][0]["route"] = "home"
+                with self.assertRaises(ValueError):
+                    summary(report)
+
     def test_missing_run_cannot_appear_as_zero_coverage_or_a_complete_union(self):
         data = result(("bad", "spiderClient"))
         output = summary(data)

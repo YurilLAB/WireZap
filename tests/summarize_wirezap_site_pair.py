@@ -4,7 +4,8 @@ from pathlib import Path
 import sys
 
 from score_wirezap_site_pair import (
-    DOCUMENT_ROUTES, ENGINES, FINDING_ROUTES, HTTP_INVENTORY, PROTECTED, VARIANTS, acceptance_issues,
+    DOCUMENT_ROUTES, ENGINES, FINDING_ROUTES, HTTP_INVENTORY, PROTECTED, VARIANTS,
+    acceptance_issues, score_site_pair,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -29,6 +30,31 @@ def _coverage(group, inventory):
             raise ValueError("Unexpected inventory size")
         values.append(f"{_count(group[key]['reached'], size)}/{size}")
     return values
+
+
+def _check_passing_scores(result):
+    # Rebuild the union from engine observations before displaying a pass. The
+    # stored totals and team row may have been copied from a different run.
+    runs = {}
+    for variant in VARIANTS:
+        for engine in ENGINES:
+            row = result["variants"][variant]["engines"][engine]
+            findings = row["findings"]
+            documents = row["documents"]
+            runs[variant, engine] = {
+                "status": "complete",
+                "http": row["http"]["public"]["routes"] + row["http"]["protected"]["routes"],
+                "documents": (
+                    [] if documents is None else documents["public"]["routes"] + documents["protected"]["routes"]
+                ),
+                "blocked": row["blocked"],
+                "control_arrivals": row["control_arrivals"],
+                "findings": [(item["rule"], item["route"])
+                             for item in findings["matched"] + findings["unexpected"]],
+            }
+    scored = score_site_pair(ENGINES, runs)
+    if scored["variants"] != result["variants"] or acceptance_issues(scored):
+        raise ValueError("Recorded scores disagree with benchmark acceptance")
 
 
 def summary(result):
@@ -87,8 +113,10 @@ def summary(result):
         valid_runs += available
     if valid_runs != completed:
         raise ValueError("Inconsistent completed-run count")
-    if acceptance == "passed" and acceptance_issues(result):
-        raise ValueError("Recorded scores disagree with benchmark acceptance")
+    if acceptance == "passed":
+        if completed != planned:
+            raise ValueError("Incomplete runs cannot pass acceptance")
+        _check_passing_scores(result)
     lines.extend(["", "Coverage is reached/expected. TP, FP and FN count finding-and-route pairs."])
     return "\n".join(lines)
 
