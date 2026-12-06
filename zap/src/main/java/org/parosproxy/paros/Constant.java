@@ -141,10 +141,14 @@ import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.InvalidParameterException;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
@@ -567,6 +571,59 @@ public final class Constant {
         initializeFilesAndDirectories(null);
     }
 
+    private static void createHomeDirectory(Path home) throws IOException {
+        if (Files.getFileStore(home.getParent())
+                .supportsFileAttributeView(PosixFileAttributeView.class)) {
+            Files.createDirectory(
+                    home,
+                    PosixFilePermissions.asFileAttribute(
+                            PosixFilePermissions.fromString("rwx------")));
+        } else {
+            Files.createDirectory(home);
+        }
+    }
+
+    static void checkHomePermissions(Path home, boolean defaultHome) throws IOException {
+        if (!Files.getFileStore(home).supportsFileAttributeView(PosixFileAttributeView.class)) {
+            return;
+        }
+        var view =
+                Files.getFileAttributeView(
+                        home, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+        var attributes = view.readAttributes();
+        var permissions =
+                attributes.isSymbolicLink()
+                        ? Files.getPosixFilePermissions(home)
+                        : attributes.permissions();
+        var ownerOnly = new HashSet<>(permissions);
+        ownerOnly.retainAll(
+                Set.of(
+                        PosixFilePermission.OWNER_READ,
+                        PosixFilePermission.OWNER_WRITE,
+                        PosixFilePermission.OWNER_EXECUTE));
+        if (permissions.equals(ownerOnly)) {
+            return;
+        }
+        if (!defaultHome) {
+            System.err.println(
+                    "The selected profile directory has group or other permissions. "
+                            + "For a private profile, use an owner-only directory.");
+            return;
+        }
+
+        // Only migrate the application's own default directory. Never chmod the target of a link.
+        var currentUser =
+                home.getFileSystem()
+                        .getUserPrincipalLookupService()
+                        .lookupPrincipalByName(System.getProperty("user.name"));
+        if (!attributes.isDirectory() || !attributes.owner().equals(currentUser)) {
+            throw new IOException(
+                    "The default profile has group or other permissions and is a link or belongs "
+                            + "to another account. Choose a private profile directory with -dir.");
+        }
+        view.setPermissions(ownerOnly);
+    }
+
     private void initializeFilesAndDirectories(ControlOverrides overrides) {
 
         FileCopier copier = new FileCopier();
@@ -576,7 +633,8 @@ public final class Constant {
         PROGRAM_VERSION = getVersionFromManifest();
         PROGRAM_TITLE = PROGRAM_NAME + " " + PROGRAM_VERSION;
 
-        if (zapHome == null) {
+        boolean defaultHome = zapHome == null;
+        if (defaultHome) {
             renameOldWindowsHome();
             zapHome = getDefaultHomeDirectory(true);
         }
@@ -599,11 +657,7 @@ public final class Constant {
                     System.err.println("The home path is not a directory: " + zapHome);
                     System.exit(1);
                 }
-                if (!f.mkdir()) {
-                    System.err.println("Unable to create home directory: " + zapHome);
-                    System.err.println("Is the path correct and there's write permission?");
-                    System.exit(1);
-                }
+                createHomeDirectory(f.toPath());
             } else if (!f.canWrite()) {
                 System.err.println("The home path is not writable: " + zapHome);
                 System.exit(1);
@@ -614,6 +668,7 @@ public final class Constant {
                             "The install dir should not be used as home dir: " + installDir);
                     System.exit(1);
                 }
+                checkHomePermissions(f.toPath(), defaultHome);
             }
 
             if (!acquireHomeLock()) {

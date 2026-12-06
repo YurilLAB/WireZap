@@ -9,14 +9,15 @@ on:
         type: string
 
 jobs:
-  publish:
+  build-addons:
     if: github.repository == 'zaproxy/zaproxy'
-    name: Build and Push Test Docker Image
+    name: Build test add-ons
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
       - name: Set up Java
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 21
@@ -35,7 +36,31 @@ jobs:
             (cd "$dir" && ./gradlew "${project}:copyZapAddOn" --into="$OUT")
           done <<< "$ADDONS"
           ls -l "$OUT"
-          echo "ADDONS_DIR=$OUT" >> "$GITHUB_ENV"
+      - name: Upload built add-ons
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-addons
+          path: ${{ runner.temp }}/addons-override/*.zap
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build-addons
+    if: github.repository == 'zaproxy/zaproxy'
+    name: Build and Push Test Docker Image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download built add-ons
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-addons
+          path: ${{ runner.temp }}/addons-override
       -
         name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -56,7 +81,7 @@ jobs:
           push: true
           provenance: false
           build-contexts: |
-            addons=${{ env.ADDONS_DIR }}
+            addons=${{ runner.temp }}/addons-override
           tags: |
             ghcr.io/zaproxy/zaproxy:test
           secrets: |

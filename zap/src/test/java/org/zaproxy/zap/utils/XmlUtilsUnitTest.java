@@ -268,6 +268,30 @@ class XmlUtilsUnitTest {
     }
 
     @Test
+    void shouldAcceptXmlAtTheStructureDepthLimit() throws Exception {
+        int depth = SessionStructure.MAX_BODY_STRUCTURE_DEPTH;
+        String xml = "<n>".repeat(depth) + "</n>".repeat(depth);
+        String expected = "<n:".repeat(depth - 1) + "<n" + ">".repeat(depth);
+
+        assertThat(XmlUtils.getXmlKeyString(xml), is(expected));
+    }
+
+    @Test
+    void shouldRejectXmlBeyondTheStructureDepthLimit() {
+        int depth = SessionStructure.MAX_BODY_STRUCTURE_DEPTH + 1;
+        String xml = "<n>".repeat(depth) + "</n>".repeat(depth);
+
+        assertThrows(SAXParseException.class, () -> XmlUtils.getXmlKeyString(xml));
+    }
+
+    @Test
+    void shouldContinueToRejectDocumentTypeDeclarations() {
+        String xml = "<!DOCTYPE note><note/>";
+
+        assertThrows(SAXParseException.class, () -> XmlUtils.getXmlKeyString(xml));
+    }
+
+    @Test
     void shouldThrowExceptionForInvalidXml() throws Exception {
         // given / when / then
         assertThrows(SAXParseException.class, () -> XmlUtils.getXmlKeyString("<aaa"));

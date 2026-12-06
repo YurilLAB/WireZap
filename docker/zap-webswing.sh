@@ -81,9 +81,11 @@ case "$1" in
           ZAP_OPTS="${ZAP_OPTS} -certpubdump  ${ZAP_PUBLIC} -certfulldump  ${ZAP_PRIVATE}"
         fi
         
-        echo "Using ZAP command line options: ${ZAP_OPTS}"
-        # Use ; for sed separators so we can use the directory slashes
-        sed -i "s;ZAP_OPTS;${ZAP_OPTS};" webswing.config
+        export WEBSWING_LAUNCH_ARGS="$ZAP_OPTS"
+        # Upgrade the placeholder in older mounted configurations without writing option values.
+        if grep -Fq 'ZAP_OPTS' webswing.config; then
+            sed -i 's;ZAP_OPTS;${WEBSWING_LAUNCH_ARGS};g' webswing.config || exit 1
+        fi
         
         $JAVA_HOME/bin/java $JAVA_OPTS -jar $HOME/server/webswing-jetty-launcher.jar -w webswing-server.war $OPTS 2>> $LOG >> $LOG
         ;;
