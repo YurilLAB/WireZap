@@ -6,6 +6,8 @@ WireZap is YurilLAB's ZAP-based web application security testing proxy. The fork
 
 The current priorities are a reproducible Linux preview, clear evidence of which routes an assessment reached, and finding summaries that teams can share. Package checks, offline assessment, and packaged browser validation are at different stages.
 
+For current implementation status and open acceptance checks, see the [status tracker](roadmap-status.md). For task instructions, use the [project guide links](../README.md).
+
 ## Table of contents
 
 - [Priorities from the Burp Suite Professional comparison](#priorities-from-the-burp-suite-professional-comparison)
@@ -314,7 +316,7 @@ The restored package checks passed locally on Java 17. The current Linux tar mat
 | Crawl coverage assessment | Tested and validated | Synthetic records reject false greens from absent readiness, wrong or absent authentication, missing routes, duplicate visits, and failed responses. The evaluator counts only verified in-scope observations. |
 | Finding verification | Tested and validated | Positive and negative verdicts both require the matching target, scope, identity, rule, intended response, and completed processing. Mixed evidence or a 503 remains inconclusive. |
 | Local allowlisted JSON export | Completed | The offline command emits a shareable assessment summary. Fixture tests passed for stable assessment and finding IDs, duplicate findings, mixed-run rejection, and exclusion of private values. |
-| Live collection and team workflow | In progress | The offline command accepts a private assessment with optional recorded HAR route evidence and emits an allowlisted summary. Client Spider evidence collection, desktop UI, analyst review history, and other export formats still need implementation and verification. |
+| Live collection and team workflow | In progress | The offline command accepts a private assessment with optional recorded HAR route evidence and emits an allowlisted summary. Client Spider evidence collection, desktop UI, analyst review integration, and other export formats still need implementation and verification. |
 
 Run `python3 -m tools.wirezap assessment.json` from the repository root. The command produces a JSON summary and returns exit 3 if coverage is incomplete or any finding is inconclusive. Assessment IDs identify project-and-run pairs. Finding IDs correlate occurrences across runs. These checks evaluate supplied assertions. Live WireZap evidence collection and detection accuracy require their own fixtures.
 
@@ -357,7 +359,7 @@ Coverage and comparison limits help reviewers spot changes in the input conditio
 | Work item | Status | Acceptance criteria |
 | --- | --- | --- |
 | Local comparison command | Completed | Distinct same-project runs produce deterministic, allowlisted results. Fixtures passed for invalid inputs, same-run and mixed-project refusal, absent and inconclusive findings, changed capture conditions, and repeated use of the same HAR digest. |
-| Persistent team review and issue synchronization | Pending | Add a durable review history that tracks who reviewed each result and what evidence they used. Verify permissions, draft content, and safe retry behavior before enabling tracker writes. |
+| Persistent team review and issue synchronization | In progress | The [local review history](assessment-evidence.md#record-an-analyst-decision) records reviewer decisions against specific evidence. Verify permissions, draft content, and safe retry behavior before enabling tracker writes. |
 
 | Check | Status | Result |
 | --- | --- | --- |

@@ -420,3 +420,17 @@ The sharing target varies assessment, comparison and single-finding inputs and c
 PYTHONPATH=. python3 tests/fuzz_wirezap_share.py -runs=100000 -max_len=256 \
   -seed=31807 /path/to/synthetic-corpus
 ```
+
+## Record an analyst decision
+
+Use the full finding ID from the local assessment report. Choose a private directory on a local filesystem that supports hard links. Limit access to trusted reviewers with operating-system permissions. The author field is a reviewer-supplied label. The command reads the decision from standard input and validates the finding against the assessment. Supply the original HAR with `--har` when the assessment requires one.
+
+```sh
+python3 -m tools.wirezap.review assessment.json --finding "$finding_id" --directory private-reviews <<'JSON'
+{"author":"reviewer-a","decision":"needs_review","reason":"Recheck after the role change","expected_revision":0}
+JSON
+```
+
+Decisions are `confirmed`, `dismissed`, or `needs_review`. Read the numbered JSON files for that finding in revision order. Use zero for the first edit, then the last accepted revision number. Exit code 2 means a revision conflict. Read the accepted entry before resubmitting. Repeating an identical accepted edit returns its original revision. An interrupted process can leave a private temporary file. Only numbered entries are accepted decisions.
+
+Each entry identifies the project, assessment, finding, author and evidence digests. Retain the original assessment and HAR separately to revisit the evidence. The command leaves those inputs and automated verdicts intact. Review reasons may contain sensitive details. Keep the directory out of recipient exports.
