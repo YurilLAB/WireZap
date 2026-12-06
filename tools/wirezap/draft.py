@@ -8,7 +8,7 @@ from .arguments import ReportArgumentParser
 from .assessment import MAX_INPUT_BYTES, read_har, report_from_record
 from .json_input import decode_json, read_bytes
 from .output import write_stdout
-from .review_evidence import read_review
+from .review import read_review
 from .sharing import add_share_option, publish_share
 
 

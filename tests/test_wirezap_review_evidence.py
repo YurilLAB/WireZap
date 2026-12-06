@@ -74,6 +74,43 @@ class ReviewEvidenceTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)["evidence"], {"assessment": "missing", "har": "missing"})
         self.assertEqual(self.file.read_bytes(), original)
 
+    def test_cannot_append_to_a_damaged_or_misfiled_predecessor(self):
+        self.save(assessment())
+        original = json.loads(self.file.read_bytes())
+        for previous in (b"", b"{}", json.dumps({**original, "revision": 2}).encode(),
+                         json.dumps({**original, "project_id": "other-project"}).encode()):
+            with self.subTest(previous=previous):
+                self.file.write_bytes(previous)
+                with self.assertRaises(ValueError):
+                    append_review(self.folder, self.raw, self.finding, {**self.edit, "expected_revision": 1})
+                self.assertFalse((self.folder / f"{self.finding}.2.json").exists())
+                self.assertEqual(self.file.read_bytes(), previous)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires named pipes")
+    def test_retry_with_a_nonregular_revision_returns_promptly(self):
+        self.save(assessment())
+        self.file.unlink()
+        os.mkfifo(self.file)
+        result = subprocess.run(
+            [sys.executable, "-m", "tools.wirezap.review", self.record_path, "--directory",
+             self.folder, "--finding", self.finding], cwd=ROOT, input=json.dumps(self.edit).encode(),
+            capture_output=True, timeout=3,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertNotIn(b"canary", result.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "requires unprivileged symbolic links")
+    def test_numbered_history_cannot_be_backed_by_an_external_file(self):
+        self.save(assessment())
+        external = self.folder / "moved.json"
+        self.file.rename(external)
+        self.file.symlink_to(external)
+        for previous in (0, 1):
+            with self.subTest(previous=previous), self.assertRaises(OSError):
+                append_review(self.folder, self.raw, self.finding, {**self.edit, "expected_revision": previous})
+        self.assertFalse((self.folder / f"{self.finding}.2.json").exists())
+
     def test_manual_review_oversize_evidence_and_unexpected_capture(self):
         self.save(assessment())
         result = self.inspect("--record", self.record_path)

@@ -1,51 +1,14 @@
 """Check the availability of evidence for one saved analyst decision."""
 
 import hashlib
-import os
 from pathlib import Path
-import re
-import stat
 import sys
 
 from .arguments import ReportArgumentParser
 from .assessment import MAX_INPUT_BYTES
 from .har import MAX_HAR_BYTES
-from .json_input import decode_json, read_bytes
 from .output import json_text, write_stdout
-from .report import validate_selector
-from .review import EDIT_FIELDS, validate_edit
-
-
-def read_regular_file(path, limit):
-    # A named pipe without a writer would otherwise block before fstat.
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    with open(path, "rb", opener=lambda name, _: os.open(name, flags)) as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise OSError("Expected a regular file")
-        return read_bytes(stream, limit)
-
-
-def read_review(path):
-    entry = decode_json(read_regular_file(path, 64 * 1024))
-    required = {"schema_version", "revision", "project_id", "assessment_id", "finding_id",
-                "assessment_sha256", *EDIT_FIELDS}
-    if not isinstance(entry, dict) or set(entry) not in (required, required | {"har_sha256"}):
-        raise ValueError("Invalid review fields")
-    if type(entry["schema_version"]) is not int or entry["schema_version"] != 1:
-        raise ValueError("Unsupported review schema")
-    validate_edit({key: entry[key] for key in EDIT_FIELDS})
-    validate_selector(entry["project_id"], "project_id")
-    for key, prefix in (("finding_id", "wz1-"), ("assessment_id", "wza1-"),
-                        ("assessment_sha256", ""), ("har_sha256", "")):
-        if key in entry and (not isinstance(entry[key], str)
-                             or not re.fullmatch(prefix + "[0-9a-f]{64}", entry[key])):
-            raise ValueError("Invalid review reference")
-    revision = entry["revision"]
-    if type(revision) is not int or revision != entry["expected_revision"] + 1:
-        raise ValueError("Invalid review revision")
-    if path.name != f"{entry['finding_id']}.{revision}.json":
-        raise ValueError("Review differs from its numbered filename")
-    return entry
+from .review import read_regular_file, read_review
 
 
 def evidence_status(path, expected, limit):
