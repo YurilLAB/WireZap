@@ -391,11 +391,15 @@ def main():
                         help="also check the pinned optional AJAX add-on in the extracted test copy")
     parser.add_argument("--site-pair-output", type=Path,
                         help="also benchmark all three engines on the good and bad sites and save a new JSON score")
+    parser.add_argument("--reading-output", type=Path,
+                        help="also compare independent and shared reading indexes and save a new JSON score")
     args = parser.parse_args()
     if args.native_ajax_addon is not None and args.spider_firefox is None:
         parser.error("--native-ajax-addon requires --spider-firefox")
     if args.site_pair_output is not None and args.native_ajax_addon is None:
         parser.error("--site-pair-output requires --native-ajax-addon")
+    if args.reading_output is not None and args.native_ajax_addon is None:
+        parser.error("--reading-output requires --native-ajax-addon")
     with args.archive.open("rb") as archive:
         if hashlib.file_digest(archive, "sha256").hexdigest() != args.sha256.lower():
             raise SystemExit("The archive SHA-256 differs from the expected value.")
@@ -450,6 +454,11 @@ def main():
                 shutil.copytree(launcher.parent, native)
                 with (native / "plugin" / NATIVE_AJAX_FILE).open("xb") as destination:
                     destination.write(addon)
+                if args.reading_output is not None:
+                    subprocess.run([
+                        sys.executable, str(REPO / "tests/benchmark_wirezap_reading.py"), "measure",
+                        str(launcher.parent), str(native), str(args.spider_firefox), str(args.reading_output),
+                    ], check=True)
                 if args.site_pair_output is not None:
                     subprocess.run([
                         sys.executable, str(REPO / "tests/benchmark_wirezap_site_pair.py"),

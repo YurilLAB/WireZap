@@ -7,6 +7,7 @@ WireZap can now summarize a private recording of which screens a particular brow
 - [What the tools show](#what-the-tools-show)
 - [Five-page discovery check](#five-page-discovery-check)
 - [Good and bad site benchmark](#good-and-bad-site-benchmark)
+- [Live handoff on a shared reading list](#live-handoff-on-a-shared-reading-list)
 - [Crawler measurement research and checks](#crawler-measurement-research-and-checks)
 - [Repeat a paired package comparison](#repeat-a-paired-package-comparison)
 - [Review a recorded browser map](#review-a-recorded-browser-map)
@@ -77,6 +78,16 @@ python3 tests/with_loopback_only.py python3 tests/live_wirezap_har.py \
   --native-ajax-addon "$addon" --site-pair-output "$PWD/site-pair.json"
 python3 tests/summarize_wirezap_site_pair.py site-pair.json
 ```
+
+### Live handoff on a shared reading list
+
+This experiment asks whether three spiders can finish a fixed reading list with fewer duplicate requests. The loopback site serves three public documents: a guide behind an ordinary link, an archive inside a collapsed disclosure, and release notes behind a JavaScript button. A fourth page holds the index.
+
+Traditional runs first, followed by native AJAX and Client. In the independent group every engine sees the full index. In the handoff group the runner verifies each completed engine's HAR against the server receipts and the fixed edition of each document. It passes the verified document IDs to the next index, which omits the links for documents already retrieved. A failed capture contributes no IDs. Each engine starts a fresh profile and site. The three leaf documents remain directly available with identical content in both groups.
+
+CI runs both groups twice, reversing which group goes first for each engine in the second round. It reports successful GETs of the three documents and the number of times a different engine retrieved a document already read. An extra request by the same browser counts toward the GET total only. The comparison requires all six attempts in each round and full coverage in both groups. Passing both rounds requires fewer GETs and fewer cross-engine revisits. Request counts exclude the index and browser housekeeping. The experiment measures retrieval of public documents; the paired good/bad site separately measures login coverage and passive findings.
+
+To reproduce it, add `--reading-output "$PWD/reading.json"` to the packaged fixture command above and choose a new output file. Render its two-round table with `python3 tests/benchmark_wirezap_reading.py summarize reading.json`.
 
 ### Five-page discovery check
 

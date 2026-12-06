@@ -118,7 +118,7 @@ class _Handler(BaseHTTPRequestHandler):
                   for pair in header.split(";") if pair.strip().partition("=")[0] == _COOKIE]
         return len(values) == 1 and secrets.compare_digest(values[0].encode("latin-1"), self.server.token.encode())
 
-    def _reply(self, path, authenticated, status, body=b"", *, location=None, grant=False):
+    def _reply(self, path, authenticated, status, body=b"", *, location=None, grant=False, csp=_CSP):
         # Keep raw targets, cookies, posted form contents and unknown header values out of arrival records.
         known = {"sec-fetch-dest", "sec-fetch-mode", "sec-purpose", "purpose"}
         allowed = {"document", "navigate", "empty", "iframe", "image", "script", "style", "font", "audio",
@@ -145,7 +145,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", media_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", _CSP)
+        self.send_header("Content-Security-Policy", csp)
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "same-origin")
         if nosniff:
@@ -190,12 +190,12 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class _Site(ThreadingHTTPServer):
-    def __init__(self, variant):
+    def __init__(self, variant, handler=_Handler):
         self.variant = variant
         self.token = secrets.token_hex(24)
         self._arrivals = []
         self._lock = Lock()
-        super().__init__(("127.0.0.1", 0), _Handler)
+        super().__init__(("127.0.0.1", 0), handler)
         self.authority = f"127.0.0.1:{self.server_port}"
         self.base = f"http://{self.authority}"
 
@@ -209,10 +209,8 @@ class _Site(ThreadingHTTPServer):
 
 
 @contextmanager
-def site_pair(variant):
-    if variant not in _BODIES:
-        raise ValueError("Unknown site variant")
-    with _Site(variant) as site:
+def _running_site(site):
+    with site:
         worker = Thread(target=site.serve_forever, kwargs={"poll_interval": 0.05})
         worker.start()
         try:
@@ -220,3 +218,11 @@ def site_pair(variant):
         finally:
             site.shutdown()
             worker.join()
+
+
+@contextmanager
+def site_pair(variant):
+    if variant not in _BODIES:
+        raise ValueError("Unknown site variant")
+    with _running_site(_Site(variant)) as site:
+        yield site
