@@ -15,13 +15,29 @@ import zlib
 from .embedded_sboms import inspect_artifact
 
 
+_MAX_HEADER_BYTES = 1024 * 1024
+_EXTENDED_HEADER_TYPES = (
+    tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE,
+    tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK,
+)
+
+
 class _ArchiveReader(io.BufferedReader):
-    # Member data is hashed in chunks. tarfile requests extended header data in
-    # one read using a length from the archive, so bound that allocation.
+    # Member data is hashed in chunks. Older Pythons request extended header
+    # data in one read using a length from the archive, so bound that allocation.
     def read(self, size=-1):
-        if not 0 <= size <= 1024 * 1024:
+        if not 0 <= size <= _MAX_HEADER_BYTES:
             raise ValueError("oversized tar header")
         return super().read(size)
+
+
+class _BoundedTarInfo(tarfile.TarInfo):
+    # Newer Pythons read extended header data in 1 MiB chunks that pass the
+    # reader bound, so check the declared size before that data is read.
+    def _proc_member(self, archive):
+        if self.type in _EXTENDED_HEADER_TYPES and self.size > _MAX_HEADER_BYTES:
+            raise ValueError("oversized tar header")
+        return super()._proc_member(archive)
 
 
 def _hash(digest):
@@ -33,7 +49,9 @@ def _inventory(stream, embedded_rows):
     entries = set()
     directories = set()
     root = None
-    with tarfile.open(fileobj=stream, mode="r:", errors="strict") as archive:
+    with tarfile.open(
+        fileobj=stream, mode="r:", errors="strict", tarinfo=_BoundedTarInfo
+    ) as archive:
         for member in archive:
             if len(entries) >= 100_000 or len(member.name) > 4096:
                 raise ValueError("distribution inventory exceeds the entry or path limit")

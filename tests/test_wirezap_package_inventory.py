@@ -113,12 +113,13 @@ class PackageInventoryTests(unittest.TestCase):
         hashes = {row["name"]: row["hashes"] for row in report["components"]}
         self.assertEqual(hashes[name], digest(contents))
 
-        header = tarfile.TarInfo("PaxHeaders")
-        header.type = tarfile.XHDTYPE
-        header.size = 4 * 1024 * 1024
-        self.archive.write_bytes(gzip.compress(header.tobuf() + bytes(1024), mtime=0))
-        with self.assertRaisesRegex(ValueError, "oversized tar header"):
-            package_inventory(self.archive)
+        for kind in (tarfile.XHDTYPE, tarfile.GNUTYPE_LONGNAME):
+            header = tarfile.TarInfo("ExtendedHeader")
+            header.type = kind
+            header.size = 4 * 1024 * 1024
+            self.archive.write_bytes(gzip.compress(header.tobuf() + bytes(1024), mtime=0))
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "oversized tar header"):
+                package_inventory(self.archive)
 
     def test_cli_fails_without_emitting_a_partial_inventory(self):
         tar = make_tar(BASE)
