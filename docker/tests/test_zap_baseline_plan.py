@@ -91,6 +91,8 @@ class TestZapBaselinePlan(unittest.TestCase):
 
         def run_plan(port, args, *, allowed_exit_codes):
             plan_path = Path(args[args.index("-autorun") + 1])
+            if not mapped.is_symlink():
+                self.assertEqual(plan_path.read_bytes(), mapped.read_bytes())
             jobs = yaml.safe_load(plan_path.read_text())["jobs"]
             summary_job = next(job for job in jobs if job["type"] == "outputSummary")
             summary_path = Path(summary_job["parameters"]["summaryFile"])
@@ -101,10 +103,14 @@ class TestZapBaselinePlan(unittest.TestCase):
 
         passed = json.dumps({"fail": 0, "warn": 0, "pass": 3})
         with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(baseline, "AF_MAPPED_PLAN", os.path.join(tmp, "mount", "zap.yaml")), \
                 patch.object(baseline.Path, "home", return_value=Path(tmp)), \
                 patch.object(baseline, "running_in_docker", return_value=True), \
                 patch.object(baseline, "check_zap_client_version"), \
                 patch.object(baseline, "run_zap_inline", side_effect=run_plan):
+            mapped = Path(baseline.AF_MAPPED_PLAN)
+            mapped.parent.mkdir()
+            mapped.write_text("previous mapped plan")
             saved_summary = Path(tmp, "zap_out.json")
             saved_summary.write_text(passed)
             saved_plan = Path(tmp, "zap.yaml")
@@ -121,6 +127,14 @@ class TestZapBaselinePlan(unittest.TestCase):
                         baseline.main(["--auto", "-t", self.target, "-z", "-silent", "-P", "12345"])
                     self.assertEqual(status, exc.exception.code)
 
+            mapped.unlink()
+            mapped.symlink_to(saved_plan)
+            current_summary = passed
+            with self.assertLogs(level="WARNING") as messages, self.assertRaises(SystemExit) as exc:
+                baseline.main(["--auto", "-t", self.target, "-z", "-silent", "-P", "12345"])
+            self.assertEqual(0, exc.exception.code)
+            self.assertTrue(any("Unable to copy yaml" in line for line in messages.output))
+            self.assertTrue(mapped.is_symlink())
             self.assertEqual("existing plan", saved_plan.read_text())
             self.assertEqual(passed, saved_summary.read_text())
             self.assertEqual(len(paths), len({plan.parent for plan, _ in paths}))
@@ -131,6 +145,40 @@ class TestZapBaselinePlan(unittest.TestCase):
     def test_param_plan_only(self):
         args = ["--plan-only", "-t", self.target]
         self.assert_plan_matches_fixture(args, "baseline_plan_param_lc_plan-only.yaml")
+
+    def test_plan_only_preserves_previous_plan_on_failure_and_refuses_links(self):
+        baseline = self.load_module()
+        args = ["--plan-only", "-t", self.target, "-P", "12345"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(baseline, "running_in_docker", return_value=False), \
+                patch.object(baseline, "check_zap_client_version"), \
+                patch.object(baseline, "AF_MAPPED_PLAN", os.path.join(tmp, "zap.yaml")):
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                plan = Path("zap.yaml")
+                plan.write_bytes(b"previous")
+                with patch.object(baseline.yaml, "dump", side_effect=["env: {}\n", OSError("could not render jobs")]), \
+                        self.assertRaises(SystemExit) as exc:
+                    baseline.main(args)
+                self.assertEqual(3, exc.exception.code)
+                self.assertEqual(b"previous", plan.read_bytes())
+
+                with self.assertRaises(SystemExit) as exc:
+                    baseline.main(args)
+                self.assertEqual(0, exc.exception.code)
+                self.assertIn("jobs", yaml.safe_load(plan.read_bytes()))
+
+                saved = plan.rename("saved")
+                saved.write_bytes(b"previous")
+                plan.symlink_to(saved)
+                with self.assertRaises(SystemExit) as exc:
+                    baseline.main(args)
+                self.assertEqual(3, exc.exception.code)
+                self.assertTrue(plan.is_symlink())
+                self.assertEqual(b"previous", saved.read_bytes())
+            finally:
+                os.chdir(cwd)
 
     def test_child_errors_take_precedence_over_the_current_summary(self):
         baseline = self.load_module()

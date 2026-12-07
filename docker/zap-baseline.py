@@ -48,13 +48,15 @@ import json
 import logging
 import os
 import os.path
+import re
+import stat
 import subprocess
 import sys
 import time
 import yaml
 from datetime import datetime
 from pathlib import Path
-from shutil import copyfile
+from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 from zapv2 import ZAPv2
 from zap_common import *
@@ -64,6 +66,7 @@ config_dict = {}
 config_msg = {}
 out_of_scope_dict = {}
 min_level = 0
+AF_MAPPED_PLAN = '/zap/wrk/zap.yaml'
 
 # Pscan rules that aren't really relevant, e.g. the examples rules in the alpha set
 ignore_scan_rules = ['-1', '50003', '60000', '60001']
@@ -82,7 +85,7 @@ def usage():
     print('Options:')
     print('    -h                print this help message')
     print('    -c config_file    config file to use to INFO, IGNORE or FAIL warnings')
-    print('    -u config_url     final HTTP(S) rule config URL (no redirects, 1 MiB, 30 seconds)')
+    print('    -u config_url     final HTTPS rule config URL (no redirects, 1 MiB, 30 seconds)')
     print('    -g gen_file       generate default config file (all rules set to WARN)')
     print('    -m mins           the number of minutes to spider for (default 1)')
     print('    -r report_html    file to write the full ZAP HTML report')
@@ -159,10 +162,71 @@ def usage():
 
     '''
 
+def stage_af_reports(jobs, run_dir, target):
+    reports = []
+    for job in jobs:
+        if job['type'] != 'report':
+            continue
+        params = job['parameters']
+        extension = '.' + params['template'].removeprefix('traditional-')
+        name = params['reportFile']
+        # With a reportDir, the Java add-on treats an initial slash as relative
+        # to that directory. Keep the same destination for existing jobs.
+        parent, basename = os.path.split(name.lstrip('/'))
+        if not basename or basename in ('.', '..'):
+            raise OSError('Specify a report filename.')
+        if '${' in name or '{{' in parent or '[[site]]' in parent:
+            raise OSError('Use a literal report directory and expand environment variables before running the wrapper.')
+        destination = Path(params['reportDir']) / parent
+
+        directory = Path(run_dir) / params['template']
+        directory.mkdir(mode=0o700)
+        if '{{' in basename or '[[site]]' in basename:
+            # Only pass patterns to Java whose expansion stays a single filename.
+            # Java supplies the actual report date and its site name.
+            date = re.search(r'\{\{([^{}]*)\}\}', basename)
+            if ('{{' in basename and (basename.count('{{') != 1 or not date
+                    or not re.fullmatch(r'[yMdHmsS_. :\-]+', date[1]) or 'MMM' in date[1])
+                    or '$' in basename or ('[[site]]' in basename and '$' in target)):
+                raise OSError('Use numeric date fields and a literal target for report filename patterns.')
+            stage_name = basename
+            final_name = None
+        else:
+            stage_name = 'report' + extension
+            final_name = basename if basename.endswith(extension) else basename + extension
+        params.update(reportDir=str(directory), reportFile=stage_name)
+        reports.append((directory, destination, final_name, extension))
+    return reports
+
+
+def publish_af_reports(reports):
+    # Validate the whole set before changing any requested output. The Java
+    # process has exited and each traditional template produces one file.
+    with ExitStack() as inputs:
+        copies = []
+        for directory, destination, final_name, extension in reports:
+            files = list(directory.iterdir())
+            if (len(files) != 1 or not files[0].name.endswith(extension)
+                    or (final_name is not None and files[0].name != 'report' + extension)):
+                raise OSError('The Automation Framework did not produce its requested report.')
+            fd = os.open(files[0], os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+                         | getattr(os, 'O_BINARY', 0))
+            source = inputs.enter_context(os.fdopen(fd, 'rb'))
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size == 0
+                    or not os.path.samestat(info, files[0].lstat())):
+                raise OSError('The Automation Framework produced an invalid report file.')
+            copies.append((source, destination / (final_name or files[0].name)))
+        for source, destination in copies:
+            with publish_wrapper_output(destination) as output:
+                copyfileobj(source, output)
+
+
 def generate_af_plan(yaml_file, summary_file, target, out_of_scope_dict, debug, mins, ajax, ajax_spider, timeout, delay,
                      detailed_output, config_dict, config_msg, report_html, report_md, report_xml,
-                     report_json, base_dir):
-    with open(yaml_file, 'w') as yf:
+                     report_json, base_dir, *, execution_dir=None):
+    validate_af_scope_rules(out_of_scope_dict)
+    with publish_wrapper_output(yaml_file, 'w') as yf:
 
         # Add the top level to the scope for backwards compatibility
         top_levels = [ target ]
@@ -173,7 +237,7 @@ def generate_af_plan(yaml_file, summary_file, target, out_of_scope_dict, debug, 
                 target = t2
                 top_levels.append(target)
 
-        yaml.dump(get_af_env(top_levels, out_of_scope_dict, debug), yf)
+        env = get_af_env(top_levels, out_of_scope_dict, debug)
 
         alertFilters = []
 
@@ -214,16 +278,17 @@ def generate_af_plan(yaml_file, summary_file, target, out_of_scope_dict, debug, 
         if report_json:
             jobs.append(get_af_report('traditional-json', base_dir, report_json, 'ZAP Scanning Report', ''))
 
-        yaml.dump({'jobs': jobs}, yf)
+        plan = yaml.dump(env) + yaml.dump({'jobs': jobs})
+        reports = stage_af_reports(jobs, execution_dir, top_levels[0]) if execution_dir else []
+        yf.write(yaml.dump(env) + yaml.dump({'jobs': jobs}) if reports else plan)
 
-        if os.path.exists('/zap/wrk'):
-            yaml_copy_file = '/zap/wrk/zap.yaml'
-            try:
-                # Write the yaml file to the mapped directory, if there is one
-                if os.path.abspath(yaml_file) != os.path.abspath(yaml_copy_file):
-                    copyfile(yaml_file, yaml_copy_file)
-            except OSError as err:
-                logging.warning('Unable to copy yaml file to ' + yaml_copy_file + ' ' + str(err))
+    if os.path.abspath(yaml_file) != AF_MAPPED_PLAN and os.path.isdir(os.path.dirname(AF_MAPPED_PLAN)):
+        try:
+            with publish_wrapper_output(AF_MAPPED_PLAN, 'w') as mapped:
+                mapped.write(plan)
+        except OSError as err:
+            logging.warning('Unable to copy yaml file to %s: %s', AF_MAPPED_PLAN, err)
+    return reports
 
 def add_af_unsupported(af_supported, no_af_reason, af_unsupported_opts, opt, reason):
     af_supported = False
@@ -256,7 +321,11 @@ def af_summary_exit_code(summary_file, ignore_warn):
 
 def main(argv):
     with ExitStack() as resources, packaged_api_session() as api_key:
-        return _run(argv, resources, api_key)
+        try:
+            return _run(argv, resources, api_key)
+        except RuleConfigError as error:
+            logging.warning('%s', error)
+            sys.exit(3)
 
 
 def _run(argv, resources, api_key):
@@ -477,9 +546,13 @@ def _run(argv, resources, api_key):
 
         print('Generating the Automation Framework plan only: zap.yaml')
 
-        generate_af_plan(yaml_file, summary_file, target, out_of_scope_dict, debug, mins, ajax, ajax_spider, timeout, delay,
-                         detailed_output, config_dict, config_msg, report_html, report_md, report_xml,
-                         report_json, base_dir)
+        try:
+            generate_af_plan(yaml_file, summary_file, target, out_of_scope_dict, debug, mins, ajax, ajax_spider, timeout, delay,
+                             detailed_output, config_dict, config_msg, report_html, report_md, report_xml,
+                             report_json, base_dir)
+        except OSError as err:
+            logging.warning('Unable to write Automation Framework plan: %s', err)
+            sys.exit(3)
 
         sys.exit(0)
 
@@ -490,11 +563,11 @@ def _run(argv, resources, api_key):
             with TemporaryDirectory(prefix='zap-baseline-', dir=Path.home()) as run_dir:
                 yaml_file = os.path.join(run_dir, 'zap.yaml')
                 summary_file = os.path.join(run_dir, 'zap_out.json')
-                generate_af_plan(yaml_file, summary_file, target, out_of_scope_dict, debug, mins, ajax, ajax_spider, timeout, delay,
-                                 detailed_output, config_dict, config_msg, report_html, report_md, report_xml,
-                                 report_json, base_dir)
-
                 try:
+                    reports = generate_af_plan(
+                        yaml_file, summary_file, target, out_of_scope_dict, debug, mins, ajax, ajax_spider, timeout, delay,
+                        detailed_output, config_dict, config_msg, report_html, report_md, report_xml, report_json,
+                        base_dir, execution_dir=run_dir)
                     if install_options:
                         # Run ZAP inline to update the add-ons
                         run_zap_inline(port, install_options, allowed_exit_codes=(0,))
@@ -506,6 +579,10 @@ def _run(argv, resources, api_key):
 
                     # The default AF exit code 2 means the plan completed with warnings.
                     out = run_zap_inline(port, params, allowed_exit_codes=(0, 2))
+
+                    status = af_summary_exit_code(summary_file, ignore_warn)
+                    if status != 3:
+                        publish_af_reports(reports)
 
                     ignore_strs = ["Found Java version", "Available memory", "Using JVM args", "Add-on already installed", "[main] INFO",
                                    "Automation plan succeeded"]
@@ -520,11 +597,11 @@ def _run(argv, resources, api_key):
                         print(error.stdout.rstrip())
                     logging.warning('ZAP exited with status %d', error.returncode)
                     sys.exit(3)
-                except OSError:
-                    logging.warning('Failed to start ZAP :(')
+                except OSError as err:
+                    logging.warning('Failed to prepare or run the Automation Framework plan: %s', err)
                     sys.exit(3)
 
-                sys.exit(af_summary_exit_code(summary_file, ignore_warn))
+                sys.exit(status)
 
         else:
             try:
@@ -619,7 +696,7 @@ def _run(argv, resources, api_key):
 
             if generate:
                 # Create the config file
-                with open(os.path.join(base_dir, generate), 'w') as f:
+                with publish_wrapper_output(os.path.join(base_dir, generate), 'w') as f:
                     f.write('# zap-baseline rule configuration file\n')
                     f.write('# Change WARN to IGNORE to ignore rule or FAIL to fail if rule matches\n')
                     f.write('# Only the rule identifiers are used - the names are just for info\n')

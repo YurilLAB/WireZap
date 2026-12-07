@@ -40,20 +40,23 @@ jobs:
   windows-job-deadline:
     runs-on: windows-latest
     timeout-minutes: 8
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.15"]
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
-        python-version: "3.12"
+        python-version: ${{ matrix.python-version }}
     - name: Install the packaged scan dependencies
       run: python -m pip install -r docker/requirements.txt
-    - name: Check the standalone worker deadline and cleanup
+    - name: Check the standalone worker deadline and output files
       working-directory: docker/tests
       env:
         PYTHONPATH: ${{ github.workspace }}/docker
-      run: python -m unittest test_packaged_job_lifetime.TestPackagedJobLifetime.test_signal_free_standalone_worker_exits_and_cleans_a_blocked_provider
+      run: python -m unittest test_wrapper_output test_scope_matcher.TestScopeMatcher test_packaged_job_lifetime.TestPackagedJobLifetime.test_signal_free_standalone_worker_exits_and_cleans_a_blocked_provider
 
   standalone-control-api:
     runs-on: ubuntu-latest
@@ -71,3 +74,12 @@ jobs:
       env:
         PYTHONPATH: docker
       run: python docker/tests/smoke_control_api.py
+    - name: Render all four baseline reports on isolated loopback
+      timeout-minutes: 5
+      env:
+        PYTHONPATH: docker
+      run: |
+        image=$(python -c 'from zap_common import STANDALONE_ZAP_IMAGE; print(STANDALONE_ZAP_IMAGE)')
+        docker run --rm --pull=never --network=none --entrypoint python3 \
+          --mount type=bind,src="$GITHUB_WORKSPACE/docker",dst=/wirezap,readonly \
+          --tmpfs /zap/wrk:rw,uid=1000,gid=1000,mode=0700 "$image" /wirezap/tests/smoke_af_reports.py

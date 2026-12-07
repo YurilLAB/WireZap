@@ -43,6 +43,7 @@ import traceback
 import errno
 import zapv2
 from zap_control_profile import protect_profile_config
+from zap_scope import MAX_PATTERN_CHARS, MAX_RULE_REFERENCES, ScopeMatcher, af_scope_pattern_supported
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
@@ -183,8 +184,8 @@ def _remote_config_lines(url):
     if any(ord(ch) <= 32 or ord(ch) == 127 or ch == '\\' for ch in url):
         raise RuleConfigError('Invalid remote rule configuration URL.')
     parts = urlsplit(url)
-    if parts.scheme not in ('http', 'https') or not parts.hostname or parts.username is not None or parts.port == 0:
-        raise RuleConfigError('Use an HTTP or HTTPS configuration URL without embedded user information.')
+    if parts.scheme != 'https' or not parts.hostname or parts.username is not None or parts.port == 0:
+        raise RuleConfigError('Use an HTTPS configuration URL without embedded user information, or a local file with -c.')
 
     deadline = time.monotonic() + _CONFIG_TIMEOUT_SECONDS
 
@@ -246,6 +247,7 @@ def load_config(config, config_dict, config_msg, out_of_scope_dict):
     config_msg - a dictionary which maps plugin_ids to optional user specified descriptions
     out_of_scope_dict - a dictionary which maps plugin_ids to out of scope regexes
     """
+    scope_references = None
     for number, line in enumerate(config, 1):
         if line.startswith('#') or not line.strip():
             continue
@@ -254,9 +256,14 @@ def load_config(config, config_dict, config_msg, out_of_scope_dict):
             raise RuleConfigError(f'Expected three tab-separated fields on configuration line {number}.')
         key, val, optional = fields
         if val == 'OUTOFSCOPE':
+            if scope_references is None:
+                scope_references = sum(len(rules) for rules in out_of_scope_dict.values())
+            scope_references += key.count(',') + 1
+            if len(optional) > MAX_PATTERN_CHARS or scope_references > MAX_RULE_REFERENCES or len(key) > 4096:
+                raise RuleConfigError(f'Scope expression or rule list exceeds the limit on configuration line {number}.')
             try:
                 pattern = re.compile(optional)
-            except re.error:
+            except (re.error, RecursionError, OverflowError):
                 raise RuleConfigError(f'Invalid scope expression on configuration line {number}.') from None
             for plugin_id in key.split(','):
                 out_of_scope_dict.setdefault(plugin_id, []).append(pattern)
@@ -273,21 +280,17 @@ def load_config(config, config_dict, config_msg, out_of_scope_dict):
 
 def is_in_scope(plugin_id, url, out_of_scope_dict):
     """ Returns True if the url is in scope for the specified plugin_id """
-    if '*' in out_of_scope_dict:
-        for oos_prog in out_of_scope_dict['*']:
-            #print('OOS Compare ' + oos_url + ' vs ' + 'url)
-            if oos_prog.match(url):
-                #print('OOS Ignoring ' + str(plugin_id) + ' ' + url)
-                return False
-        #print 'Not in * dict'
-    if plugin_id in out_of_scope_dict:
-        for oos_prog in out_of_scope_dict[plugin_id]:
-            #print('OOS Compare ' + oos_url + ' vs ' + 'url)
-            if oos_prog.match(url):
-                #print('OOS Ignoring ' + str(plugin_id) + ' ' + url)
-                return False
-    #print 'Not in ' + plugin_id + ' dict'
-    return True
+    with ScopeMatcher(out_of_scope_dict) as matcher:
+        return matcher.in_scope(plugin_id, url)
+
+
+def validate_af_scope_rules(out_of_scope_dict):
+    for rules in out_of_scope_dict.values():
+        for rule in rules:
+            if not af_scope_pattern_supported(rule.pattern):
+                raise RuleConfigError('Unsupported Automation Framework OUTOFSCOPE expression. '
+                                      'Use literal URL text, escaped punctuation, anchors, single dots '
+                                      'or at most one .* wildcard.')
 
 
 def print_rule(zap, action, alert_list, detailed_output, user_msg, in_progress_issues):
@@ -340,17 +343,154 @@ def inc_fail_rules(config_dict, key, inc_extra):
     return (key in config_dict) and config_dict[key] == 'FAIL'
 
 
+@contextmanager
+def _output_location(path):
+    """Hold ordinary parent directories in place while selecting a local output file."""
+    if os.path.basename(path) in ('', '.', '..'):
+        raise IsADirectoryError('Expected an output filename.')
+    path = Path(path)
+    with ExitStack() as handles:
+        if os.name == 'nt':
+            # Windows has no openat. Keep ancestor handles that deny renames and
+            # reparse-point changes while opening the final file by absolute name.
+            import _winapi
+            path = Path(os.path.abspath(path))
+            reserved = getattr(os.path, 'isreserved', None)
+            if path.drive.startswith(('\\\\?\\', '\\\\.\\')) or any(
+                    ':' in part or (reserved(part) if reserved else Path(part).is_reserved())
+                    for part in path.parts[1:]):
+                raise OSError('Expected an ordinary Windows output path.')
+            for parent in reversed(path.parents):
+                if parent == Path(path.anchor):
+                    continue  # A volume or share root is not a replaceable directory entry.
+                # FILE_SHARE_READ and FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+                handle = _winapi.CreateFile(str(parent), 0, 1, _winapi.NULL, _winapi.OPEN_EXISTING,
+                                            0x02200000, _winapi.NULL)
+                handles.callback(_winapi.CloseHandle, handle)
+                if parent.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise OSError('Output directories cannot be reparse points.')
+            yield path, None
+        else:
+            flags = getattr(os, 'O_PATH', os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+            directory = os.open(path.anchor or '.', flags)
+            handles.callback(os.close, directory)
+            parents = path.parent.parts[1:] if path.anchor else path.parent.parts
+            for component in parents:
+                directory = os.open(component, flags, dir_fd=directory)
+                handles.callback(os.close, directory)
+            yield path.name, directory
+
+
+def _check_output_file(info):
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+            getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise OSError('Expected a regular, singly linked wrapper output.')
+
+
+def _existing_output(name, directory):
+    try:
+        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    _check_output_file(info)
+    return info
+
+
+@contextmanager
+def _checked_output_stream(name, directory, expected, mode):
+    writing = mode != 'r'
+    flags = (os.O_WRONLY if writing else os.O_RDONLY) | getattr(os, 'O_NOFOLLOW', 0)
+    flags |= getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+    if expected is None:
+        if not writing:
+            raise FileNotFoundError('No packaged daemon log.')
+        flags |= os.O_CREAT | os.O_EXCL
+    # Opening without O_TRUNC lets us verify the exact descriptor first. A
+    # swapped entry cannot cause an unrelated file to be truncated or dumped.
+    fd = os.open(name, flags, 0o600, dir_fd=directory)
+    with os.fdopen(fd, mode) as stream:
+        actual = os.fstat(fd)
+        _check_output_file(actual)
+        if expected is not None and not os.path.samestat(expected, actual):
+            raise OSError('Wrapper output changed while opening it.')
+        yield stream
+
+
+@contextmanager
+def _wrapper_file(path, mode):
+    with _output_location(path) as (name, directory):
+        expected = _existing_output(name, directory)
+        with _checked_output_stream(name, directory, expected, mode) as stream:
+            if mode != 'r':
+                fd = stream.fileno()
+                if os.name == 'posix':
+                    info = os.fstat(fd)
+                    if info.st_uid != os.geteuid():
+                        raise OSError('The packaged daemon log must belong to the current user.')
+                    if stat.S_IMODE(info.st_mode) != 0o600:
+                        os.fchmod(fd, 0o600)
+                os.ftruncate(fd, 0)
+            yield stream
+
+
+def open_wrapper_output(path, mode='wb'):
+    """Create or overwrite a regular file selected for a packaged wrapper output."""
+    if mode not in ('w', 'wb'):
+        raise ValueError('Expected a text or binary output mode.')
+    return _wrapper_file(path, mode)
+
+
+@contextmanager
+def publish_wrapper_output(path, mode='wb'):
+    """Publish a complete report or configuration in its selected directory."""
+    if mode not in ('w', 'wb'):
+        raise ValueError('Expected a text or binary output mode.')
+    with _output_location(path) as (name, directory):
+        previous = _existing_output(name, directory)
+        if previous is not None:
+            # Replacing a directory entry alone can bypass a file's write permissions.
+            with _checked_output_stream(name, directory, previous, 'wb'):
+                pass
+        temporary = Path(name).with_name('.wirezap-output-' + secrets.token_hex(16))
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
+        fd = os.open(temporary, flags, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, mode) as stream:
+                created = os.fstat(fd)
+                yield stream
+            staged = _existing_output(temporary, directory)
+            current = _existing_output(name, directory)
+            if (staged is None or not os.path.samestat(staged, created) or
+                    (current is None) != (previous is None) or
+                    (current is not None and not os.path.samestat(current, previous))):
+                raise OSError('Wrapper output changed before publication.')
+            os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+        except BaseException:
+            try:
+                os.unlink(temporary, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+            raise
+
+
+_started_daemon_log = ContextVar('started_daemon_log', default=None)
+
+
 def dump_log_file(cid):
     traceback.print_exc()
     # Unexpected issue - dump the zap.log file
     if running_in_docker():
-        zap_log = '/zap/zap.out'
-        if os.path.isfile(zap_log):
-            with open(zap_log, 'r') as zlog:
-                for line in zlog:
-                    sys.stderr.write(line)
-        else:
-            logging.debug('Failed to find zap_log ' + zap_log)
+        started = _started_daemon_log.get()
+        if started is None:
+            return
+        log_path, identity = started
+        try:
+            with _wrapper_file(log_path, 'r') as zlog:
+                if os.path.samestat(identity, os.fstat(zlog.fileno())):
+                    for line in zlog:
+                        sys.stderr.write(line)
+        except (OSError, UnicodeError):
+            logging.debug('Could not read the packaged daemon log.')
     else:
         logging.debug('Dumping docker logs')
         subprocess.call(["docker", "logs", cid], stdout=sys.stderr)
@@ -387,9 +527,11 @@ def packaged_api_session(resources=None):
                 os.open(keyfile, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
             stream.write('api.key=' + key + '\n')
         token = _packaged_api.set((keyfile, resources))
+        log_token = _started_daemon_log.set(None)
         try:
             yield key
         finally:
+            _started_daemon_log.reset(log_token)
             _packaged_api.reset(token)
 
 
@@ -418,10 +560,15 @@ def create_start_options(mode, port, extra_params, *, docker_gateway=None, keyfi
 
 def _launch_zap(port, extra_zap_params, new_session):
     logging.debug('Starting ZAP')
-    with open('zap.out', 'w') as outfile:
-        return subprocess.Popen(
+    _started_daemon_log.set(None)
+    log_path = Path.cwd() / 'zap.out'
+    with open_wrapper_output(log_path) as outfile:
+        log_identity = os.fstat(outfile.fileno())
+        process = subprocess.Popen(
             _owned_job_prefix() + create_start_options('-daemon', port, extra_zap_params),
             stdout=outfile, stderr=subprocess.DEVNULL, start_new_session=new_session, umask=0o077)
+        _started_daemon_log.set((log_path, log_identity))
+        return process
 
 
 @hook()
@@ -1043,6 +1190,11 @@ def zap_target_url_count(zap, baseurl):
 
 @hook(wrap=True)
 def zap_get_alerts(zap, baseurl, ignore_scan_rules, out_of_scope_dict):
+    with ScopeMatcher(out_of_scope_dict) as matcher:
+        return _read_scoped_alerts(zap, baseurl, ignore_scan_rules, matcher)
+
+
+def _read_scoped_alerts(zap, baseurl, ignore_scan_rules, matcher):
     # Retrieve the alerts using paging in case there are lots of them
     st = 0
     pg = 5000
@@ -1061,7 +1213,7 @@ def zap_get_alerts(zap, baseurl, ignore_scan_rules, out_of_scope_dict):
             plugin_id = alert.get('pluginId')
             if plugin_id in ignore_scan_rules:
                 continue
-            if not is_in_scope(plugin_id, url, out_of_scope_dict):
+            if not matcher.in_scope(plugin_id, url):
                 continue
             if alert.get('risk') == 'Informational':
                 # Ignore all info alerts - some of them may have been downgraded by security annotations
@@ -1138,10 +1290,9 @@ def check_zap_client_version():
 
 
 def write_report(file_path, report):
-    with open(file_path, mode='wb') as f:
-        if not isinstance(report, binary_type):
-            report = report.encode('utf-8')
-
+    if not isinstance(report, binary_type):
+        report = report.encode('utf-8')
+    with publish_wrapper_output(file_path) as f:
         f.write(report)
 
 @hook(wrap=True)

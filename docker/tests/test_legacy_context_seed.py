@@ -16,7 +16,7 @@ class TestLegacyContextSeed(unittest.TestCase):
     seed = origin + "reading/editions"
     scripts = ("zap-baseline", "zap-full-scan")
 
-    def exercise(self, script, *, context=False, imported="2", records=None, rejected_seed=False):
+    def exercise(self, script, *, context=False, imported="2", records=None, rejected_seed=False, extra_args=()):
         path = Path(__file__).resolve().parents[1] / (script + ".py")
         spec = importlib.util.spec_from_file_location(script, path)
         cli = importlib.util.module_from_spec(spec)
@@ -37,6 +37,7 @@ class TestLegacyContextSeed(unittest.TestCase):
             args += ["-j", "--client-spider"]
         if script == "zap-baseline":
             args.append("--autooff")
+        args.extend(extra_args)
         with contextlib.ExitStack() as stack:
             if context:
                 directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -76,6 +77,33 @@ class TestLegacyContextSeed(unittest.TestCase):
                 self.assertFalse(Path(cli.start_docker_zap.call_args.args[3]).exists())
                 zap.context.import_context.assert_called_once_with(zap_common.STANDALONE_CONTEXT_PATH)
             return result.exception.code, zap, calls, zap_common.context_name
+
+    def test_generated_rule_configs_replace_existing_files_and_refuse_linked_outputs(self):
+        for script in (*self.scripts, "zap-api-scan"):
+            with self.subTest(script=script), tempfile.TemporaryDirectory() as directory:
+                config = Path(directory, "rules.conf")
+                config.write_text("previous rules")
+                args = ["-g", str(config)]
+                code, *_ = self.exercise(script, extra_args=args)
+                self.assertEqual(0, code)
+                lines = config.read_text().splitlines()
+                self.assertEqual(f"# {script} rule configuration file", lines[0])
+                rule = "Fixture rule" if script == "zap-baseline" else "Fixture rule - Passive/release"
+                self.assertEqual(f"1000\tWARN\t({rule})", lines[-1])
+
+                config.write_bytes(b"previous rules")
+                with patch.object(zap_common.os, "replace", side_effect=OSError("publication failed")):
+                    code, *_ = self.exercise(script, extra_args=args)
+                self.assertEqual(3, code)
+                self.assertEqual(b"previous rules", config.read_bytes())
+                self.assertEqual([config], list(config.parent.iterdir()))
+
+                saved = config.rename(Path(directory, "saved"))
+                config.symlink_to(saved)
+                code, *_ = self.exercise(script, extra_args=args)
+                self.assertEqual(3, code)
+                self.assertTrue(config.is_symlink())
+                self.assertEqual(b"previous rules", saved.read_bytes())
 
     def test_context_seed_reaches_each_stage_while_no_context_uses_host(self):
         for script in self.scripts:

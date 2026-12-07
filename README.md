@@ -74,6 +74,7 @@ Open **Report > Review and Redact Report...** to review text, JSON or a WireZap 
 | Proxy setup, browser configuration or a standard ZAP desktop control | [ZAP getting started](https://www.zaproxy.org/getting-started/) · [Desktop user guide](https://www.zaproxy.org/docs/desktop/) |
 | Installed add-ons, themes or telemetry preferences | [Installed add-ons](docs/desktop-walkthrough.md#find-the-bundled-add-ons) · [Appearance](docs/desktop-appearance.md) · [Privacy settings](docs/desktop-privacy.md) |
 | Saving an analyst decision or handing a finding to a tracker | [Analyst decisions](docs/assessment-evidence.md#record-an-analyst-decision) · [Finding drafts](docs/assessment-evidence.md#draft-a-finding-for-a-teammate) · [Manual ticket handoff](docs/assessment-evidence.md#track-a-manual-ticket-handoff) |
+| A packaged scan rejected a rule URL, exclusion or output filename | [Rule configuration](docs/assessment-evidence.md#rule-configuration-and-exclusions) · [Report destinations](docs/assessment-evidence.md#report-and-plan-destinations) |
 | Transferring a file through the API | [API file transfer](docs/api-file-transfer.md) |
 
 ### Report a problem

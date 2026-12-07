@@ -5,6 +5,8 @@ WireZap reads a private assessment record and turns the evidence into a summary,
 ## Table of contents
 
 - [Packaged scan scope and raw reports](#packaged-scan-scope-and-raw-reports)
+  - [Rule configuration and exclusions](#rule-configuration-and-exclusions)
+  - [Report and plan destinations](#report-and-plan-destinations)
 - [Export alert counts from the desktop](#export-alert-counts-from-the-desktop)
 - [Review a report and redact text](#review-a-report-and-redact-text)
 - [Save, copy or email a reviewed PDF](#save-copy-or-email-a-reviewed-pdf)
@@ -35,6 +37,20 @@ WireZap reads a private assessment record and turns the evidence into a summary,
 The legacy baseline and full Docker scripts accept a starting URL with `-t`. With an imported context (`-n`), they pass that URL to the scan stages and use it for the console alert summary. The context controls which URLs the provider may visit. Without a context the legacy scripts first open the supplied URL and then use the site root for scanning and the console summary. The API scan script selects its target from the API definition and host settings.
 
 In legacy mode, the HTML, JSON, Markdown and XML files requested with `-r`, `-J`, `-w` and `-x` are raw reports from the entire current ZAP session. A reused session can include another application's alerts. Use a separate session for each assessment and review the report before sharing it.
+
+### Rule configuration and exclusions
+
+Use `-c rules.conf` for a trusted local file. For `-u`, supply the final HTTPS URL and a certificate trusted by the wrapper. Redirects are rejected. Teams migrating an internal HTTP service can use a local copy until HTTPS is available.
+
+An `OUTOFSCOPE` rule has different effects across scan modes. In legacy wrappers it filters findings for the console summary. Python evaluates the applicable rules within a time budget for each URL. A timeout retains the current and remaining findings and writes a warning. Raw session reports still contain the original alert data.
+
+For an Automation Framework baseline, a global exclusion restricts the context and a rule-specific exclusion changes matching alerts to false positives. The wrapper accepts literal URL characters, escaped punctuation, optional anchors, single dots and at most one `.*`. It checks expressions before generating or running the plan. If a rule is rejected, simplify it and review the result in the intended mode. The wrapper keeps the chosen scan mode.
+
+### Report and plan destinations
+
+Select a writable directory and ordinary file names for reports, `-g` configuration and `zap.yaml`. Use the real directory path if a path component is a symbolic link or Windows junction. Existing regular outputs can be replaced. The wrapper refuses symbolic links, hard-linked destinations and special files. For containers, mount the output directory so that a complete file can be renamed into place.
+
+During a packaged Automation Framework baseline, the report add-on renders the selected formats in a private run directory. The wrapper checks the files before publishing them. Use literal parent directories and expand environment variables in the report path before invoking the wrapper. A saved `--plan-only` plan contains the requested report destinations. If you later run that plan directly in ZAP, that execution uses the destination handling of the running report add-on.
 
 ## Export alert counts from the desktop
 

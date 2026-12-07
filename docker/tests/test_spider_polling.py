@@ -3,6 +3,7 @@ import importlib.util
 import logging
 from pathlib import Path
 import signal
+import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, PropertyMock, call, patch
@@ -155,7 +156,8 @@ class TestSpiderPolling(unittest.TestCase):
         def reaped(timeout):
             proc.returncode = 0
         proc.wait.side_effect = reaped
-        with patch("builtins.open"), patch.object(zap_common.subprocess, "Popen", return_value=proc) as spawn, \
+        with patch.object(zap_common, 'open_wrapper_output', side_effect=lambda path: tempfile.TemporaryFile()), \
+                patch.object(zap_common.subprocess, "Popen", return_value=proc) as spawn, \
                 patch.object(zap_common.os, "killpg") as killpg, patch.object(zap_common.time, "sleep"):
             owner = zap_common.start_zap_in_own_session(19864, [])
             self.assertTrue(spawn.call_args.kwargs["start_new_session"])

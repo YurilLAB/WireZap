@@ -93,7 +93,7 @@ def usage():
     print('Options:')
     print('    -h                print this help message')
     print('    -c config_file    config file to use to INFO, IGNORE or FAIL warnings')
-    print('    -u config_url     final HTTP(S) rule config URL (no redirects, 1 MiB, 30 seconds)')
+    print('    -u config_url     final HTTPS rule config URL (no redirects, 1 MiB, 30 seconds)')
     print('    -g gen_file       generate default config file(all rules set to WARN)')
     print('    -r report_html    file to write the full ZAP HTML report')
     print('    -w report_md      file to write the full ZAP Wiki(Markdown) report')
@@ -540,7 +540,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
 
             if generate:
                 # Create the config file
-                with open(os.path.join(base_dir, generate), 'w') as f:
+                with publish_wrapper_output(os.path.join(base_dir, generate), 'w') as f:
                     f.write('# zap-api-scan rule configuration file\n')
                     f.write('# Change WARN to IGNORE to ignore rule or FAIL to fail if rule matches\n')
                     f.write('# Active scan rules set to IGNORE will not be run which will speed up the scan\n')

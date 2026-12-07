@@ -3,7 +3,11 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO, StringIO
 from pathlib import Path
 import runpy
+import shutil
 import signal
+import ssl
+import subprocess
+import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -37,7 +41,8 @@ class TestRemoteConfig(unittest.TestCase):
         zap_common.load_remote_config(url or self.URL, rules, messages, excluded)
         return rules, messages, excluded
 
-    def test_real_loopback_redirect_is_not_followed_but_direct_private_url_is_allowed(self):
+    @unittest.skipUnless(shutil.which('openssl'), 'requires OpenSSL to generate a disposable TLS certificate')
+    def test_real_https_requires_trust_and_rejects_redirects_but_accepts_a_direct_private_url(self):
         paths = []
         rule = self.RULE
 
@@ -59,16 +64,28 @@ class TestRemoteConfig(unittest.TestCase):
             def log_message(self, *args):
                 pass
 
-        with HTTPServer(('127.0.0.1', 0), Handler) as local:
+        with tempfile.TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), Handler) as local:
+            cert, key = Path(temp, 'cert.pem'), Path(temp, 'key.pem')
+            subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                            '-subj', '/CN=WireZap test', '-addext', 'subjectAltName=IP:127.0.0.1',
+                            '-addext', 'basicConstraints=critical,CA:TRUE', '-keyout', str(key), '-out', str(cert)],
+                           check=True, capture_output=True, timeout=10)
+            server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server_tls.load_cert_chain(cert, key)
+            local.socket = server_tls.wrap_socket(local.socket, server_side=True)
             worker = threading.Thread(target=local.serve_forever, kwargs={'poll_interval': .01})
             worker.start()
             try:
                 with patch.dict('os.environ', {'no_proxy': '127.0.0.1'}):
-                    base = 'http://127.0.0.1:%d' % local.server_port
-                    with self.assertRaisesRegex(zap_common.RuleConfigError, 'Supply the final URL'):
-                        self.load(base + '/config')
-                    self.assertEqual(paths, ['/config'])
-                    rules, messages, _ = self.load(base + '/actual.conf')
+                    base = 'https://127.0.0.1:%d' % local.server_port
+                    with self.assertRaises(zap_common.RuleConfigError):
+                        self.load(base + '/actual.conf')
+                    self.assertEqual(paths, [])
+                    with patch.dict('os.environ', {'SSL_CERT_FILE': str(cert)}):
+                        with self.assertRaisesRegex(zap_common.RuleConfigError, 'Supply the final URL'):
+                            self.load(base + '/config')
+                        self.assertEqual(paths, ['/config'])
+                        rules, messages, _ = self.load(base + '/actual.conf')
             finally:
                 local.shutdown()
                 worker.join()
@@ -78,7 +95,8 @@ class TestRemoteConfig(unittest.TestCase):
 
     def test_all_redirect_statuses_are_rejected_before_their_body_or_destination_is_read(self):
         for status in (301, 302, 303, 307, 308):
-            for destination in ('/same-host', 'https://another.example/private?token=' + self.PRIVATE):
+            for destination in ('/same-host', 'https://another.example/private?token=' + self.PRIVATE,
+                                'http://config.example/downgrade'):
                 with self.subTest(status=status, destination=destination):
                     response = Response(status, Location=destination)
                     response.read1 = response.read = Mock(side_effect=AssertionError('read redirect body'))
@@ -91,7 +109,9 @@ class TestRemoteConfig(unittest.TestCase):
 
     def test_initial_scheme_and_userinfo_are_checked_before_opening(self):
         opener = self.with_responses()
-        for source in ('file:///unused', 'ftp://config.example/rules', 'data:text/plain,rules',
+        for source in ('http://config.example/rules?token=' + self.PRIVATE, 'HTTP://localhost/rules',
+                       'http://127.0.0.1:9999/rules', 'http://[::1]/rules', '//config.example/rules',
+                       'file:///unused', 'ftp://config.example/rules', 'data:text/plain,rules',
                        'https://user:synthetic-secret@config.example/rules'):
             with self.subTest(url=source), self.assertRaises(zap_common.RuleConfigError) as failure:
                 self.load(source)
@@ -157,16 +177,25 @@ class TestRemoteConfig(unittest.TestCase):
         docker = Path(zap_common.__file__).parent
         for name, extra in (('zap-baseline', []), ('zap-full-scan', []), ('zap-api-scan', ['-f', 'openapi'])):
             runner = runpy.run_path(str(docker / (name + '.py')))['main']
-            with self.subTest(command=name), ExitStack() as guards:
-                start = Mock(side_effect=AssertionError('daemon started'))
-                guards.enter_context(patch.dict(runner.__globals__, {
-                    'start_zap': start, 'running_in_docker': lambda: True, 'check_zap_client_version': Mock(),
-                }))
-                self.with_responses(URLError(self.PRIVATE))
-                out = guards.enter_context(redirect_stdout(StringIO()))
-                err = guards.enter_context(redirect_stderr(StringIO()))
-                with self.assertLogs(level='WARNING') as logs, self.assertRaises(SystemExit) as exit_code:
-                    runner(['-u', self.URL, '-t', 'http://fixture.invalid/', '-P', '19864', *extra])
-                self.assertEqual(exit_code.exception.code, 3)
-                start.assert_not_called()
-                self.assertNotIn(self.PRIVATE, out.getvalue() + err.getvalue() + ''.join(logs.output))
+            for scheme in ('http', 'https'):
+                url = self.URL.replace('https:', scheme + ':')
+                with self.subTest(command=name, scheme=scheme), ExitStack() as guards:
+                    start = Mock(side_effect=AssertionError('daemon started'))
+                    guards.enter_context(patch.dict(runner.__globals__, {
+                        'start_zap': start, 'running_in_docker': lambda: True, 'check_zap_client_version': Mock(),
+                    }))
+                    opener = self.with_responses(URLError(self.PRIVATE))
+                    out = guards.enter_context(redirect_stdout(StringIO()))
+                    err = guards.enter_context(redirect_stderr(StringIO()))
+                    with self.assertLogs(level='WARNING') as logs, self.assertRaises(SystemExit) as exit_code:
+                        runner(['-u', url, '-t', 'http://fixture.invalid/', '-P', '19864', *extra])
+                    self.assertEqual(exit_code.exception.code, 3)
+                    start.assert_not_called()
+                    output = out.getvalue() + err.getvalue() + ''.join(logs.output)
+                    self.assertNotIn(self.PRIVATE, output)
+                    if scheme == 'http':
+                        opener.open.assert_not_called()
+                        self.assertIn('HTTPS', output)
+                        self.assertIn('-c', output)
+                    else:
+                        opener.open.assert_called_once()

@@ -173,7 +173,7 @@ class TestZapHooks(unittest.TestCase):
         port = 8080
         extra_zap_params = ["-config", "key=value"]
 
-        with patch("builtins.open"), patch('subprocess.Popen'):
+        with patch.object(zap_common, '_launch_zap'):
             zap_common.start_zap(port, extra_zap_params)
 
         hooks.start_zap.assert_called_once_with(port, extra_zap_params)
