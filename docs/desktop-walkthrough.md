@@ -10,6 +10,7 @@ Open **Help > WireZap Walkthrough...** in the desktop. The walkthrough uses a fi
 - [Share the reviewed copy and recover the original](#share-the-reviewed-copy-and-recover-the-original)
 - [Find the bundled add-ons](#find-the-bundled-add-ons)
 - [Work with recorded evidence from the command line](#work-with-recorded-evidence-from-the-command-line)
+- [Troubleshoot common problems](#troubleshoot-common-problems)
 
 ## Use the walkthrough
 
@@ -58,3 +59,12 @@ The following tools read local records from the repository root. Each linked gui
 | Compare runs from the same project | `python3 -m tools.wirezap.compare baseline.json followup.json` | A comparison of finding and coverage changes across two distinct runs. [Compare runs](assessment-evidence.md#compare-two-assessment-runs) |
 | Draft one finding for a teammate | `python3 -m tools.wirezap.draft assessment.json --finding "$finding_id"` | A local text draft for the full finding ID in the team summary. Review the draft before sharing. [Finding draft](assessment-evidence.md#draft-a-finding-for-a-teammate) |
 | Inspect recorded browser states | `python3 -m tools.wirezap.browser_map inventory.json capture.json --share-to outgoing` | A recipient ZIP with separate counts for references, visits and verified visible states. Open the ZIP with **Open Report...**. [Browser-state map](assessment-evidence.md#read-a-recorded-browser-state-map) |
+
+## Troubleshoot common problems
+
+| Symptom | What to check |
+| --- | --- |
+| History is empty after browsing | In **History > Filter**, clear conditions that could hide the request. Open **Quick Start > Manual Explore**, launch a browser and reload your application in that window. A new request should appear when the browser sends traffic through this session. [ZAP browser setup](https://www.zaproxy.org/getting-started/) |
+| The assessment command writes a summary and exits with code 3 | Read the coverage status and finding verdicts in the summary. Check the expected routes, required login and recorded stop reason. A run can reach every listed route and still have an inconclusive finding. [Exit codes](assessment-evidence.md#run-the-evidence-check) · [Evidence requirements](assessment-evidence.md#coverage-and-finding-prerequisites) |
+| A route appears in History twice | In a shared session, check the request method and whether either entry was a browser document request. One spider can fetch a route before another opens it in a browser. [Shared-session example](browser-evidence-plan.md#museum-coverage-and-shared-session-history) |
+| The reviewed PDF will not open in an email draft | Choose **Save PDF...**, open a new message in your mail application and attach the reviewed PDF. Keep any private recovery file separate. [PDF sharing](assessment-evidence.md#save-copy-or-email-a-reviewed-pdf) |
