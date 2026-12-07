@@ -54,6 +54,25 @@ jobs:
           inventory="$RUNNER_TEMP/wirezap-linux.cdx.json"
           python3 -m tools.wirezap.package_inventory zap/build/distributions/*_Linux.tar.gz > "$inventory"
           python3 tests/check_wirezap_package_inventory.py zap/build/distributions/*_Linux.tar.gz "$inventory" "$ARCHIVE_SHA256"
+      - name: Verify embedded dependency BOM coverage
+        shell: bash
+        if: matrix.java == 17
+        env:
+          ARCHIVE_SHA256: ${{ steps.linux_archive.outputs.sha256 }}
+        run: |
+          archives=(zap/build/distributions/*_Linux.tar.gz)
+          coverage="$RUNNER_TEMP/wirezap-embedded-sboms.json"
+          status=0
+          python3 -m tools.wirezap.package_inventory --embedded-sboms "${archives[0]}" > "$coverage" || status=$?
+          if [[ "$status" != 0 && "$status" != 3 ]]; then exit "$status"; fi
+          python3 tests/check_wirezap_embedded_sboms.py "${archives[0]}" "$coverage" "$ARCHIVE_SHA256" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload embedded dependency coverage
+        if: matrix.java == 17
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wirezap-embedded-sboms
+          path: ${{ runner.temp }}/wirezap-embedded-sboms.json
+          if-no-files-found: error
       - name: Upload the verified Linux package inventory
         if: matrix.java == 17
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -123,6 +142,6 @@ jobs:
           mkdir "$corpus"
           python tests/fuzz_wirezap_har.py -seed=6021 -runs=3000 -max_len=4096 "$corpus" tests/fixtures/har-fuzz
           python tests/fuzz_wirezap_har.py --structured -seed=6022 -runs=3000 -max_len=256
-          for target in comparison draft share browser_map museum_session; do
+          for target in comparison draft share browser_map museum_session package_sboms; do
             python "tests/fuzz_wirezap_${target}.py" -seed=261207 -runs=3000 -max_len=256
           done

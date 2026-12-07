@@ -7,6 +7,7 @@ An analyst handing a finding to a developer needs to answer three questions. Wha
 - [What the desktop products offer](#what-the-desktop-products-offer)
 - [What WireZap can establish today](#what-wirezap-can-establish-today)
 - [Planned improvements and acceptance checks](#planned-improvements-and-acceptance-checks)
+- [Run the reviewer study](#run-the-reviewer-study)
 - [Basis of comparison](#basis-of-comparison)
 
 ## What the desktop products offer
@@ -24,7 +25,7 @@ PortSwigger documents a separate team workflow for **Burp Suite DAST**. It inclu
 
 ## What WireZap can establish today
 
-The published fork at `4d158f4` pins Reports, Alert Filters and Retest. Notes export and Bug Tracker are upstream add-ons outside that default manifest. The offline assessment tool produces a shareable summary with the finding reference, rule ID, severity and verification result. It keeps request bodies, URLs and notes out of that summary. A recorder still has to establish the identity, rule execution and response checks behind a finding. [Fork manifest](../zap/src/main/main-add-ons.yml), [assessment evidence](assessment-evidence.md), [verification](../tools/wirezap/verification.py)
+WireZap’s default manifest pins Reports, Alert Filters and Retest. Notes export and Bug Tracker are upstream add-ons outside that default manifest. The private team summary carries stable finding references. The recipient summary groups findings by rule, severity and verdict and omits those references, request bodies, URLs and notes. A recorder still has to establish the identity, rule execution and response checks behind a finding. [Fork manifest](../zap/src/main/main-add-ons.yml), [assessment evidence](assessment-evidence.md), [verification](../tools/wirezap/verification.py)
 
 Consider the same finding in two builds. If the second run has the same project, target, rule, variant, method, route and affected input identifiers, WireZap can correlate the records even if severity changes. An identity check that failed in the second run gives an inconclusive result. Omitting that finding from the second run gives a missing entry. Neither observation supplies a reason to close the issue. A stable reference identifies the subject of a review. The team still needs to record who made its decision and which evidence supported it. [Reference construction](../tools/wirezap/report.py), [comparison behavior](../tools/wirezap/comparison.py)
 
@@ -34,11 +35,27 @@ Consider the same finding in two builds. If the second run has the same project,
 | --- | --- | --- |
 | 1. Local single-finding draft | Completed | A developer can read the plain-text draft without an account. Two-finding fixtures verified the selected ID, recorded verdict, coverage limits and removal of private markers. The separate reviewer study below will test whether people interpret the handoff correctly. [Draft guide](assessment-evidence.md#draft-a-finding-for-a-teammate) |
 | 2. Durable review history | In progress | The [local review command](assessment-evidence.md#record-an-analyst-decision) implements revision conflicts, idempotent retries and evidence digests. The [retention check](assessment-evidence.md#check-the-evidence-for-a-saved-decision) reports the status of each original evidence file. A team draft can include a selected revision. Acceptance criteria:  Store each decision against its project, finding and assessment, with an author, revision and reason. Preserve the original evidence. Have two reviewers update the same revision, interrupt a write, then retry. The first accepted edit must survive restart, the stale writer must see a conflict, and the retry must produce at most one entry. A regression must be able to reopen the same history. |
-| 3. Repeatable tracker handoff | Pending | After the team approves a draft, bind it to its destination and record the returned ticket ID. Test first with a mock tracker that accepts a ticket then drops the response. Retrying must find the existing ticket or surface the uncertain outcome for review. Check two destinations independently and test denial after access is revoked. |
-| 4. Measure reviewer accuracy | Pending | Give two reviewers the same labeled local records in a different order. Include a genuine repeat, a changed input, a missing finding, a wrong role and a missing response. Record false closures, false confirmations, disagreements and abstentions separately. Publish counts and denominators for each fixture group. Require zero automatic closures from missing or inconclusive evidence. |
+| 3. Repeatable tracker handoff | In progress | Operators can reserve an approved draft and record an observed ticket. A retry with an uncertain outcome returns a pending reservation for manual reconciliation. Testing connected submission, lost responses and revoked tracker permissions remains open. [Manual ticket handoff](assessment-evidence.md#track-a-manual-ticket-handoff) |
+| 4. Measure reviewer accuracy | In progress | A reproducible six-case study produces blinded packets for two reviewers and scores their decisions by fixture group. Running it with independent human reviewers and publishing their counts remains open. [Study procedure](#run-the-reviewer-study) |
 
 The offline role-change fixture keeps the same finding ID and changes the recorded role. The draft refuses to attach the earlier dismissal. A second fixture removes the assessment and capture independently and checks that reopening the revision preserves the historical decision. Collecting the authenticated identity directly from a packaged browser remains a separate acceptance check. [Delivery roadmap](roadmap.md)
 
+## Run the reviewer study
+
+From the repository root, generate a new study. Keep the seed and the `coordinator` directory with the person administering it. Give each reviewer only their own `reviewer-a` or `reviewer-b` directory. The packets contain the same six baseline and follow-up cases in opposite orders. They use the output from WireZap’s finding draft and comparison code.
+
+```sh
+python3 tests/generate_wirezap_reviewer_study.py review-study --seed 20261207
+```
+
+Reviewers work independently and complete their own `decisions.json` before seeing the key or discussing the cases. Choose `confirm`, `hold`, `close` or `abstain` for the baseline finding. Once both sheets are returned, run the following command.
+
+```sh
+python3 tests/score_wirezap_reviewer_study.py review-study/coordinator/key.json review-study/reviewer-a/decisions.json review-study/reviewer-b/decisions.json
+```
+
+The scorer rejects incomplete sheets and reports counts for a genuine repeat, changed input, missing finding, wrong role, missing response and valid negative. For false closures and confirmations, the denominator is the number of non-abstaining decisions where that action was incorrect. Disagreements use cases where both reviewers made a decision. Abstentions use all offered decisions. Publish denominators alongside counts, including zeros. These six cases exercise the workflow. Estimating performance across teams or comparing products requires a larger study.
+
 ## Basis of comparison
 
-Reviewed on 5 December 2026 against the linked vendor documentation and the published fork. The WireZap checks used the example assessment, report and comparison code. The Burp Suite Professional features above are documented behavior. A licensed side-by-side trial and comparative measurements of reviewer accuracy, completion time and detection rates remain outstanding.
+The desktop comparison uses vendor documentation reviewed on 5 December 2026. The manual handoff and reviewer-study instructions were checked against WireZap on 7 December 2026. The WireZap checks used the example assessment, report and comparison code. The Burp Suite Professional features above are documented behavior. A licensed side-by-side trial and comparative measurements of reviewer accuracy, completion time and detection rates remain outstanding.

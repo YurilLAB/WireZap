@@ -51,6 +51,7 @@ def stalled_container_copy(argv, resources, deadlines):
             raise AssertionError(f'Unexpected Docker operation {command[1]}')
 
     with patch.object(cli, 'running_in_docker', return_value=False), \
+            patch.object(cli, 'check_zap_client_version'), \
             patch.object(cli, 'packaged_job_seconds', return_value=.2), \
             patch.object(zap_common.subprocess, 'check_output', side_effect=docker_output), \
             patch.object(zap_common.subprocess, 'run', side_effect=docker_run):

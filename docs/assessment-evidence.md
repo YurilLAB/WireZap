@@ -21,6 +21,7 @@ WireZap reads a private assessment record and turns the evidence into a summary,
 - [Team reports and stable IDs](#team-reports-and-stable-ids)
 - [Compare two assessment runs](#compare-two-assessment-runs)
 - [Draft a finding for a teammate](#draft-a-finding-for-a-teammate)
+- [Track a manual ticket handoff](#track-a-manual-ticket-handoff)
 - [Record an analyst decision](#record-an-analyst-decision)
 - [Check the evidence for a saved decision](#check-the-evidence-for-a-saved-decision)
 - [Live loopback check](#live-loopback-check)
@@ -393,6 +394,39 @@ python3 -m tools.wirezap.draft assessment.json --finding "$finding_id" \
 ```
 
 The draft names the selected revision and its decision alongside the automated verdict. Coverage and verification still determine the exit code. WireZap checks the project, assessment, finding and exact bytes of each evidence file. Changing the recorded role, run or even JSON whitespace requires a fresh review for those bytes. A mismatch returns 1 before writing a draft. The author's name and free-text reason stay in the private history. Use `--review` for internal drafts and `--share-to` for recipient archives.
+
+## Track a manual ticket handoff
+
+Use a private directory shared by the operators who handle the same tracker queue. Keep using the same directory and destination alias across retries. Choose the full finding ID in the private team summary. Different findings can produce identical redacted text, so verify the finding and the tracker destination yourself before submission.
+
+From the repository root, create the recipient ZIP and read exactly what the recipient will see. Use a new outgoing directory for each draft. These examples use a local directory called `outgoing` and the tracker alias `engineering`.
+
+```sh
+mkdir -m 700 outgoing private-handoffs
+python3 -m tools.wirezap.draft assessment.json --finding "$finding_id" --share-to outgoing
+unzip -p outgoing/wirezap-finding.zip finding.txt
+```
+
+Once you approve the contents, reserve the handoff. Supply the same `--har capture.har` to both commands if the assessment uses a capture.
+
+```sh
+python3 -m tools.wirezap.handoff prepare assessment.json --finding "$finding_id" --destination engineering --directory private-handoffs --approved-zip outgoing/wirezap-finding.zip
+```
+
+| Status | Next action |
+| --- | --- |
+| `prepared` | This invocation created the local reservation. Check the tracker for an existing ticket and submit the approved draft manually if needed. |
+| `pending` | A reservation already exists without a ticket ID. Check with the original operator and reconcile the tracker before attempting another submission. |
+| `recorded` | Use the ticket ID in the result. |
+
+After observing the ticket in the tracker, record its ID. Use `status` after a restart or a lost response. Recording the same ID again is safe. A conflicting ticket or changed evidence returns exit code 2 and preserves the original reservation.
+
+```sh
+python3 -m tools.wirezap.handoff record --finding "$finding_id" --destination engineering --directory private-handoffs --ticket ENG-42
+python3 -m tools.wirezap.handoff status --finding "$finding_id" --destination engineering --directory private-handoffs
+```
+
+The private receipt ties the approved archive and evidence bytes to the finding and destination. Tracker permissions, submission and confirmation remain with the operator. Back up the private directory if you need the history on another machine.
 
 ## Live loopback check
 

@@ -23,7 +23,18 @@ WireZap’s reproducible package checks cover the Linux preview. Signing, public
 
    The CycloneDX 1.6 document identifies the compressed archive by SHA-256 and lists each regular file with its archive path and checksum. This covers the core JAR, runtime libraries, packaged add-ons, scripts, configuration and other shipped files. Files nested inside JARs or add-ons have separate dependency records where their authors supply them. The packaged desktop’s `-sbomzip <path>` option collects those available SBOMs. [CycloneDX 1.6 format](https://cyclonedx.org/docs/1.6/json/)
 
-4. Check the Java CI results for that commit. Download `wirezap-linux-inventory` from the run’s **Artifacts** section. The Linux job checks installed add-ons, exported HTTP evidence and both packaged spiders. Record the archive filename, SHA-256 and workflow run alongside the preview. [Java CI](.github/workflows/ci.yml)
+   To see which packaged components supply dependency metadata, run the separate embedded BOM check on the same archive.
+
+   ```sh
+   coverage_status=0
+   python3 -m tools.wirezap.package_inventory --embedded-sboms "$archive" > wirezap-embedded-sboms.json || coverage_status=$?
+   case "$coverage_status" in 0|3) ;; *) exit "$coverage_status" ;; esac
+   python3 tests/check_wirezap_embedded_sboms.py "$archive" wirezap-embedded-sboms.json "${digest%% *}"
+   ```
+
+   Each core JAR and bundled add-on gets one row. `present` means a readable root `bom.json` passed structural checks. The row includes its SHA-256, the number of declared components and the number of dependency records. An omitted dependency list appears as `null`. `missing` means the archive has no root `bom.json`. `invalid` identifies unsupported, malformed or oversized input. The command exits 0 for complete document coverage, 3 for a report with gaps and 1 on archive failure. CI independently reopens the archive and checks the digests. It requires a readable core BOM and reports every add-on without one. Full transitive dependency coverage still needs independent evidence.
+
+4. Check the Java CI results for that commit. Download `wirezap-linux-inventory` and `wirezap-embedded-sboms` from the run’s **Artifacts** section. The Linux job checks installed add-ons, exported HTTP evidence and both packaged spiders. Record the archive filename, SHA-256 and workflow run alongside the preview. [Java CI](.github/workflows/ci.yml)
 5. Before publishing, confirm the WireZap destination, signing arrangements and supported platforms. The inherited upstream publishing workflows are repository-guarded.
 
 For other package formats and their platform requirements, see [Building WireZap](BUILDING.md).

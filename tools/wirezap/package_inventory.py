@@ -12,6 +12,8 @@ import sys
 import tarfile
 import zlib
 
+from .embedded_sboms import inspect_artifact
+
 
 class _ArchiveReader(io.BufferedReader):
     # Member data is hashed in chunks. tarfile requests extended header data in
@@ -26,7 +28,7 @@ def _hash(digest):
     return [{"alg": "SHA-256", "content": digest}]
 
 
-def _inventory(stream):
+def _inventory(stream, embedded_rows):
     files = {}
     entries = set()
     directories = set()
@@ -65,7 +67,18 @@ def _inventory(stream):
                 and member.name not in directories
             ):
                 with archive.extractfile(member) as source:
-                    files[member.name] = hashlib.file_digest(source, "sha256").hexdigest()
+                    is_core = len(parts) == 2 and parts[1].endswith(".jar")
+                    is_addon = (
+                        len(parts) == 3 and parts[1] == "plugin" and parts[2].endswith(".zap")
+                    )
+                    if embedded_rows is not None and (is_core or is_addon):
+                        row = inspect_artifact(
+                            source, member.size, member.name, "core" if is_core else "addon"
+                        )
+                        embedded_rows.append(row)
+                        files[member.name] = row["artifact_sha256"]
+                    else:
+                        files[member.name] = hashlib.file_digest(source, "sha256").hexdigest()
             else:
                 raise ValueError("expected an ordinary directory or regular file")
 
@@ -96,17 +109,37 @@ def _inventory(stream):
     return version, files
 
 
-def package_inventory(path):
+def _read_archive(path, embedded_rows=None):
     with path.open("rb") as artifact:
         before = os.fstat(artifact.fileno())
         digest = hashlib.file_digest(artifact, "sha256").hexdigest()
         artifact.seek(0)
         with gzip.GzipFile(fileobj=artifact) as inflated, _ArchiveReader(inflated) as stream:
-            version, files = _inventory(stream)
+            version, files = _inventory(stream, embedded_rows)
         after = os.fstat(artifact.fileno())
         if before.st_ctime_ns != after.st_ctime_ns or before.st_size != after.st_size:
             raise ValueError("archive changed while computing its inventory")
 
+    return digest, version, files
+
+
+def embedded_sboms(path):
+    rows = []
+    digest, version, _ = _read_archive(path, rows)
+    counts = {"present": 0, "missing": 0, "invalid": 0}
+    for row in rows:
+        counts[row["status"]] += 1
+    return {
+        "schema_version": 1,
+        "archive_sha256": digest,
+        "version": version,
+        "counts": counts,
+        "artifacts": sorted(rows, key=lambda row: row["path"]),
+    }
+
+
+def package_inventory(path):
+    digest, version, files = _read_archive(path)
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
@@ -130,14 +163,23 @@ def package_inventory(path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="Linux distribution tar.gz")
+    parser.add_argument(
+        "--embedded-sboms", action="store_true",
+        help="report embedded CycloneDX metadata in the core JAR and add-ons",
+    )
     args = parser.parse_args(argv)
     try:
-        result = package_inventory(args.archive)
+        if args.embedded_sboms:
+            result = embedded_sboms(args.archive)
+        else:
+            result = package_inventory(args.archive)
         print(json.dumps(result, indent=2))
         sys.stdout.flush()
     except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error) as error:
         print(f"Could not inventory the Linux archive: {error}", file=sys.stderr)
         return 1
+    if args.embedded_sboms and (result["counts"]["missing"] or result["counts"]["invalid"]):
+        return 3
     return 0
 
 

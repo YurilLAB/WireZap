@@ -47,6 +47,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
 from types import ModuleType
+from http.client import HTTPException
 from importlib.machinery import SourceFileLoader
 from random import randint
 from urllib.error import HTTPError
@@ -54,12 +55,6 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 from six.moves.urllib.request import urlopen
 from six import binary_type
-
-try:
-    import pkg_resources
-except ImportError:
-    # don't hard fail since it's just used for the version check
-    logging.warning('Error importing pkg_resources. Is setuptools installed?')
 
 
 class ScanNotStartedException(Exception):
@@ -1079,48 +1074,67 @@ def zap_get_alerts(zap, baseurl, ignore_scan_rules, out_of_scope_dict):
     return alert_dict
 
 
+_CLIENT_VERSION_SECONDS = 10
+_CLIENT_VERSION_MAX_BYTES = 4 * 1024 * 1024
+
+
 def get_latest_zap_client_version():
-    version_info = None
-
+    deadline = time.monotonic() + _CLIENT_VERSION_SECONDS
+    data = bytearray()
     try:
-        version_info = urlopen('https://pypi.python.org/pypi/zaproxy/json', timeout=10)
-    except Exception as e:
-        logging.warning('Error fetching latest ZAP Python API client version: %s' % e)
+        with _spider_control_timeout(_CLIENT_VERSION_SECONDS, 'Client version lookup timed out.'):
+            with urlopen('https://pypi.org/pypi/zaproxy/json', timeout=_CLIENT_VERSION_SECONDS) as response:
+                # read1 returns after one buffered or socket read, including on signal-free platforms.
+                while time.monotonic() < deadline:
+                    chunk = response.read1(min(65536, _CLIENT_VERSION_MAX_BYTES + 1 - len(data)))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    if len(data) > _CLIENT_VERSION_MAX_BYTES:
+                        logging.warning('ZAP Python API client version response exceeded the size limit.')
+                        return None
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+        metadata = json.loads(data)
+    except (OSError, HTTPException, ValueError, RecursionError):
+        logging.warning('Could not read the latest ZAP Python API client version.')
         return None
 
-    version_json = json.loads(version_info.read().decode('utf-8'))
-
-    if 'info' not in version_json:
+    info = metadata.get('info') if isinstance(metadata, dict) else None
+    version = info.get('version') if isinstance(info, dict) else None
+    if not isinstance(version, str) or not version:
         logging.warning('No version found for latest ZAP Python API client.')
         return None
-    if 'version' not in version_json['info']:
-        logging.warning('No version found for latest ZAP Python API client.')
-        return None
-
-    return version_json['info']['version']
+    return version
 
 
 def check_zap_client_version():
-    # No need to check ZAP Python API client while running in Docker
     if running_in_docker():
         return
 
-    if 'pkg_resources' not in globals():  # import failed
-        logging.warning('Could not check ZAP Python API client without pkg_resources.')
+    current_version = getattr(zapv2, '__version__', None)
+    if current_version is None:
+        # Clients older than 0.0.9 did not expose their version.
+        logging.warning(OLD_ZAP_CLIENT_WARNING)
         return
 
-    current_version = getattr(zapv2, '__version__', None)
+    try:
+        from packaging.version import Version
+    except ImportError:
+        logging.warning('Install packaging to check the ZAP Python API client version.')
+        return
+
     latest_version = get_latest_zap_client_version()
-    parse_version = pkg_resources.parse_version
-    if current_version and latest_version and \
-       parse_version(current_version) < parse_version(latest_version):
+    if latest_version is None:
+        return
+    try:
+        needs_update = Version(current_version) < Version(latest_version)
+    except (TypeError, ValueError):
+        # InvalidVersion is a ValueError, as are excessively long numeric segments.
+        logging.warning('Could not compare the ZAP Python API client versions.')
+        return
+    if needs_update:
         logging.warning(OLD_ZAP_CLIENT_WARNING)
-    elif current_version is None:
-        # the latest versions >= 0.0.9 have a __version__
-        logging.warning(OLD_ZAP_CLIENT_WARNING)
-    # else:
-    # we're up to date or ahead / running a development build
-    # or latest_version is None and the user already got a warning
 
 
 def write_report(file_path, report):

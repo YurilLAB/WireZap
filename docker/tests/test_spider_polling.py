@@ -132,7 +132,7 @@ class TestSpiderPolling(unittest.TestCase):
                 spec = importlib.util.spec_from_file_location("packaged_scan", docker_dir / (script + ".py"))
                 runner = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(runner)
-                for name in ("ZAPv2", "start_zap_in_own_session", "wait_for_zap_start", "zap_tune",
+                for name in ("ZAPv2", "check_zap_client_version", "start_zap_in_own_session", "wait_for_zap_start", "zap_tune",
                              "zap_access_target", "zap_spider", "dump_log_file", "stop_zap_process_group",
                              "zap_active_scan", "zap_wait_for_passive_scan", "zap_get_alerts"):
                     mocks.enter_context(patch.object(runner, name))

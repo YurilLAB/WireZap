@@ -73,7 +73,8 @@ Open **Report > Review and Redact Report...** to review text, JSON or a WireZap 
 | An empty History tab, an incomplete summary or an email draft that will not open | [Troubleshoot common problems](docs/desktop-walkthrough.md#troubleshoot-common-problems) |
 | Proxy setup, browser configuration or a standard ZAP desktop control | [ZAP getting started](https://www.zaproxy.org/getting-started/) · [Desktop user guide](https://www.zaproxy.org/docs/desktop/) |
 | Installed add-ons, themes or telemetry preferences | [Installed add-ons](docs/desktop-walkthrough.md#find-the-bundled-add-ons) · [Appearance](docs/desktop-appearance.md) · [Privacy settings](docs/desktop-privacy.md) |
-| Saving an analyst decision, drafting a finding or transferring a file through the API | [Analyst decisions](docs/assessment-evidence.md#record-an-analyst-decision) · [Finding drafts](docs/assessment-evidence.md#draft-a-finding-for-a-teammate) · [API file transfer](docs/api-file-transfer.md) |
+| Saving an analyst decision or handing a finding to a tracker | [Analyst decisions](docs/assessment-evidence.md#record-an-analyst-decision) · [Finding drafts](docs/assessment-evidence.md#draft-a-finding-for-a-teammate) · [Manual ticket handoff](docs/assessment-evidence.md#track-a-manual-ticket-handoff) |
+| Transferring a file through the API | [API file transfer](docs/api-file-transfer.md) |
 
 ### Report a problem
 
@@ -88,6 +89,8 @@ For a bug, include your WireZap commit or package version, OS, Java version, and
 | Default add-ons and version pins | [Bundle manifest](zap/src/main/main-add-ons.yml) |
 | Packaged spider sequence and shared-session benchmark | [Baseline wrapper](docker/zap-baseline.py) · [Museum benchmark](tests/benchmark_wirezap_museum_session.py) |
 | Offline HTTP coverage and browser-state checks | [HAR reader](tools/wirezap/har.py) · [Browser map](tools/wirezap/browser_map.py) |
+| Manual ticket handoff and reviewer study | [Handoff command](tools/wirezap/handoff.py) · [Reviewer study instructions](docs/burp-professional-comparison.md#run-the-reviewer-study) |
+| Linux preview dependency inventory | [Inventory command](tools/wirezap/package_inventory.py) · [Release checks](RELEASING.md) |
 | Desktop walkthrough and report editor | [Walkthrough dialog](zap/src/main/java/org/zaproxy/zap/extension/help/WireZapWalkthroughDialog.java) · [Report review dialog](zap/src/main/java/org/zaproxy/zap/extension/alert/ReportReviewDialog.java) |
 
 ### Roadmap and validation

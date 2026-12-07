@@ -92,14 +92,18 @@ def comparison_document(result):
     }
 
 
-def write_share(directory, kind, content):
+def write_recipient_zip(file, kind, content):
     """Package freshly rendered bytes. Never attach a source document or filesystem entry."""
     member = ZipInfo(_MEMBERS[kind], date_time=_ARCHIVE_TIME)
     member.create_system = 0  # Use neutral DOS archive attributes on every host.
     member.external_attr = 0x20
+    with ZipFile(file, "w", allowZip64=False) as archive:
+        archive.writestr(member, content)
+
+
+def write_share(directory, kind, content):
     with new_output(directory / f"wirezap-{kind}.zip", timestamp=_FILE_TIME) as file:
-        with ZipFile(file, "w", allowZip64=False) as archive:
-            archive.writestr(member, content)
+        write_recipient_zip(file, kind, content)
 
 
 def publish_share(directory, kind, content):
