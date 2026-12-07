@@ -36,6 +36,10 @@ WireZap reads a private assessment record and turns the evidence into a summary,
 
 The legacy baseline and full Docker scripts accept a starting URL with `-t`. With an imported context (`-n`), they pass that URL to the scan stages and use it for the console alert summary. The context controls which URLs the provider may visit. Without a context the legacy scripts first open the supplied URL and then use the site root for scanning and the console summary. The API scan script selects its target from the API definition and host settings.
 
+The baseline wrapper applies the configured job lifetime to both its legacy and Automation Framework runs. Set `ZAP_JOB_TIMEOUT_SECONDS` to a positive whole number to change the one-hour default. `-T` separately controls startup and passive processing. A whole-job timeout exits with code 3 and starts cleanup of resources owned by that invocation.
+
+For console grading, WireZap examines the URLs returned for the selected Core API prefix. A path can contain percent-encoded bytes that do not form UTF-8 text. The wrapper compares path segments without changing the recorded URL. If an actionable alert has uncertain target membership, the command reports an incomplete result (exit 3). [URI percent-encoding](https://www.rfc-editor.org/rfc/rfc3986#section-2.1)
+
 In legacy mode, the HTML, JSON, Markdown and XML files requested with `-r`, `-J`, `-w` and `-x` are raw reports from the entire current ZAP session. A reused session can include another application's alerts. Use a separate session for each assessment and review the report before sharing it.
 
 ### Rule configuration and exclusions

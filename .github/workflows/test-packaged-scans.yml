@@ -56,7 +56,12 @@ jobs:
       working-directory: docker/tests
       env:
         PYTHONPATH: ${{ github.workspace }}/docker
-      run: python -m unittest test_wrapper_output test_scope_matcher.TestScopeMatcher test_packaged_job_lifetime.TestPackagedJobLifetime.test_signal_free_standalone_worker_exits_and_cleans_a_blocked_provider
+      run: >-
+        python -m unittest
+        test_wrapper_output
+        test_scope_matcher.TestScopeMatcher
+        test_packaged_job_lifetime.TestPackagedJobLifetime.test_signal_free_standalone_worker_exits_and_cleans_a_blocked_provider
+        test_baseline_lifetime.TestBaselineLifetime.test_signal_free_standalone_cleans_owned_container_and_snapshots
 
   standalone-control-api:
     runs-on: ubuntu-latest

@@ -2,7 +2,6 @@ import importlib.util
 import io
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -183,9 +182,14 @@ class TestZapBaselinePlan(unittest.TestCase):
     def test_child_errors_take_precedence_over_the_current_summary(self):
         baseline = self.load_module()
 
+        def completed_child(code, output):
+            process = Mock(returncode=code, stdout=io.StringIO())
+            process.communicate.return_value = (output, None)
+            return process
+
         def run_child(args, **kwargs):
             if "-autorun" not in args:
-                return subprocess.CompletedProcess(args, install_code, stdout="install diagnostic")
+                return completed_child(install_code, "install diagnostic")
             plan_path = Path(args[args.index("-autorun") + 1])
             jobs = yaml.safe_load(plan_path.read_text())["jobs"]
             self.assertNotIn("exitStatus", [job["type"] for job in jobs])
@@ -193,13 +197,13 @@ class TestZapBaselinePlan(unittest.TestCase):
             Path(summary_job["parameters"]["summaryFile"]).write_text(
                 json.dumps({"fail": 0, "warn": warnings, "pass": 1})
             )
-            return subprocess.CompletedProcess(args, plan_code, stdout="plan diagnostic")
+            return completed_child(plan_code, "plan diagnostic")
 
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(baseline.Path, "home", return_value=Path(tmp)), \
                 patch.object(baseline, "running_in_docker", return_value=True), \
                 patch.object(baseline, "check_zap_client_version"), \
-                patch("zap_common.subprocess.run", side_effect=run_child) as child:
+                patch("zap_common.subprocess.Popen", side_effect=run_child) as child:
             for install_code, plan_code, warnings, flags, expected in (
                 (0, 0, 0, [], 0), (0, 2, 1, [], 2), (0, 2, 1, ["-I"], 0),
                 (0, 2, 0, [], 0), (0, 1, 0, [], 3), (0, -9, 0, ["-I"], 3),

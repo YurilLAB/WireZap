@@ -182,7 +182,8 @@ class TestRemoteConfig(unittest.TestCase):
                 with self.subTest(command=name, scheme=scheme), ExitStack() as guards:
                     start = Mock(side_effect=AssertionError('daemon started'))
                     guards.enter_context(patch.dict(runner.__globals__, {
-                        'start_zap': start, 'running_in_docker': lambda: True, 'check_zap_client_version': Mock(),
+                        'start_zap_in_own_session': start, 'run_zap_inline': start,
+                        'running_in_docker': lambda: True, 'check_zap_client_version': Mock(),
                     }))
                     opener = self.with_responses(URLError(self.PRIVATE))
                     out = guards.enter_context(redirect_stdout(StringIO()))

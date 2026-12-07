@@ -52,7 +52,7 @@ from http.client import HTTPException
 from importlib.machinery import SourceFileLoader
 from random import randint
 from urllib.error import HTTPError
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote_to_bytes, urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 from six.moves.urllib.request import urlopen
 from six import binary_type
@@ -730,12 +730,25 @@ def packaged_job_deadline(seconds):
 
 def run_zap_inline(port, extra_zap_params, *, allowed_exit_codes=None):
     logging.debug('Starting ZAP')
-    process = subprocess.run(
-        create_start_options('-cmd', port, extra_zap_params),
-        universal_newlines = True, stdout = subprocess.PIPE, stderr=subprocess.DEVNULL)
-    if allowed_exit_codes is not None and process.returncode not in allowed_exit_codes:
-        raise subprocess.CalledProcessError(process.returncode, process.args, output=process.stdout)
-    return process.stdout
+    command = _owned_job_prefix() + create_start_options('-cmd', port, extra_zap_params)
+    session = _packaged_api.get()
+    with ExitStack() as local_cleanup:
+        # The signal-free worker's timer also needs access to the callback while
+        # communicate is blocked. The guard independently owns the Java process tree.
+        resources = session[1] if session is not None and session[1] is not None else local_cleanup
+        process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, start_new_session=True, umask=0o077)
+        resources.callback(stop_zap_process_group, process)
+        with process.stdout:
+            expires = _owned_job_expires.get()
+            remaining = None if expires is None else max(0, expires - time.monotonic())
+            try:
+                output, _ = process.communicate(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                raise PackagedJobInterrupted('The inline ZAP job exceeded its remaining lifetime.') from None
+        if allowed_exit_codes is not None and process.returncode not in allowed_exit_codes:
+            raise subprocess.CalledProcessError(process.returncode, process.args, output=output)
+        return output
 
 
 def wait_for_zap_start(zap, timeout_in_secs = 600):
@@ -1146,29 +1159,38 @@ def zap_wait_for_passive_scan(zap, timeout_in_secs=0):
 
 
 def _path_in_report_subtree(path, base_path):
-    # The route must belong to the subtree at each decoding depth. A browser
-    # and a server may interpret nested escapes differently.
+    # Percent escapes represent octets. Only the ASCII routing delimiters matter
+    # here, even when a recorded path has no corresponding UTF-8 text.
+    path = path.encode('utf-8')
+    base_path = base_path.encode('utf-8')
+    malformed_escape = any(re.search(br'%(?![0-9a-fA-F]{2})', value) for value in (path, base_path))
+
+    # Require containment at each interpretation until the paths stabilize.
+    # A percent produced by decoding %25 can itself be ordinary path data.
     for _ in range(4):
         for value in (path, base_path):
-            if re.search(r'\\|%(?:2f|5c)', value, re.IGNORECASE):
+            if re.search(br'\\|%(?:2f|5c)', value, re.IGNORECASE):
                 return False
-            if '//' in value and '..' in value.split('/'):
+            if b'//' in value and b'..' in value.split(b'/'):
                 return False
         normalized = posixpath.normpath(path)
         subtree = posixpath.normpath(base_path)
-        if normalized != subtree and not normalized.startswith(subtree.rstrip('/') + '/'):
+        if normalized != subtree and not normalized.startswith(subtree.rstrip(b'/') + b'/'):
             return False
-        decoded = unquote(path, errors='strict')
-        decoded_base = unquote(base_path, errors='strict')
+        decoded = unquote_to_bytes(path)
+        decoded_base = unquote_to_bytes(base_path)
         if (decoded, decoded_base) == (path, base_path):
-            return True
+            return None if malformed_escape else True
         path, base_path = decoded, decoded_base
     return False
 
 
 def _in_report_subtree(url, baseurl):
+    """Classify a recorded URL. None means that its target membership is unknown."""
+    if not isinstance(url, str):
+        return None
     # The Core API matches plain string prefixes, including lookalike hosts and sibling paths.
-    if not baseurl or not isinstance(url, str) or not url.startswith(baseurl):
+    if not baseurl or not url.startswith(baseurl):
         return False
     if url != baseurl and not baseurl.endswith('/') and url[len(baseurl)] not in '/?#':
         return False
@@ -1179,13 +1201,16 @@ def _in_report_subtree(url, baseurl):
             return False
         if base.path in ('', '/'):
             return True
+        # urlsplit silently strips these characters before returning its components.
+        if re.search(r'[\r\n\t]', url.partition('#')[0].partition('?')[0]):
+            return None
         return _path_in_report_subtree(candidate.path, base.path)
     except ValueError:
-        return False
+        return None
 
 
 def zap_target_url_count(zap, baseurl):
-    return sum(_in_report_subtree(url, baseurl) for url in zap.core.urls(baseurl=baseurl))
+    return sum(1 for url in zap.core.urls(baseurl=baseurl) if _in_report_subtree(url, baseurl))
 
 
 @hook(wrap=True)
@@ -1207,17 +1232,18 @@ def _read_scoped_alerts(zap, baseurl, ignore_scan_rules, matcher):
         logging.debug('Reading ' + str(pg) + ' alerts from ' + str(st))
         for alert in alerts:
             url = alert.get('url')
-            if not _in_report_subtree(url, baseurl):
+            membership = _in_report_subtree(url, baseurl)
+            if membership is False:
                 continue
             alert_count += 1
             plugin_id = alert.get('pluginId')
-            if plugin_id in ignore_scan_rules:
+            if plugin_id in ignore_scan_rules or alert.get('risk') == 'Informational':
                 continue
             if not matcher.in_scope(plugin_id, url):
                 continue
-            if alert.get('risk') == 'Informational':
-                # Ignore all info alerts - some of them may have been downgraded by security annotations
-                continue
+            if membership is None:
+                raise UserInputException('Target report incomplete. The scope of a recorded alert URL '
+                                         'could not be determined. Review the saved alert in ZAP.')
             if (plugin_id not in alert_dict):
                 alert_dict[plugin_id] = []
             alert_dict[plugin_id].append(alert)

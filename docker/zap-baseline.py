@@ -319,20 +319,38 @@ def af_summary_exit_code(summary_file, ignore_warn):
     return 3
 
 
+def _baseline_options(argv):
+    try:
+        opts, _ = getopt.getopt(argv, "t:c:u:g:m:n:r:J:w:x:l:hdaijp:sz:P:D:T:IU:",
+                                ["hook=", "auto", "autooff", "plan-only", "ajax-spider", "client-spider"])
+    except getopt.GetoptError as exc:
+        logging.warning('Invalid option ' + exc.opt + ' : ' + exc.msg)
+        usage()
+        sys.exit(3)
+    return opts
+
+
 def main(argv):
-    with ExitStack() as resources, packaged_api_session() as api_key:
+    # Help and plan generation launch no service and need no watchdog worker.
+    if any(opt in ('-h', '--plan-only') for opt, _ in _baseline_options(argv)):
+        with ExitStack() as resources:
+            return run(argv, resources, resources)
+    return run_packaged_cli(__file__, argv, run, standalone=__name__ == "__main__")
+
+
+def run(argv, resources, deadlines):
+    with packaged_api_session(resources) as api_key:
         try:
-            return _run(argv, resources, api_key)
+            return _run(argv, resources, deadlines, api_key)
         except RuleConfigError as error:
             logging.warning('%s', error)
             sys.exit(3)
 
 
-def _run(argv, resources, api_key):
+def _run(argv, resources, deadlines, api_key):
     global min_level
     global in_progress_issues
     cid = ''
-    ajax_process = None
     context_file = ''
     progress_file = ''
     config_file = ''
@@ -375,13 +393,7 @@ def _run(argv, resources, api_key):
     exception_raised = False
     debug = False
 
-    try:
-        opts, args = getopt.getopt(argv, "t:c:u:g:m:n:r:J:w:x:l:hdaijp:sz:P:D:T:IU:", ["hook=", "auto", "autooff", "plan-only", "ajax-spider", "client-spider"])
-    except getopt.GetoptError as exc:
-        logging.warning('Invalid option ' + exc.opt + ' : ' + exc.msg)
-        usage()
-        sys.exit(3)
-
+    opts = _baseline_options(argv)
     for opt, arg in opts:
         if opt == '-h':
             usage()
@@ -461,6 +473,8 @@ def _run(argv, resources, api_key):
         elif opt == '--client-spider':
             ajax_spider = False
 
+    if not plan_only:
+        deadlines.enter_context(packaged_job_deadline(packaged_job_seconds()))
     check_zap_client_version()
 
     load_custom_hooks(hook_file)
@@ -560,48 +574,48 @@ def _run(argv, resources, api_key):
         if use_af and af_supported:
             print('Using the Automation Framework')
 
-            with TemporaryDirectory(prefix='zap-baseline-', dir=Path.home()) as run_dir:
-                yaml_file = os.path.join(run_dir, 'zap.yaml')
-                summary_file = os.path.join(run_dir, 'zap_out.json')
-                try:
-                    reports = generate_af_plan(
-                        yaml_file, summary_file, target, out_of_scope_dict, debug, mins, ajax, ajax_spider, timeout, delay,
-                        detailed_output, config_dict, config_msg, report_html, report_md, report_xml, report_json,
-                        base_dir, execution_dir=run_dir)
-                    if install_options:
-                        # Run ZAP inline to update the add-ons
-                        run_zap_inline(port, install_options, allowed_exit_codes=(0,))
+            run_dir = resources.enter_context(TemporaryDirectory(prefix='zap-baseline-', dir=Path.home()))
+            yaml_file = os.path.join(run_dir, 'zap.yaml')
+            summary_file = os.path.join(run_dir, 'zap_out.json')
+            try:
+                reports = generate_af_plan(
+                    yaml_file, summary_file, target, out_of_scope_dict, debug, mins, ajax, ajax_spider, timeout, delay,
+                    detailed_output, config_dict, config_msg, report_html, report_md, report_xml, report_json,
+                    base_dir, execution_dir=run_dir)
+                if install_options:
+                    # Run ZAP inline to update the add-ons
+                    run_zap_inline(port, install_options, allowed_exit_codes=(0,))
 
-                    # Run ZAP inline with the yaml file
-                    params = ['-autorun', yaml_file, '-config', 'stats.pkg.baseline-af=1']
+                # Run ZAP inline with the yaml file
+                params = ['-autorun', yaml_file, '-config', 'stats.pkg.baseline-af=1']
 
-                    add_zap_options(params, zap_options)
+                add_zap_options(params, zap_options)
 
-                    # The default AF exit code 2 means the plan completed with warnings.
-                    out = run_zap_inline(port, params, allowed_exit_codes=(0, 2))
+                # The default AF exit code 2 means the plan completed with warnings.
+                out = run_zap_inline(port, params, allowed_exit_codes=(0, 2))
 
-                    status = af_summary_exit_code(summary_file, ignore_warn)
-                    if status != 3:
-                        publish_af_reports(reports)
+                status = af_summary_exit_code(summary_file, ignore_warn)
+                if status != 3:
+                    publish_af_reports(reports)
 
-                    ignore_strs = ["Found Java version", "Available memory", "Using JVM args", "Add-on already installed", "[main] INFO",
-                                   "Automation plan succeeded"]
+                ignore_strs = ["Found Java version", "Available memory", "Using JVM args", "Add-on already installed", "[main] INFO",
+                               "Automation plan succeeded"]
 
-                    for line in out.splitlines():
-                        if any(x in line for x in ignore_strs):
-                            continue
-                        print(line)
+                for line in out.splitlines():
+                    if any(x in line for x in ignore_strs):
+                        continue
+                    print(line)
 
-                except subprocess.CalledProcessError as error:
-                    if error.stdout:
-                        print(error.stdout.rstrip())
-                    logging.warning('ZAP exited with status %d', error.returncode)
-                    sys.exit(3)
-                except OSError as err:
-                    logging.warning('Failed to prepare or run the Automation Framework plan: %s', err)
-                    sys.exit(3)
+            except subprocess.CalledProcessError as error:
+                if error.stdout:
+                    print(error.stdout.rstrip())
+                logging.warning('ZAP exited with status %d', error.returncode)
+                sys.exit(3)
+            except OSError as err:
+                logging.warning('Failed to prepare or run the Automation Framework plan: %s', err)
+                sys.exit(3)
 
-                sys.exit(status)
+            sys.exit(status)
 
         else:
             try:
@@ -611,10 +625,8 @@ def _run(argv, resources, api_key):
                 params.extend(install_options)
                 add_zap_options(params, zap_options)
 
-                if ajax and ajax_spider:
-                    ajax_process = start_zap_in_own_session(port, params)
-                else:
-                    start_zap(port, params)
+                process = start_zap_in_own_session(port, params)
+                resources.callback(stop_zap_process_group, process)
 
             except OSError:
                 logging.warning('Failed to start ZAP :(')
@@ -773,16 +785,14 @@ def _run(argv, resources, api_key):
         logging.warning('I/O error: ' + str(e))
         dump_log_file(cid)
 
+    except PackagedJobInterrupted:
+        raise
+
     except:
         exception_raised = True
         print("ERROR " + str(sys.exc_info()[0]))
         logging.warning('Unexpected error: ' + str(sys.exc_info()[0]))
         dump_log_file(cid)
-
-    if ajax_process is not None and exception_raised:
-        stop_zap_process_group(ajax_process)
-    if not running_in_docker():
-        stop_docker(cid)
 
     trigger_hook('pre_exit', fail_count, warn_count, pass_count)
 
