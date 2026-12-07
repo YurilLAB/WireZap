@@ -1,10 +1,14 @@
 name: Test Packaged Scans
 
 on:
+  workflow_dispatch:
   pull_request:
-    paths:
+    paths: &packaged_paths
       - 'docker/**'
       - '.github/workflows/test-packaged-scans.yml'
+  push:
+    branches: [main]
+    paths: *packaged_paths
 
 permissions:
   contents: read

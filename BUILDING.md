@@ -23,7 +23,7 @@ They are skipped when the explicit local add-on mode is selected. GUI tests are 
 `xvfb-run -a ./gradlew :zap:testGui` on Linux.
 
 Java CI checks the fork on Java 17 and 21 and runs the GUI tests under Xvfb. Java CI and CodeQL support manual runs through
-GitHub Actions as well as their normal code-change triggers. The Python packaged-scan tests remain available for changes under `docker/`.
+GitHub Actions as well as their normal code-change triggers. For the packaged-wrapper suite, choose **Actions > Test Packaged Scans > Run workflow**. It also runs when a pull request or a push to `main` changes `docker/` or the workflow. The jobs cover the Python suite, worker cleanup on Windows and a real Docker control API session.
 Inherited upstream publishing, service uploads, scheduled external-target checks, and bot jobs are guarded to run only in `zaproxy/zaproxy`.
 Configure release destinations and integration targets for this project before adapting those jobs.
 
