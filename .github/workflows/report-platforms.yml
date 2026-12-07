@@ -3,10 +3,16 @@ name: Report platform compatibility
 on:
   workflow_dispatch:
   pull_request:
-    paths: &report_paths
+    paths: &desktop_paths
       - '.github/workflows/report-platforms.yml'
       - 'gradle/libs.versions.toml'
       - 'zap/zap.gradle.kts'
+      - 'buildSrc/src/main/kotlin/org/zaproxy/zap/test.gradle.kts'
+      - 'zap/src/main/java/org/zaproxy/zap/extension/help/*.java'
+      - 'zap/src/main/resources/org/zaproxy/zap/extension/help/Walkthrough*'
+      - 'zap/src/main/dist/lang/Messages.properties'
+      - 'zap/src/testGui/java/org/zaproxy/testutils/*.java'
+      - 'zap/src/testGui/java/org/zaproxy/zap/extension/help/*.java'
       - 'zap/src/main/java/org/zaproxy/zap/extension/alert/Report*.java'
       - 'zap/src/main/resources/org/zaproxy/zap/extension/alert/Report*'
       - 'zap/src/test/java/org/zaproxy/zap/extension/alert/ReportPlatformHandoffUnitTest.java'
@@ -14,7 +20,7 @@ on:
       - 'tests/report-recipient-requirements.txt'
   push:
     branches: [main]
-    paths: *report_paths
+    paths: *desktop_paths
 
 permissions:
   contents: read
@@ -25,9 +31,9 @@ concurrency:
 
 jobs:
   recipient:
-    name: Recipient files on ${{ matrix.os }}
+    name: Recipient files and walkthrough on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -94,3 +100,20 @@ jobs:
             cat "$folder/clipboard.txt"
             echo 'Mail-client rendering and delivery require separate live checks.'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Exercise the desktop walkthrough
+        shell: bash
+        run: |
+          gradle=./gradlew
+          if [[ "$RUNNER_OS" == Windows ]]; then gradle=./gradlew.bat; fi
+          "$gradle" :zap:testGui --tests org.zaproxy.zap.extension.help.WireZapWalkthroughDialogGuiTest --rerun
+          python - <<'PYREPORT'
+          import os
+          import xml.etree.ElementTree as ET
+
+          suite = ET.parse("zap/build/test-results/gui/TEST-org.zaproxy.zap.extension.help.WireZapWalkthroughDialogGuiTest.xml").getroot()
+          cases = suite.findall("testcase")
+          if not cases or any(case.find(tag) is not None for case in cases for tag in ("skipped", "error", "failure")):
+              raise SystemExit("The desktop walkthrough GUI suite had missing, skipped or unsuccessful tests.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"{len(cases)} walkthrough GUI tests passed on {os.environ['RUNNER_OS']}.", file=summary)
+          PYREPORT

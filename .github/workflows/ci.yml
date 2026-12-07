@@ -46,6 +46,21 @@ jobs:
           [[ ${#archives[@]} -eq 1 && -f "${archives[0]}" ]]
           checksum=$(sha256sum "${archives[0]}")
           echo "sha256=${checksum%% *}" >> "$GITHUB_OUTPUT"
+      - name: Generate and check the Linux package inventory
+        if: matrix.java == 17
+        env:
+          ARCHIVE_SHA256: ${{ steps.linux_archive.outputs.sha256 }}
+        run: |
+          inventory="$RUNNER_TEMP/wirezap-linux.cdx.json"
+          python3 -m tools.wirezap.package_inventory zap/build/distributions/*_Linux.tar.gz > "$inventory"
+          python3 tests/check_wirezap_package_inventory.py zap/build/distributions/*_Linux.tar.gz "$inventory" "$ARCHIVE_SHA256"
+      - name: Upload the verified Linux package inventory
+        if: matrix.java == 17
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wirezap-linux-inventory
+          path: ${{ runner.temp }}/wirezap-linux.cdx.json
+          if-no-files-found: error
       - name: Verify installed add-ons from the Linux archive
         if: matrix.java == 17
         timeout-minutes: 3
@@ -85,3 +100,29 @@ jobs:
             python3 tests/summarize_wirezap_site_pair.py "$RUNNER_TEMP/wirezap-site-pair.json" >> "$GITHUB_STEP_SUMMARY"
           fi
       - run: xvfb-run -a ./gradlew :zap:testGui
+
+  fuzz:
+    name: Offline evidence fuzz tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Install the Linux fuzz runner
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes --no-deps -r tests/fuzz-requirements.txt
+      - name: Run bounded synthetic corpora
+        env:
+          PYTHONPATH: .
+        run: |
+          corpus="$RUNNER_TEMP/har-fuzz"
+          mkdir "$corpus"
+          python tests/fuzz_wirezap_har.py -seed=6021 -runs=3000 -max_len=4096 "$corpus" tests/fixtures/har-fuzz
+          python tests/fuzz_wirezap_har.py --structured -seed=6022 -runs=3000 -max_len=256
+          for target in comparison draft share browser_map museum_session; do
+            python "tests/fuzz_wirezap_${target}.py" -seed=261207 -runs=3000 -max_len=256
+          done

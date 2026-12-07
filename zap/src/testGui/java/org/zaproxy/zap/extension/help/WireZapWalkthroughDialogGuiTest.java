@@ -47,9 +47,13 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
     private I18N previous;
 
     @BeforeEach
-    void openGuide() {
+    void setUpGuide() {
         previous = Constant.messages;
         Constant.messages = new I18N(Locale.ENGLISH);
+        openGuide();
+    }
+
+    private void openGuide() {
         guide =
                 new DialogFixture(
                         robot(),
@@ -158,6 +162,26 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
         guide.textBox(ID + "preview").requireText(steps.get(1).preview());
         click("close");
         assertFalse(executeInEdt(() -> guide.target().isDisplayable()));
+    }
+
+    @Test
+    void reopeningStartsAtStepOneWithFreshPracticeAndAccessibilityState() {
+        var steps = WalkthroughStep.steps();
+        click("next");
+        click("action");
+        assertEquals(steps.get(1).result(), nextDescription());
+        click("close");
+        assertFalse(executeInEdt(() -> guide.target().isDisplayable()));
+
+        openGuide();
+        guide.requireVisible();
+        guide.label(ID + "progress").requireText("Step 1 of " + steps.size());
+        guide.button(ID + "back").requireDisabled();
+        guide.button(ID + "action").requireEnabled();
+        guide.textBox(ID + "preview").requireText(steps.get(0).preview());
+        assertNull(nextDescription());
+        click("action");
+        assertEquals(steps.get(0).result(), nextDescription());
     }
 
     @Test
