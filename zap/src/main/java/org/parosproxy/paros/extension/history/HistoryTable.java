@@ -19,9 +19,14 @@
  */
 package org.parosproxy.paros.extension.history;
 
+import java.awt.Insets;
 import javax.swing.JLabel;
+import javax.swing.JLayer;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
 import javax.swing.event.RowSorterEvent;
 import javax.swing.event.TableModelEvent;
+import javax.swing.plaf.LayerUI;
 import org.parosproxy.paros.Constant;
 import org.zaproxy.zap.view.table.HistoryReferencesTable;
 
@@ -32,6 +37,8 @@ class HistoryTable extends HistoryReferencesTable {
 
     private final JLabel emptyMessage =
             new JLabel(Constant.messages.getString("history.view.empty"));
+
+    private JPanel emptyLayer;
 
     /** Constructs a {@code HistoryTable}. */
     public HistoryTable() {
@@ -71,6 +78,49 @@ class HistoryTable extends HistoryReferencesTable {
         return emptyMessage;
     }
 
+    /**
+     * Wraps the table's scroll pane so the empty hint floats over the table body.
+     *
+     * <p>Unlike a panel, a layer paints the hint correctly over the changing table, and its glass
+     * pane passes mouse events through except over the hint. The glass pane shows only while the
+     * table is empty.
+     */
+    JLayer<JScrollPane> withEmptyMessage(JScrollPane scroll) {
+        var layer =
+                new JLayer<>(
+                        scroll,
+                        new LayerUI<JScrollPane>() {
+                            private static final long serialVersionUID = 1L;
+
+                            @Override
+                            public void doLayout(JLayer<? extends JScrollPane> layer) {
+                                super.doLayout(layer);
+                                placeEmptyMessage(layer);
+                            }
+                        });
+        emptyLayer = layer.getGlassPane();
+        emptyLayer.setLayout(null);
+        emptyLayer.add(emptyMessage);
+        updateEmptyMessage();
+        return layer;
+    }
+
+    private void placeEmptyMessage(JLayer<? extends JScrollPane> layer) {
+        // Center the hint in the table body, below the column headers. The header height is
+        // read on each layout, so a new font or look and feel keeps the hint in place.
+        Insets insets = layer.getView().getInsets();
+        int top = insets.top + getTableHeader().getPreferredSize().height;
+        int width = layer.getWidth() - insets.left - insets.right;
+        int height = layer.getHeight() - top - insets.bottom;
+        var size = emptyMessage.getPreferredSize();
+        int labelWidth = Math.min(size.width, Math.max(0, width));
+        emptyMessage.setBounds(
+                insets.left + (width - labelWidth) / 2,
+                top + Math.max(0, (height - size.height) / 2),
+                labelWidth,
+                size.height);
+    }
+
     @Override
     public void tableChanged(TableModelEvent event) {
         super.tableChanged(event);
@@ -88,6 +138,9 @@ class HistoryTable extends HistoryReferencesTable {
         if (emptyMessage != null) {
             boolean empty = getRowCount() == 0;
             emptyMessage.setVisible(empty);
+            if (emptyLayer != null) {
+                emptyLayer.setVisible(empty);
+            }
             // Assistive technology reads the hint only while the table has no visible rows.
             getAccessibleContext()
                     .setAccessibleDescription(

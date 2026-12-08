@@ -85,9 +85,23 @@ class ReportPlatformHandoffUnitTest {
                 "Platform review\nFirst [REDACTED]\nCafé and €7.50.\nSecond [REDACTED]", reviewed);
         Files.writeString(root.resolve("reviewed.txt"), reviewed);
         Path pdf = ReportReviewFiles.savePdf(folder, reviewed);
-        Path draft = ReportReviewFiles.saveEmailDraft(drafts, reviewed);
+        var english =
+                new ReportReviewFiles.DraftText(
+                        "Reviewed report", "The reviewed report is attached.");
+        Path draft = ReportReviewFiles.saveEmailDraft(drafts, reviewed, english);
         assertEquals(pdf, ReportReviewFiles.savePdf(folder, reviewed));
-        assertEquals(draft, ReportReviewFiles.saveEmailDraft(drafts, reviewed));
+        assertEquals(draft, ReportReviewFiles.saveEmailDraft(drafts, reviewed, english));
+        // A translated draft encodes its wording. The recipient check decodes it independently.
+        var translated =
+                new ReportReviewFiles.DraftText(
+                        "Rapport relu et expurgé — 審查報告 ✅ prêt à envoyer",
+                        "Le rapport relu est joint. Ελέγξτε το συνημμένο.");
+        Path translatedDrafts = Files.createDirectory(root.resolve("drafts-translated"));
+        ReportReviewFiles.saveEmailDraft(translatedDrafts, reviewed, translated);
+        Files.writeString(
+                translatedDrafts.resolve("draft-text.txt"),
+                translated.subject() + "\n" + translated.body() + "\n",
+                StandardCharsets.UTF_8);
         assertThrows(IOException.class, () -> ReportReviewFiles.savePdf(folder, source));
 
         String result = checkClipboard(root, pdf);
@@ -107,7 +121,8 @@ class ReportPlatformHandoffUnitTest {
     void shouldPreserveAnnotatedFileAndRefuseHandoff(
             String kind, boolean draft, @TempDir Path folder) throws Exception {
         String reviewed = "Public reviewed fixture";
-        Path file = ReportReviewFiles.savePdfForSharing(folder, reviewed, draft).path();
+        var text = draft ? new ReportReviewFiles.DraftText("Reviewed report", "Attached.") : null;
+        Path file = ReportReviewFiles.savePdfForSharing(folder, reviewed, text).path();
         byte[] expected = Files.readAllBytes(file);
         FileTime modified = Files.getLastModifiedTime(file);
         nativeMetadata(file, kind, "write");
@@ -119,7 +134,7 @@ class ReportPlatformHandoffUnitTest {
 
         assertThrows(
                 FileAlreadyExistsException.class,
-                () -> ReportReviewFiles.savePdfForSharing(folder, reviewed, draft),
+                () -> ReportReviewFiles.savePdfForSharing(folder, reviewed, text),
                 "WireZap must refuse to hand off a file with a " + kind + ".");
 
         nativeMetadata(file, kind, "verify");

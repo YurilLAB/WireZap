@@ -22,7 +22,12 @@ package org.zaproxy.zap.extension.help;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
+import java.text.MessageFormat;
 import java.util.List;
 import java.util.ListResourceBundle;
 import java.util.Locale;
@@ -100,6 +105,55 @@ class WalkthroughStepUnitTest {
         for (var sharing : examples.subList(11, 15)) {
             assertFalse(sharing.result().contains("Rowan"), sharing.control());
         }
+    }
+
+    @Test
+    void readsEveryStepFromTheTranslatedMessageFile() {
+        var messages = Constant.messages;
+        for (String id :
+                List.of(
+                        "options",
+                        "appearance",
+                        "privacy",
+                        "history",
+                        "report",
+                        "summary",
+                        "review",
+                        "open",
+                        "protect",
+                        "redact",
+                        "redactall",
+                        "save",
+                        "savepdf",
+                        "copypdf",
+                        "emailpdf",
+                        "recover")) {
+            for (String part : List.of("instruction", "preview", "result")) {
+                assertTrue(
+                        messages.containsKey("wirezap.walkthrough.step." + id + "." + part),
+                        id + "." + part);
+            }
+        }
+        assertTrue(messages.containsKey("wirezap.walkthrough.menubar"));
+        assertEquals("Menu bar", WalkthroughStep.steps().get(4).location());
+        assertEquals(
+                "Owner: Rowan\nReviewer: Rowan\nBackup: Rowan",
+                WalkthroughStep.steps().get(9).preview());
+    }
+
+    @Test
+    void joinsMenuPathsWithTheTranslatedSeparatorAndOrder() {
+        Constant.messages = spy(Constant.messages);
+        doAnswer(
+                        call ->
+                                MessageFormat.format(
+                                        "{1} \u2190 {0}",
+                                        call.<Object>getArgument(1), call.<Object>getArgument(2)))
+                .when(Constant.messages)
+                .getString(eq("wirezap.walkthrough.path"), any(), any());
+        var appearance = WalkthroughStep.steps().get(1);
+        assertEquals("Display \u2190 Options... \u2190 Tools", appearance.location());
+        assertEquals("b \u2190 a", WalkthroughStep.path("a", "b"));
     }
 
     @Test

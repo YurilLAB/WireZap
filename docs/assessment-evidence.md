@@ -67,6 +67,8 @@ WireZap counts the whole Alerts tree after you select the directory, including e
 ## Review a report and redact text
 
 1. Open **Report > Review and Redact Report...** to preview the current session’s alert-count summary. Choose **Open Report...** to review a different report or to start in low-memory mode. The viewer displays UTF-8 `.txt` files, `.json` files and the contents of WireZap recipient ZIPs as plain text. A recipient ZIP must contain exactly one `report.json` or `finding.txt` entry. The text limit is 1 MiB. Press **Escape** or choose **Close** to leave the window. If the preview has unsaved redactions, WireZap asks before closing.
+
+   The line above the actions reports each outcome, such as a saved file or a folder to avoid. When an action finishes, keyboard focus returns to its button, or to the report text if that action is no longer available. That control also carries the outcome as its description, so screen readers read it until focus moves on.
 2. If someone will need the original later, use **Protect Original...** before the first redaction. Choose a private recovery directory and confirm a strong, unique password of 12 to 1,024 characters. If the two entries differ or the password is too short, the prompt asks again and keeps the directory you chose. Keep that directory separate from the folder used to share the edited copy.
 3. Highlight the text to remove. **Redact Selection** replaces that occurrence with `[REDACTED]`. **Redact All Matches** applies to every exact, case-sensitive occurrence of the selected text. Review other spellings, line breaks, and alternate representations such as escaped JSON strings separately.
 4. Read the edited preview, then choose **Save Shareable Copy...**. Send `wirezap-reviewed-report.txt`. The exported UTF-8 text contains the visible replacements. A selected part of a multi-code-point character expands to the complete visible character. Editing a JSON report also produces a text file. Review all remaining text for information that could identify the subject indirectly.
@@ -83,7 +85,7 @@ Open **Report > Review and Redact Report...** and check the final text in the pr
 | **Copy PDF...** | Saves the same PDF and puts the file on the desktop clipboard. Paste it into a file manager, message or ticket field that accepts files. Keep the file in place until you paste it. |
 | **Email PDF...** | Saves `wirezap-report-draft.eml` with one PDF attachment and asks the desktop to open it. Review the attachment, choose the recipients and send from your mail client. If the draft opens read-only or has no registered mail app, use **Save PDF...** and attach the file to a new message. |
 
-The PDF is generated from the reviewed text. The original report, private recovery data and input file metadata are excluded. The email draft has a fixed subject and an empty recipient list. Once you paste a file or open the draft, the receiving application controls its copies, metadata and account activity. A desktop clipboard manager can see the local file path.
+The PDF is generated from the reviewed text. The original report, private recovery data and input file metadata are excluded. The email draft has a fixed subject and an empty recipient list. Its subject and one-line message follow the desktop language. Text outside ASCII is encoded as UTF-8 for mail clients. Once you paste a file or open the draft, the receiving application controls its copies, metadata and account activity. A desktop clipboard manager can see the local file path.
 
 Text covered by the embedded typeface and its supported scripts produces a searchable PDF. For supported mixed or complex scripts, WireZap shapes the reviewed text with fonts installed on the desktop and saves the pages as images. After saving, copying or preparing a draft, the review window tells you if it created an image-only PDF. Choose **Save Shareable Copy...** for text selection or screen-reader use with those reports. The searchable layout accepts up to 512 A4 pages. The image layout accepts up to 12 pages, 32,768 UTF-16 units in total and 4,096 per paragraph. Both have an 8 MiB output limit. WireZap refuses the export if the available fonts cannot display a character or the report exceeds a layout limit.
 
@@ -95,6 +97,8 @@ For a repeatable recipient check, export the same reviewed, short-line fixture a
 python3 tests/check_wirezap_pdf_delivery.py outgoing/wirezap-reviewed-report.txt \
     outgoing/wirezap-reviewed-report.pdf outgoing/wirezap-report-draft.eml
 ```
+
+The check expects the English draft wording. For a draft saved in another desktop language, add `--subject` and `--body` with the subject and message text shown in your mail app.
 
 ## Recover a protected original
 

@@ -25,7 +25,6 @@ import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.util.Calendar;
 import javax.swing.BorderFactory;
-import javax.swing.ImageIcon;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.UIManager;
@@ -92,20 +91,27 @@ public class AboutPanel extends JPanel {
         JLabel lblBrandLogo = new JLabel();
         JLabel lblHomepage = new ZapHtmlLabel();
 
+        String name = Constant.messages.getString("wirezap.desktop.name");
         lblDisclaimer.setText(
                 "<html><body><p>Disclaimer: You should only use this software to test "
                         + "the security of your own web application or those you are authorized to do so.  "
                         + "The authors of this product take no responsibility for any problems in relation to "
                         + "running "
-                        + PRODUCT
+                        + name
                         + " against any applications or machines.<p></body></html>");
         // lblDisclaimer.setFont(FontUtils.getFont(FontUtils.Size.smaller));
         lblDisclaimer.setName("lblDisclaimer");
         lblDisclaimer.setBackground(backgroundColor);
 
-        lblBrandLogo.setIcon(
-                new ImageIcon(AboutPanel.class.getResource("/resource/zap-by-checkmarx.png")));
+        // The WireZap wordmark and its upstream credit, as on the splash screen.
+        lblBrandLogo.setText(name);
+        lblBrandLogo.setFont(
+                FontUtils.getFont(FontUtils.getQuicksandBoldFont(), FontUtils.Size.much_larger));
         lblBrandLogo.setName("lblBrandLogo");
+        JLabel lblBasedOn = new JLabel(Constant.messages.getString("wirezap.desktop.basedon"));
+        lblBasedOn.setFont(
+                FontUtils.getFont(FontUtils.getQuicksandBoldFont(), FontUtils.Size.larger));
+        lblBasedOn.setName("lblBasedOn");
 
         lblCopyrightDetail.setText(LICENSE_DETAIL);
         // lblCopyrightDetail.setFont(FontUtils.getFont(FontUtils.Size.smaller));
@@ -135,10 +141,16 @@ public class AboutPanel extends JPanel {
         gbcBrandLogo.ipadx = 0;
         gbcBrandLogo.ipady = 0;
         gbcBrandLogo.anchor = GridBagConstraints.NORTHWEST;
-        gbcBrandLogo.insets = new Insets(2, 2, 2, 2);
+        gbcBrandLogo.insets = new Insets(2, 5, 0, 5);
+
+        GridBagConstraints gbcBasedOn = new GridBagConstraints();
+        gbcBasedOn.gridx = 1;
+        gbcBasedOn.gridy = 1;
+        gbcBasedOn.anchor = GridBagConstraints.NORTHWEST;
+        gbcBasedOn.insets = new Insets(0, 5, 4, 5);
 
         gbcVersion.gridx = 1;
-        gbcVersion.gridy = 1;
+        gbcVersion.gridy = 2;
         gbcVersion.ipadx = 0;
         gbcVersion.ipady = 0;
         gbcVersion.anchor = GridBagConstraints.NORTHWEST;
@@ -193,6 +205,7 @@ public class AboutPanel extends JPanel {
         gbcOtherCopyright.insets = new Insets(2, 5, 2, 5);
 
         this.add(lblBrandLogo, gbcBrandLogo);
+        this.add(lblBasedOn, gbcBasedOn);
         this.add(lblVersion, gbcVersion);
         this.add(lblCopyright, gbcCopyright);
         this.add(lblHomepage, gbcHomepage);

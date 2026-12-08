@@ -20,7 +20,6 @@
 package org.zaproxy.zap.extension.help;
 
 import java.util.List;
-import java.util.ResourceBundle;
 import org.parosproxy.paros.Constant;
 import org.zaproxy.zap.utils.I18N;
 
@@ -33,64 +32,72 @@ record WalkthroughStep(
         String result,
         String selection) {
 
+    private static final String PREFIX = "wirezap.walkthrough.";
+
     static List<WalkthroughStep> steps() {
         I18N messages = Constant.messages;
-        ResourceBundle copy =
-                ResourceBundle.getBundle(
-                        "org.zaproxy.zap.extension.help.Walkthrough", messages.getLocal());
         String tools = messages.getString("menu.tools");
         String options = messages.getString("menu.tools.options");
-        String settings = tools + " > " + options;
+        String settings = path(tools, options);
         String report = messages.getString("menu.report");
         String review = messages.getString("wirezap.reportreview.title");
         // The practice desktop includes the bundled Call Home add-on even if it was uninstalled.
-        String privacyPanel = label(messages, copy, "callhome.optionspanel.name");
-        String telemetry = label(messages, copy, "callhome.optionspanel.label.telenabled");
+        String privacyPanel = label(messages, "callhome.optionspanel.name", "callhome.name");
+        String telemetry =
+                label(messages, "callhome.optionspanel.label.telenabled", "callhome.telemetry");
 
         return List.of(
-                step(copy, "options", tools, options),
+                step(messages, "options", tools, options),
                 step(
-                        copy,
+                        messages,
                         "appearance",
-                        settings + " > " + messages.getString("view.options.title"),
+                        path(settings, messages.getString("view.options.title")),
                         messages.getString("view.options.label.lookandfeel").strip()),
-                step(copy, "privacy", settings + " > " + privacyPanel, telemetry),
+                step(messages, "privacy", path(settings, privacyPanel), telemetry),
                 step(
-                        copy,
+                        messages,
                         "history",
                         messages.getString("history.panel.title"),
                         messages.getString("history.filter.button.filter")),
-                step(copy, "report", copy.getString("menubar"), report),
-                step(copy, "summary", report, messages.getString("wirezap.alertsummary.menu")),
-                step(copy, "review", report, messages.getString("wirezap.reportreview.menu")),
-                reviewStep(copy, messages, review, "open"),
-                reviewStep(copy, messages, review, "protect"),
-                reviewStep(copy, messages, review, "redact"),
-                reviewStep(copy, messages, review, "redactall"),
-                reviewStep(copy, messages, review, "save"),
-                reviewStep(copy, messages, review, "savepdf"),
-                reviewStep(copy, messages, review, "copypdf"),
-                reviewStep(copy, messages, review, "emailpdf"),
-                reviewStep(copy, messages, review, "recover"));
+                step(messages, "report", messages.getString(PREFIX + "menubar"), report),
+                step(messages, "summary", report, messages.getString("wirezap.alertsummary.menu")),
+                step(messages, "review", report, messages.getString("wirezap.reportreview.menu")),
+                reviewStep(messages, review, "open"),
+                reviewStep(messages, review, "protect"),
+                reviewStep(messages, review, "redact"),
+                reviewStep(messages, review, "redactall"),
+                reviewStep(messages, review, "save"),
+                reviewStep(messages, review, "savepdf"),
+                reviewStep(messages, review, "copypdf"),
+                reviewStep(messages, review, "emailpdf"),
+                reviewStep(messages, review, "recover"));
     }
 
-    private static String label(I18N messages, ResourceBundle copy, String key) {
-        return messages.containsKey(key) ? messages.getString(key) : copy.getString(key);
+    /** Joins a menu path with the translated separator and order. */
+    static String path(String parent, String child) {
+        return Constant.messages.getString(PREFIX + "path", parent, child);
     }
 
-    private static WalkthroughStep reviewStep(
-            ResourceBundle copy, I18N messages, String location, String id) {
-        return step(copy, id, location, messages.getString("wirezap.reportreview." + id));
+    private static String label(I18N messages, String addOnKey, String fallback) {
+        return messages.containsKey(addOnKey)
+                ? messages.getString(addOnKey)
+                : messages.getString(PREFIX + fallback);
     }
 
-    private static WalkthroughStep step(
-            ResourceBundle copy, String id, String location, String control) {
+    private static WalkthroughStep reviewStep(I18N messages, String location, String id) {
+        return step(messages, id, location, messages.getString("wirezap.reportreview." + id));
+    }
+
+    private static WalkthroughStep step(I18N messages, String id, String location, String control) {
+        String key = PREFIX + "step." + id + ".";
         return new WalkthroughStep(
                 location,
                 control,
-                copy.getString(id + ".instruction"),
-                copy.getString(id + ".preview"),
-                copy.getString(id + ".result"),
-                copy.containsKey(id + ".selection") ? copy.getString(id + ".selection") : "");
+                messages.getString(key + "instruction"),
+                messages.getString(key + "preview"),
+                messages.getString(key + "result"),
+                messages.containsKey(key + "selection")
+                        ? messages.getString(key + "selection")
+                        : "");
     }
 }

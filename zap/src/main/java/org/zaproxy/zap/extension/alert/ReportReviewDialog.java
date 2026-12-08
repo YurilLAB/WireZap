@@ -28,6 +28,8 @@ import java.awt.Window;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
@@ -85,6 +87,16 @@ final class ReportReviewDialog extends JDialog {
     private final Predicate<Path> openDraft;
     private final Set<Path> sharedFolders = new HashSet<>();
     private final Set<Path> recoveryFolders = new HashSet<>();
+    private final FocusAdapter announcementReader =
+            new FocusAdapter() {
+                @Override
+                public void focusLost(FocusEvent event) {
+                    if (!event.isTemporary()) {
+                        clearAnnouncement();
+                    }
+                }
+            };
+    private JComponent announced;
     private boolean originalProtected;
     private boolean hasReport;
     private boolean imported;
@@ -141,6 +153,7 @@ final class ReportReviewDialog extends JDialog {
         bottom.add(editActions, BorderLayout.CENTER);
         bottom.add(footer, BorderLayout.PAGE_END);
         status.setName("wirezap.reportreview.status");
+        status.getAccessibleContext().setAccessibleName(msg("statusname"));
         getRootPane()
                 .registerKeyboardAction(
                         event -> closeReview(),
@@ -282,6 +295,7 @@ final class ReportReviewDialog extends JDialog {
             char[] secret = password(false);
             if (secret != null) {
                 runTask(
+                        recover,
                         () -> {
                             try {
                                 return ReportReviewFiles.readRecovery(file, secret);
@@ -295,8 +309,9 @@ final class ReportReviewDialog extends JDialog {
                         },
                         "unlockfailed");
             }
-        } else if (!dirty || confirm("discard", "open")) {
+        } else if (!dirty || confirm("discard", "opentitle")) {
             runTask(
+                    open,
                     () -> ReportReviewFiles.readText(file),
                     value -> {
                         load(value, "opened");
@@ -347,6 +362,7 @@ final class ReportReviewDialog extends JDialog {
         }
         String before = text.getText();
         runTask(
+                allMatches ? redactAll : redact,
                 () -> {
                     String after = ReportTextRedaction.apply(before, start, end, allMatches);
                     return after.getBytes(StandardCharsets.UTF_8).length
@@ -385,7 +401,17 @@ final class ReportReviewDialog extends JDialog {
             return;
         }
         String visible = text.getText();
+        JButton origin =
+                switch (format) {
+                    case TEXT -> save;
+                    case PDF -> savePdf;
+                    case COPY_PDF -> copyPdf;
+                    case EMAIL_DRAFT -> emailPdf;
+                };
+        var draft =
+                format == Export.EMAIL_DRAFT ? ReportReviewFiles.DraftText.fromMessages() : null;
         runTask(
+                origin,
                 () -> {
                     checkSeparate(directory, recoveryFolders);
                     return switch (format) {
@@ -395,7 +421,7 @@ final class ReportReviewDialog extends JDialog {
                                     directory.resolve(ReportReviewFiles.SHARE_NAME), false);
                         }
                         case PDF, COPY_PDF, EMAIL_DRAFT -> ReportReviewFiles.savePdfForSharing(
-                                directory, visible, format == Export.EMAIL_DRAFT);
+                                directory, visible, draft);
                     };
                 },
                 saved -> {
@@ -413,6 +439,7 @@ final class ReportReviewDialog extends JDialog {
                             }
                         }
                         case EMAIL_DRAFT -> runTask(
+                                origin,
                                 () -> openDraft.test(saved.path()),
                                 opened ->
                                         showExportStatus(
@@ -443,6 +470,7 @@ final class ReportReviewDialog extends JDialog {
         }
         String original = text.getText();
         runTask(
+                protect,
                 () -> {
                     try {
                         checkSeparate(directory, sharedFolders);
@@ -513,7 +541,8 @@ final class ReportReviewDialog extends JDialog {
                     };
             prompt.setComponentOrientation(getComponentOrientation());
             try {
-                var dialog = prompt.createDialog(this, msg(creating ? "protect" : "openrecovery"));
+                var dialog =
+                        prompt.createDialog(this, msg(creating ? "protecttitle" : "openrecovery"));
                 dialog.setVisible(true);
                 dialog.dispose();
                 if (!Integer.valueOf(JOptionPane.OK_OPTION).equals(prompt.getValue())) {
@@ -540,8 +569,15 @@ final class ReportReviewDialog extends JDialog {
         }
     }
 
-    private <T> void runTask(Callable<T> operation, Consumer<T> success, String failure) {
+    /**
+     * Runs a file operation off the event thread. Disabling the actions moves keyboard focus away,
+     * so it returns to {@code origin} afterwards, or to the review text if that action is no longer
+     * available.
+     */
+    private <T> void runTask(
+            JComponent origin, Callable<T> operation, Consumer<T> success, String failure) {
         busy = true;
+        clearAnnouncement();
         status.setText(msg("working"));
         refreshActions();
         new SwingWorker<T, Void>() {
@@ -575,8 +611,42 @@ final class ReportReviewDialog extends JDialog {
                     }
                     status.setText(msg(message));
                 }
+                // A successful email export starts a second task that reports the outcome.
+                if (!busy && isDisplayable()) {
+                    JComponent target =
+                            origin.isEnabled() && origin.isShowing() && origin.isFocusable()
+                                    ? origin
+                                    : text;
+                    target.requestFocusInWindow();
+                    announce(target, status.getText());
+                }
             }
         }.execute();
+    }
+
+    /**
+     * Swing has no live regions. Screen readers speak a description change on the focused control
+     * and read the description when a control gains focus, so the outcome stays there until focus
+     * moves on.
+     */
+    private void announce(JComponent target, String message) {
+        clearAnnouncement();
+        if (message.isBlank()) {
+            return;
+        }
+        announced = target;
+        target.getAccessibleContext().setAccessibleDescription(message);
+        target.addFocusListener(announcementReader);
+    }
+
+    private void clearAnnouncement() {
+        if (announced != null) {
+            announced.removeFocusListener(announcementReader);
+            // The dialog's controls have no description of their own; buttons fall back to
+            // their tooltip.
+            announced.getAccessibleContext().setAccessibleDescription(null);
+            announced = null;
+        }
     }
 
     private static final class ReviewArea extends JTextArea {

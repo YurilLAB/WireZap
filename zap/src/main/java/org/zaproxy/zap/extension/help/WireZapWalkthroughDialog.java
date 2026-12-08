@@ -146,6 +146,7 @@ final class WireZapWalkthroughDialog extends JDialog {
         var footer = new JPanel(new BorderLayout());
         var hint = text("hint");
         hint.setText(msg("hint"));
+        getAccessibleContext().setAccessibleDescription(msg("hint"));
         footer.add(hint, BorderLayout.PAGE_START);
         var navigation = new JPanel(new WrapLayout(FlowLayout.TRAILING));
         navigation.addComponentListener(
@@ -207,6 +208,8 @@ final class WireZapWalkthroughDialog extends JDialog {
         var area = new JTextArea();
         area.setName("wirezap.walkthrough." + name);
         area.setEditable(false);
+        // Keep Tab on the controls. The focused practice button describes this text.
+        area.setFocusable(false);
         area.setLineWrap(true);
         area.setWrapStyleWord(true);
         area.setBorder(null);
@@ -261,7 +264,13 @@ final class WireZapWalkthroughDialog extends JDialog {
         action.setToolTipText(step.control());
         action.getAccessibleContext()
                 .setAccessibleDescription(
-                        progress.getText() + ". " + step.location() + ". " + step.instruction());
+                        Constant.messages.getString(
+                                "wirezap.walkthrough.description",
+                                progress.getText(),
+                                step.location(),
+                                step.instruction(),
+                                caption,
+                                step.preview()));
         action.setEnabled(true);
         back.setEnabled(index > 0);
         boolean last = index == steps.size() - 1;
@@ -293,7 +302,8 @@ final class WireZapWalkthroughDialog extends JDialog {
                                         action.getText(),
                                         step.control())
                                 : step.control());
-        String path = compact ? step.location() + " > " + step.control() : step.location();
+        String path =
+                compact ? WalkthroughStep.path(step.location(), step.control()) : step.location();
         if (!path.equals(location.getText())) {
             location.setText(path);
         }

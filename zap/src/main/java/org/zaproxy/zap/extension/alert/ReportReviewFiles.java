@@ -45,9 +45,11 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.EnumSet;
 import java.util.Locale;
+import java.util.StringJoiner;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import org.parosproxy.paros.Constant;
 
 /** File boundary between inert review text, recipient copies, and private encrypted originals. */
 final class ReportReviewFiles {
@@ -57,6 +59,7 @@ final class ReportReviewFiles {
     static final String DRAFT_NAME = "wirezap-report-draft.eml";
     static final String RECOVERY_NAME = "wirezap-private-recovery.wzr";
     private static final String STAGING_NAME = ".wirezap-review.pending";
+    private static final String BOUNDARY = "wirezap-reviewed-attachment";
     private static final FileTime NEUTRAL_TIME = FileTime.fromMillis(315532800000L);
 
     private ReportReviewFiles() {}
@@ -217,36 +220,62 @@ final class ReportReviewFiles {
 
     record SavedReport(Path path, boolean imageOnly) {}
 
+    /** The translated wording of an email draft. Only the attachment carries report data. */
+    record DraftText(String subject, String body) {
+        DraftText {
+            subject = singleLine(subject);
+            body = singleLine(body);
+            if (subject.isEmpty() || body.isEmpty()) {
+                throw new IllegalArgumentException("The draft subject and body are required.");
+            }
+        }
+
+        static DraftText fromMessages() {
+            return new DraftText(
+                    Constant.messages.getString("wirezap.reportreview.draftsubject"),
+                    Constant.messages.getString("wirezap.reportreview.draftbody"));
+        }
+
+        private static String singleLine(String value) {
+            // A translation cannot add headers or MIME parts with line breaks or controls.
+            return value.replaceAll("[\\p{Cc}\\p{Zl}\\p{Zp}]+", " ").strip();
+        }
+    }
+
     static Path savePdf(Path directory, String visibleText) throws IOException {
-        return savePdfForSharing(directory, visibleText, false).path();
+        return savePdfForSharing(directory, visibleText, null).path();
     }
 
-    static Path saveEmailDraft(Path directory, String visibleText) throws IOException {
-        return savePdfForSharing(directory, visibleText, true).path();
+    static Path saveEmailDraft(Path directory, String visibleText, DraftText text)
+            throws IOException {
+        return savePdfForSharing(directory, visibleText, text).path();
     }
 
-    static SavedReport savePdfForSharing(Path directory, String visibleText, boolean asDraft)
+    /** Saves the reviewed PDF, or an unsent draft that attaches it when {@code draft} is set. */
+    static SavedReport savePdfForSharing(Path directory, String visibleText, DraftText draft)
             throws IOException {
         var pdf = ReportReviewPdf.renderWithLayout(visibleText);
         Path path =
-                asDraft
-                        ? publish(directory, DRAFT_NAME, emailDraft(pdf.bytes()))
+                draft != null
+                        ? publish(directory, DRAFT_NAME, emailDraft(pdf.bytes(), draft))
                         : publish(directory, PDF_NAME, pdf.bytes());
         return new SavedReport(path, pdf.imageOnly());
     }
 
-    private static byte[] emailDraft(byte[] pdf) {
-        // All message headers and filenames are fixed. Only the attachment carries report data.
-        String boundary = "wirezap-reviewed-attachment";
+    private static byte[] emailDraft(byte[] pdf, DraftText text) {
+        // Headers and filenames are fixed apart from the translated subject and body.
+        String boundary = BOUNDARY;
         String headers =
-                "X-Unsent: 1\r\nSubject: Reviewed report\r\nMIME-Version: 1.0\r\n"
+                "X-Unsent: 1\r\nSubject: "
+                        + headerText(text.subject())
+                        + "\r\nMIME-Version: 1.0\r\n"
                         + "Content-Type: multipart/mixed; boundary=\""
                         + boundary
                         + "\"\r\n\r\n"
                         + "--"
                         + boundary
-                        + "\r\nContent-Type: text/plain; charset=us-ascii\r\n\r\n"
-                        + "The reviewed report is attached.\r\n"
+                        + "\r\n"
+                        + textPart(text.body())
                         + "--"
                         + boundary
                         + "\r\nContent-Type: application/pdf\r\n"
@@ -262,6 +291,57 @@ final class ReportReviewFiles {
                 .put(encoded)
                 .put(footer)
                 .array();
+    }
+
+    private static boolean plainAscii(String value, int maxLength) {
+        return value.length() <= maxLength
+                && value.chars().allMatch(c -> c >= 0x20 && c <= 0x7e)
+                && !value.contains("=?");
+    }
+
+    /** Keeps an ASCII subject readable and encodes any other as RFC 2047 UTF-8 words. */
+    static String headerText(String value) {
+        // "Subject: " plus the text stays within the recommended 78-character line.
+        if (plainAscii(value, 69)) {
+            return value;
+        }
+        var words = new StringJoiner("\r\n ");
+        var chunk = new StringBuilder();
+        int size = 0;
+        for (int i = 0; i < value.length(); ) {
+            int point = value.codePointAt(i);
+            int bytes = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+            // 42 bytes encode to 56 Base64 characters, so "Subject: " and the first 68-character
+            // word fit in 78 characters, as does each folded word.
+            if (size + bytes > 42) {
+                words.add(encodedWord(chunk));
+                chunk.setLength(0);
+                size = 0;
+            }
+            chunk.appendCodePoint(point);
+            size += bytes;
+            i += Character.charCount(point);
+        }
+        words.add(encodedWord(chunk));
+        return words.toString();
+    }
+
+    private static String encodedWord(CharSequence text) {
+        return "=?UTF-8?B?"
+                + Base64.getEncoder()
+                        .encodeToString(text.toString().getBytes(StandardCharsets.UTF_8))
+                + "?=";
+    }
+
+    private static String textPart(String body) {
+        // Base64 also keeps a body that contains the boundary from closing a MIME part.
+        if (plainAscii(body, 998) && !body.contains(BOUNDARY)) {
+            return "Content-Type: text/plain; charset=us-ascii\r\n\r\n" + body + "\r\n";
+        }
+        return "Content-Type: text/plain; charset=utf-8\r\n"
+                + "Content-Transfer-Encoding: base64\r\n\r\n"
+                + Base64.getMimeEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8))
+                + "\r\n";
     }
 
     static void writeSummary(Path directory, String text) throws IOException {

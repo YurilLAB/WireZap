@@ -9,8 +9,7 @@ on:
       - 'zap/zap.gradle.kts'
       - 'buildSrc/src/main/kotlin/org/zaproxy/zap/test.gradle.kts'
       - 'zap/src/main/java/org/zaproxy/zap/extension/help/*.java'
-      - 'zap/src/main/resources/org/zaproxy/zap/extension/help/Walkthrough*'
-      - 'zap/src/main/dist/lang/Messages.properties'
+      - 'zap/src/main/resources/org/zaproxy/zap/resources/Messages.properties'
       - 'zap/src/testGui/java/org/zaproxy/testutils/*.java'
       - 'zap/src/testGui/java/org/zaproxy/zap/extension/help/*.java'
       - 'zap/src/main/java/org/zaproxy/zap/extension/alert/Report*.java'
@@ -90,8 +89,21 @@ jobs:
           folder="$WIREZAP_REPORT_FIXTURE"
           python tests/check_wirezap_pdf_delivery.py "$folder/reviewed.txt" \
             "$folder/Case ü & 1/wirezap-reviewed-report.pdf" "$folder/drafts/wirezap-report-draft.eml"
+          # Pass the translated wording without the shell, so it reaches Python unchanged.
+          python - "$folder" <<'PY'
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          folder = Path(sys.argv[1])
+          subject, body = (folder / "drafts-translated" / "draft-text.txt").read_text(encoding="utf-8").splitlines()
+          subprocess.run([sys.executable, "tests/check_wirezap_pdf_delivery.py", str(folder / "reviewed.txt"),
+                          str(next(folder.glob("Case*/wirezap-reviewed-report.pdf"))),
+                          str(folder / "drafts-translated" / "wirezap-report-draft.eml"),
+                          "--subject", subject, "--body", body], check=True)
+          PY
           {
-            echo 'The PDF and saved email draft passed the independent recipient check.'
+            echo 'The PDF and the English and translated email drafts passed the independent recipient check.'
             echo 'Annotated PDF and draft checks passed for NTFS alternate data streams.'
             cat "$folder/clipboard.txt"
             echo 'Mail-client rendering and delivery require separate live checks.'

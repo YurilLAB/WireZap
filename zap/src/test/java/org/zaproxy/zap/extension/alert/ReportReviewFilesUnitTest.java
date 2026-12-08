@@ -41,6 +41,7 @@ import java.nio.file.attribute.UserDefinedFileAttributeView;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -50,8 +51,13 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.parosproxy.paros.Constant;
+import org.zaproxy.zap.utils.I18N;
 
 class ReportReviewFilesUnitTest {
+    private static final ReportReviewFiles.DraftText ENGLISH =
+            new ReportReviewFiles.DraftText("Reviewed report", "The reviewed report is attached.");
+
     @TempDir Path root;
 
     @Test
@@ -142,8 +148,8 @@ class ReportReviewFilesUnitTest {
         Path pdf = ReportReviewFiles.savePdf(root, visible);
         byte[] expected = Files.readAllBytes(pdf);
         assertEquals(pdf, ReportReviewFiles.savePdf(root, visible));
-        Path draft = ReportReviewFiles.saveEmailDraft(root, visible);
-        assertEquals(draft, ReportReviewFiles.saveEmailDraft(root, visible));
+        Path draft = ReportReviewFiles.saveEmailDraft(root, visible, ENGLISH);
+        assertEquals(draft, ReportReviewFiles.saveEmailDraft(root, visible, ENGLISH));
         String message = Files.readString(draft, StandardCharsets.US_ASCII);
         assertFalse(message.contains("private@example.invalid"));
         assertFalse(message.contains(root.toString()));
@@ -155,7 +161,7 @@ class ReportReviewFilesUnitTest {
 
         assertThrows(
                 FileAlreadyExistsException.class,
-                () -> ReportReviewFiles.saveEmailDraft(root, "Changed"));
+                () -> ReportReviewFiles.saveEmailDraft(root, "Changed", ENGLISH));
         assertThrows(
                 FileAlreadyExistsException.class, () -> ReportReviewFiles.savePdf(root, "Changed"));
         assertArrayEquals(expected, Files.readAllBytes(pdf));
@@ -169,6 +175,99 @@ class ReportReviewFilesUnitTest {
     }
 
     @Test
+    void englishMessagesMatchTheRecipientCheckWording() {
+        var previous = Constant.messages;
+        try {
+            Constant.messages = new I18N(Locale.ENGLISH);
+            assertEquals(ENGLISH, ReportReviewFiles.DraftText.fromMessages());
+        } finally {
+            Constant.messages = previous;
+        }
+    }
+
+    @Test
+    void englishDraftKeepsItsPlainAsciiSubjectAndBody() throws Exception {
+        Path draft = ReportReviewFiles.saveEmailDraft(root, "Public report", ENGLISH);
+        String message = Files.readString(draft, StandardCharsets.US_ASCII);
+        assertTrue(
+                message.startsWith(
+                        "X-Unsent: 1\r\nSubject: Reviewed report\r\nMIME-Version: 1.0\r\n"
+                                + "Content-Type: multipart/mixed;"
+                                + " boundary=\"wirezap-reviewed-attachment\"\r\n\r\n"
+                                + "--wirezap-reviewed-attachment\r\n"
+                                + "Content-Type: text/plain; charset=us-ascii\r\n\r\n"
+                                + "The reviewed report is attached.\r\n"
+                                + "--wirezap-reviewed-attachment\r\n"
+                                + "Content-Type: application/pdf\r\n"),
+                message);
+    }
+
+    @Test
+    void translatedDraftEncodesItsSubjectAndBodyAsUtf8() throws Exception {
+        String subject = "Rapport relu — 審查報告 ✅ " + "é".repeat(40);
+        String body = "Le rapport relu est joint. Ελέγξτε το συνημμένο.";
+        Path draft =
+                ReportReviewFiles.saveEmailDraft(
+                        root, "Public report", new ReportReviewFiles.DraftText(subject, body));
+        byte[] raw = Files.readAllBytes(draft);
+        for (byte value : raw) {
+            assertTrue(value >= 0, "The draft must be 7-bit ASCII");
+        }
+        String message = new String(raw, StandardCharsets.US_ASCII);
+        String headers = message.substring(0, message.indexOf("\r\n\r\n"));
+        for (String line : headers.split("\r\n")) {
+            assertTrue(line.length() <= 78, line);
+        }
+        String folded =
+                headers.substring(headers.indexOf("Subject: ") + 9, headers.indexOf("\r\nMIME-"));
+        var decoded = new StringBuilder();
+        for (String word : folded.split("\r\n ")) {
+            assertTrue(word.length() <= 75, word);
+            assertTrue(word.startsWith("=?UTF-8?B?") && word.endsWith("?="), word);
+            decoded.append(
+                    new String(
+                            Base64.getDecoder().decode(word.substring(10, word.length() - 2)),
+                            StandardCharsets.UTF_8));
+        }
+        assertEquals(subject, decoded.toString());
+        String marker =
+                "Content-Type: text/plain; charset=utf-8\r\n"
+                        + "Content-Transfer-Encoding: base64\r\n\r\n";
+        int start = message.indexOf(marker) + marker.length();
+        String encodedBody = message.substring(start, message.indexOf("\r\n--", start));
+        assertEquals(
+                body,
+                new String(Base64.getMimeDecoder().decode(encodedBody), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void draftTextCannotAddHeadersOrPartsAndMustNotBeBlank() throws Exception {
+        var text =
+                new ReportReviewFiles.DraftText(
+                        "Report\r\nBcc: someone@example.invalid",
+                        "--wirezap-reviewed-attachment--\r\nAttached.\u2028Done");
+        assertEquals("Report Bcc: someone@example.invalid", text.subject());
+        assertEquals("--wirezap-reviewed-attachment-- Attached. Done", text.body());
+        String message =
+                Files.readString(
+                        ReportReviewFiles.saveEmailDraft(root, "Public report", text),
+                        StandardCharsets.US_ASCII);
+        assertFalse(message.contains("\r\nBcc:"));
+        // Only the draft's own delimiters start a line: two parts and the closing delimiter.
+        assertEquals(
+                3,
+                message.lines().filter(line -> line.startsWith("--wirezap-reviewed-")).count(),
+                message);
+        assertTrue(message.contains("charset=utf-8\r\nContent-Transfer-Encoding: base64"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new ReportReviewFiles.DraftText(" \r\n", "Attached."));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new ReportReviewFiles.DraftText("Report", "\t"));
+    }
+
+    @Test
     void pdfAndDraftDestinationsAreIncompatibleWithRecoveryInEitherOrder() throws Exception {
         Path privateFolder = Files.createDirectory(root.resolve("private"));
         Files.writeString(privateFolder.resolve(ReportReviewFiles.RECOVERY_NAME), "private");
@@ -177,7 +276,7 @@ class ReportReviewFilesUnitTest {
                 () -> ReportReviewFiles.savePdf(privateFolder, "report"));
         assertThrows(
                 ReportReviewFiles.MixedFoldersException.class,
-                () -> ReportReviewFiles.saveEmailDraft(privateFolder, "report"));
+                () -> ReportReviewFiles.saveEmailDraft(privateFolder, "report", ENGLISH));
         assertThrows(
                 ReportReviewFiles.MixedFoldersException.class,
                 () -> ReportReviewFiles.writeShare(privateFolder, "report"));

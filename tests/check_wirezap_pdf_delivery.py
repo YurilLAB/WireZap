@@ -6,7 +6,8 @@ Use Python 3 with pypdf installed. From the repo root, for example:
         outgoing/wirezap-reviewed-report.pdf drafts/wirezap-report-draft.eml
 
 Use the reviewed UTF-8 text from the same snapshot. Choose short lines without
-tabs or line wrapping. This check compares nonblank rows and ignores outer
+tabs or line wrapping. For a draft saved in another language, pass its subject
+and body text with --subject and --body. This check compares nonblank rows and ignores outer
 whitespace. It checks a locally generated fixture, not arbitrary third-party
 PDFs, image-based exports or the appearance of the rendered pages.
 """
@@ -19,6 +20,8 @@ from pathlib import Path
 import sys
 
 PDF_NAME = "wirezap-reviewed-report.pdf"
+DRAFT_SUBJECT = "Reviewed report"
+DRAFT_BODY = "The reviewed report is attached."
 MESSAGE_HEADERS = {"x-unsent", "subject", "mime-version", "content-type"}
 RESTRICTED_KEYS = {
     "/A", "/AA", "/AF", "/AcroForm", "/Annots", "/EF", "/EmbeddedFiles", "/Info", "/JavaScript", "/JS",
@@ -41,13 +44,13 @@ def read_fixture(path, limit):
     return data
 
 
-def check_message(raw, pdf):
+def check_message(raw, pdf, subject=DRAFT_SUBJECT, body_text=DRAFT_BODY):
     message = BytesParser(policy=policy.default).parsebytes(raw)
     headers = [name.lower() for name in message.keys()]
     require(len(headers) == len(MESSAGE_HEADERS) and set(headers) == MESSAGE_HEADERS,
             "The draft contains missing, duplicate or unexpected message headers.")
     require(message["X-Unsent"] == "1" and message["MIME-Version"] == "1.0"
-            and message["Subject"] == "Reviewed report"
+            and message["Subject"] == subject
             and message.get_params() == [("multipart/mixed", ""), ("boundary", "wirezap-reviewed-attachment")]
             and not message.preamble and not message.epilogue,
             "Expected an unsent draft with a multipart body.")
@@ -55,9 +58,13 @@ def check_message(raw, pdf):
     require(len(parts) == 3 and not any(part.defects for part in parts),
             "The draft contains malformed or unexpected MIME parts.")
     _, body, attachment = parts
-    require([key.lower() for key in body.keys()] == ["content-type"]
-            and body.get_params() == [("text/plain", ""), ("charset", "us-ascii")]
-            and body.get_content().strip() == "The reviewed report is attached.",
+    # ASCII wording is sent as is. Other text is UTF-8 in Base64.
+    plain = ([key.lower() for key in body.keys()] == ["content-type"]
+             and body.get_params() == [("text/plain", ""), ("charset", "us-ascii")])
+    encoded = ([key.lower() for key in body.keys()] == ["content-type", "content-transfer-encoding"]
+               and body.get_params() == [("text/plain", ""), ("charset", "utf-8")]
+               and body["Content-Transfer-Encoding"].lower() == "base64")
+    require((plain or encoded) and body.get_content().strip() == body_text,
             "Unexpected draft body.")
     attachment_headers = [name.lower() for name in attachment.keys()]
     require(len(attachment_headers) == 3
@@ -109,6 +116,8 @@ def main():
     parser.add_argument("reviewed", type=Path, help="UTF-8 reviewed text from the same snapshot")
     parser.add_argument("pdf", type=Path, help="PDF from the desktop Save PDF action")
     parser.add_argument("draft", type=Path, help="local message from the desktop Email PDF action")
+    parser.add_argument("--subject", default=DRAFT_SUBJECT, help="expected draft subject")
+    parser.add_argument("--body", default=DRAFT_BODY, help="expected draft body text")
     args = parser.parse_args()
     try:
         from pypdf import PdfReader
@@ -118,7 +127,7 @@ def main():
     try:
         pdf = read_fixture(args.pdf, 16 * 1024 * 1024)
         expected = read_fixture(args.reviewed, 1024 * 1024).decode("utf-8")
-        check_message(read_fixture(args.draft, 24 * 1024 * 1024), pdf)
+        check_message(read_fixture(args.draft, 24 * 1024 * 1024), pdf, args.subject, args.body)
         require(pdf.rstrip(b"\r\n").endswith(b"%%EOF"), "Unexpected data after the PDF document.")
         reader = PdfReader(BytesIO(pdf), strict=True)
         require(not reader.is_encrypted and reader.metadata is None and reader.xmp_metadata is None,

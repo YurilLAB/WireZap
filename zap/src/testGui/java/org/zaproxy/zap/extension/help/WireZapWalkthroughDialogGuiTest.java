@@ -165,6 +165,41 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
     }
 
     @Test
+    void tabMovesBetweenControlsWhileTheFocusedButtonDescribesTheReadOnlyText() {
+        for (String key : new String[] {"location", "instruction", "preview", "hint"}) {
+            var area = guide.textBox(ID + key).target();
+            assertFalse(executeInEdt(area::isFocusable), key);
+        }
+        var step = WalkthroughStep.steps().get(0);
+        assertEquals(
+                "Step 1 of 16. "
+                        + step.location()
+                        + ". "
+                        + step.instruction()
+                        + " Sample preview: "
+                        + step.preview(),
+                executeInEdt(
+                        () -> button("action").getAccessibleContext().getAccessibleDescription()));
+        assertEquals(
+                "Practice with the sample controls, or choose Next to continue.",
+                executeInEdt(
+                        () -> guide.target().getAccessibleContext().getAccessibleDescription()));
+
+        guide.button(ID + "action").focus().pressAndReleaseKeys(KeyEvent.VK_TAB);
+        robot().waitForIdle();
+        guide.button(ID + "close").requireFocused();
+        guide.button(ID + "action").focus();
+        robot().pressKey(KeyEvent.VK_SHIFT);
+        try {
+            robot().pressAndReleaseKeys(KeyEvent.VK_TAB);
+        } finally {
+            robot().releaseKey(KeyEvent.VK_SHIFT);
+        }
+        robot().waitForIdle();
+        guide.comboBox(ID + "picker").requireFocused();
+    }
+
+    @Test
     void reopeningStartsAtStepOneWithFreshPracticeAndAccessibilityState() {
         var steps = WalkthroughStep.steps();
         click("next");

@@ -22,12 +22,14 @@ package org.parosproxy.paros.extension.history;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.withSettings;
 
 import java.util.Locale;
+import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
 import org.apache.commons.httpclient.URI;
 import org.junit.jupiter.api.BeforeEach;
@@ -73,6 +75,54 @@ class HistoryTableUnitTest extends WithConfigsTest {
                     assertEquals(
                             Constant.messages.getString("history.view.empty.description"),
                             context.getAccessibleDescription());
+                });
+    }
+
+    @Test
+    void emptyHintFloatsOverTheTableBodyAndOnlyWhileTheTableIsEmpty() throws Exception {
+        SwingUtilities.invokeAndWait(
+                () -> {
+                    var table = new HistoryTable();
+                    var layer = table.withEmptyMessage(new JScrollPane(table));
+                    var hint = table.getEmptyMessage();
+                    var glass = layer.getGlassPane();
+                    layer.setSize(600, 400);
+                    layer.doLayout();
+
+                    assertSame(glass, hint.getParent());
+                    assertTrue(glass.isVisible());
+                    // A layer that shows overlapping children must not use optimized drawing.
+                    assertFalse(layer.isOptimizedDrawingEnabled());
+                    var insets = layer.getView().getInsets();
+                    int top = insets.top + table.getTableHeader().getPreferredSize().height;
+                    var bounds = hint.getBounds();
+                    assertTrue(bounds.y >= top, bounds + " overlaps the column headers");
+                    assertEquals(
+                            (top + 400 - insets.bottom) / 2.0,
+                            bounds.getCenterY(),
+                            1.0,
+                            bounds.toString());
+                    assertEquals(300, bounds.getCenterX(), 1.0, bounds.toString());
+                    // Clicks reach the table everywhere except on the hint itself.
+                    assertFalse(glass.contains(5, 395));
+                    assertTrue(
+                            glass.contains((int) bounds.getCenterX(), (int) bounds.getCenterY()));
+
+                    // A larger header font moves the hint down on the next layout.
+                    var header = table.getTableHeader();
+                    header.setFont(header.getFont().deriveFont(header.getFont().getSize2D() * 3));
+                    layer.doLayout();
+                    int largerTop = insets.top + header.getPreferredSize().height;
+                    assertTrue(largerTop > top);
+                    assertTrue(hint.getY() >= largerTop, hint.getBounds().toString());
+
+                    var model = (HistoryTableModel) table.getModel();
+                    model.addEntry(new DefaultHistoryReferencesTableEntry(request(), columns()));
+                    assertFalse(glass.isVisible());
+                    assertFalse(
+                            glass.contains((int) bounds.getCenterX(), (int) bounds.getCenterY()));
+                    model.clear();
+                    assertTrue(glass.isVisible());
                 });
     }
 

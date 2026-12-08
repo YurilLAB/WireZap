@@ -29,19 +29,23 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.awt.Component;
 import java.awt.Toolkit;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
+import java.awt.event.FocusEvent;
 import java.awt.event.KeyEvent;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import javax.accessibility.AccessibleContext;
+import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JPasswordField;
 import javax.swing.JTextArea;
@@ -457,6 +461,7 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                     chooser.approveSelection();
                 });
         var prompt = findOptionPane().using(robot());
+        assertEquals("Protect Original", titleOf(prompt.target()));
         prompt.textBox("wirezap.reportreview.password").requireFocused();
         robot().enterText("recovery-passphrase");
         prompt.textBox("wirezap.reportreview.confirm").focus();
@@ -482,6 +487,114 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                         directory.resolve(ReportReviewFiles.RECOVERY_NAME),
                         "recovery-passphrase".toCharArray()));
         review.button(withText("Protect Original...")).requireDisabled();
+        // Protect Original is no longer available, so the review text takes focus and the outcome.
+        awaitFocusAndAnnouncement(
+                text.target(),
+                "Encrypted original saved. Keep the recovery file and password separate from"
+                        + " the shareable copy.");
+    }
+
+    private static String titleOf(Component component) {
+        return executeInEdt(
+                () -> ((JDialog) SwingUtilities.getWindowAncestor(component)).getTitle());
+    }
+
+    private void awaitFocusAndAnnouncement(JComponent target, String message) {
+        var dialog = review.target();
+        // Xvfb has no window manager to reactivate the review after a modal closes, so check the
+        // control that receives focus whenever the review window is active.
+        Pause.pause(
+                new Condition("the control that keeps focus describes the outcome") {
+                    @Override
+                    public boolean test() {
+                        return executeInEdt(
+                                () ->
+                                        dialog.getMostRecentFocusOwner() == target
+                                                && message.equals(
+                                                        target.getAccessibleContext()
+                                                                .getAccessibleDescription()));
+                    }
+                },
+                10000);
+    }
+
+    @Test
+    void exportReturnsFocusToItsButtonAndAnnouncesTheOutcomeUntilFocusMoves(@TempDir Path directory)
+            throws Exception {
+        executeInEdt(() -> review.target().dispose());
+        // Plain text keeps the export independent of the platform's fonts.
+        showReport("Public summary");
+        var savePdf = review.button(withText("Save PDF..."));
+        String tooltip =
+                "Complex scripts may be saved as page images. Save a text copy when selectable"
+                        + " text is required.";
+        var spoken = new CopyOnWriteArrayList<Object>();
+        executeInEdt(
+                () ->
+                        savePdf.target()
+                                .getAccessibleContext()
+                                .addPropertyChangeListener(
+                                        event -> {
+                                            if (AccessibleContext.ACCESSIBLE_DESCRIPTION_PROPERTY
+                                                    .equals(event.getPropertyName())) {
+                                                spoken.add(event.getNewValue());
+                                            }
+                                        }));
+        savePdf.focus();
+        exportTo("Save PDF...", directory);
+        awaitStatus("Saved wirezap-reviewed-report.pdf.");
+        awaitFocusAndAnnouncement(savePdf.target(), "Saved wirezap-reviewed-report.pdf.");
+        assertTrue(spoken.contains("Saved wirezap-reviewed-report.pdf."), spoken.toString());
+
+        // Xvfb cannot move real focus here, and the focus manager drops a focus event for a control
+        // without focus, so deliver the events to the button's focus listeners directly.
+        executeInEdt(
+                () -> {
+                    var button = savePdf.target();
+                    for (var listener : button.getFocusListeners()) {
+                        // A temporary loss, such as switching windows, keeps the outcome.
+                        listener.focusLost(new FocusEvent(button, FocusEvent.FOCUS_LOST, true));
+                    }
+                    assertEquals(
+                            "Saved wirezap-reviewed-report.pdf.",
+                            button.getAccessibleContext().getAccessibleDescription());
+                    for (var listener : button.getFocusListeners()) {
+                        listener.focusLost(new FocusEvent(button, FocusEvent.FOCUS_LOST, false));
+                    }
+                    assertEquals(tooltip, button.getAccessibleContext().getAccessibleDescription());
+                });
+        assertNull(
+                executeInEdt(
+                        () -> text.target().getAccessibleContext().getAccessibleDescription()));
+        assertEquals(
+                "Status",
+                executeInEdt(
+                        () ->
+                                review.textBox("wirezap.reportreview.status")
+                                        .target()
+                                        .getAccessibleContext()
+                                        .getAccessibleName()));
+    }
+
+    @Test
+    void discardConfirmationBeforeOpeningAnotherReportIsTitledWithoutAnEllipsis(
+            @TempDir Path directory) throws Exception {
+        int start = SOURCE.indexOf(MARKER);
+        executeInEdt(() -> text.target().select(start, start + MARKER.length()));
+        confirmRedactAllMatches();
+        awaitReviewedText("First [REDACTED]\nSecond [REDACTED]\n");
+        Path other = Files.writeString(directory.resolve("other.txt"), "Other report");
+        activate(review.button(withText("Open Report...")));
+        var chooser = findFileChooser().using(robot()).target();
+        executeInEdt(
+                () -> {
+                    chooser.setSelectedFile(other.toFile());
+                    chooser.approveSelection();
+                });
+        var confirmation = findOptionPane().using(robot());
+        assertEquals("Open Report", titleOf(confirmation.target()));
+        confirmation.noButton().click();
+        awaitReviewedText("First [REDACTED]\nSecond [REDACTED]\n");
     }
 
     @Test

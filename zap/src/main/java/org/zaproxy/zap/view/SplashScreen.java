@@ -89,7 +89,8 @@ public class SplashScreen extends JFrame {
 
         setSize(DisplayUtils.getScaledDimension(430, 430));
         setLocationRelativeTo(null);
-        setTitle(Constant.PROGRAM_NAME_CX);
+        String name = Constant.messages.getString("wirezap.desktop.name");
+        setTitle(name);
         setIconImages(DisplayUtils.getZapIconImages());
 
         JPanel panel = new JPanel(new GridBagLayout());
@@ -106,16 +107,16 @@ public class SplashScreen extends JFrame {
         JLabel lblProgramName = new JLabel();
         JLabel lblProgramSubHead = new JLabel();
 
-        lblProgramName.setText(Constant.PROGRAM_NAME);
+        lblProgramName.setText(name);
         lblProgramName.setFont(
                 FontUtils.getFont(FontUtils.getQuicksandBoldFont(), FontUtils.Size.much_larger));
         lblProgramName.setVisible(true);
         lblProgramName.setName("lblProgramName");
 
-        lblProgramSubHead.setText(Constant.CX_BRAND_SUBHEAD);
+        lblProgramSubHead.setText(Constant.messages.getString("wirezap.desktop.basedon"));
         lblProgramSubHead.setFont(
                 FontUtils.getFont(FontUtils.getQuicksandBoldFont(), FontUtils.Size.larger));
-        lblProgramSubHead.setName("lblVersion");
+        lblProgramSubHead.setName("lblProgramSubHead");
 
         lblVersion.setText(Constant.PROGRAM_VERSION);
         lblVersion.setFont(

@@ -82,7 +82,7 @@ public class AboutDialog extends AbstractDialog {
 
         mainPanel.add(btnOk, gbcButtons);
 
-        this.setTitle(Constant.PROGRAM_NAME_CX);
+        this.setTitle(Constant.messages.getString("wirezap.desktop.name"));
         this.setContentPane(mainPanel);
         this.pack();
     }
