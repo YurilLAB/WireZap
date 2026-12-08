@@ -87,13 +87,27 @@ def _match_response(response, headers, origin):
     return body
 
 
+def reused_copy(headers):
+    """Tell whether WireZap answered a repeated crawl request with a response it had received.
+
+    The fixtures never send Age, so the field marks a stored response (RFC 9111, section 5.1).
+    A copy repeats the receipt of the origin exchange it came from.
+    """
+    ages = _field(headers, "age")
+    if not ages:
+        return False
+    if len(ages) != 1 or not ages[0].isascii() or not ages[0].isdigit():
+        raise EvidenceError("invalid_age")
+    return True
+
+
 def _grade(log, base, arrivals):
     if log["version"] != "1.2" or not isinstance(log["entries"], list):
         raise EvidenceError("invalid_har")
     receipts = {row.receipt: row for row in arrivals}
     if len(receipts) != len(arrivals):
         raise EvidenceError("duplicate_origin_receipt")
-    consumed = set()
+    consumed, copies = {}, []
     observed = {key: set() for key in ("http", "documents", "blocked", "control_arrivals", "findings")}
     missing_nosniff = set()
     for entry in log["entries"]:
@@ -119,14 +133,17 @@ def _grade(log, base, arrivals):
                 raise EvidenceError("invalid_seed", details)
             continue
         markers = _field(headers, RECEIPT_HEADER.lower())
+        if len(markers) == 1 and reused_copy(headers):
+            # Checked once every origin exchange is matched. A copy adds no evidence.
+            copies.append((request, response, headers, status, target, details, markers[0]))
+            continue
         if len(markers) != 1 or markers[0] not in receipts:
             if len(markers) == 1:
                 state = "duplicate" if markers[0] in consumed else "unrecognized"
             else:
                 state = "multiple" if markers else "absent"
             raise EvidenceError("unknown_or_repeated_receipt", {**details, "receipt_state": state})
-        origin = receipts.pop(markers[0])
-        consumed.add(markers[0])
+        origin = consumed[markers[0]] = receipts.pop(markers[0])
         if target is None or hashlib.sha256(target.encode("latin-1")).hexdigest() != origin.target_sha256:
             raise EvidenceError("request_target_mismatch", {**details, "origin_route": _route_label(origin.path)})
         if request["method"] != origin.method or receipt_fetch_metadata(har_headers(request)) != origin.fetch_metadata:
@@ -161,6 +178,21 @@ def _grade(log, base, arrivals):
                     observed["findings"].add((rule, route))
     if receipts:
         raise EvidenceError("missing_exchange", _missing_details(receipts.values()))
+    for request, response, headers, status, target, details, marker in copies:
+        origin = consumed.get(marker)
+        if origin is None:
+            raise EvidenceError("unknown_or_repeated_receipt", {**details, "receipt_state": "copy_without_exchange"})
+        if target is None or hashlib.sha256(target.encode("latin-1")).hexdigest() != origin.target_sha256:
+            raise EvidenceError("request_target_mismatch", {**details, "origin_route": _route_label(origin.path)})
+        # WireZap only reuses a complete 200 response to a GET.
+        if request["method"] != "GET" or origin.method != "GET":
+            raise EvidenceError("request_metadata_mismatch", {**details, "origin_method": _method_label(origin.method)})
+        if status != 200 or origin.status != 200:
+            raise EvidenceError("status_mismatch", {**details, "origin_status": _status_label(origin.status)})
+        try:
+            _match_response(response, headers, origin)
+        except EvidenceError as error:
+            raise EvidenceError(str(error), details) from None
     return observed, missing_nosniff
 
 

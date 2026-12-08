@@ -202,6 +202,48 @@ class EvidenceTest(unittest.TestCase):
                                                      "receipt_state": "unrecognized"})
             self.assertEqual(EvidenceError("missing_capture").details, {})
 
+    def test_reused_copies_repeat_an_exchange_and_add_no_evidence(self):
+        with site_pair("bad") as site:
+            home = exchange(site, "/guide/topics/archive", headers={"Sec-Fetch-Dest": "empty"})
+            catalog = exchange(site, "/api/catalog", headers=DOC)
+            missing = exchange(site, "/not-a-route")
+            arrivals = site.arrivals()
+            self.assertEqual(missing["response"]["status"], 404)
+
+            def copy(row, age="0", headers=None):
+                copied = deepcopy(row)
+                copied["request"]["headers"] = [{"name": k, "value": v} for k, v in (headers or {}).items()]
+                copied["response"]["headers"].append({"name": "Age", "value": age})
+                return copied
+
+            baseline = self.grade([home, catalog, missing], site, arrivals)
+            # A navigation answered from a fetch's response is never a document request.
+            copies = [copy(home, "4", DOC), copy(catalog, "0"), copy(catalog, "60", {"Sec-Fetch-Dest": "empty"})]
+            for rows in ([home, catalog, missing, *copies], [*reversed(copies), missing, catalog, home]):
+                with self.subTest(first=rows[0] is home):
+                    self.assertEqual(self.grade(rows, site, arrivals), baseline)
+            self.assertNotIn("archive", baseline[0]["documents"])
+            unknown, moved, posted, changed, two_ages = (copy(catalog) for _ in range(5))
+            next(h for h in unknown["response"]["headers"] if h["name"] == RECEIPT_HEADER)["value"] = "0" * 32
+            moved["request"]["url"] = site.base + "/"
+            posted["request"]["method"] = "POST"
+            changed["response"]["content"]["text"] = changed["response"]["content"]["text"][::-1]
+            two_ages["response"]["headers"].append({"name": "Age", "value": "1"})
+            for extra, error, state in (
+                (unknown, "unknown_or_repeated_receipt", "copy_without_exchange"),
+                (moved, "request_target_mismatch", None), (posted, "request_metadata_mismatch", None),
+                (copy(missing), "status_mismatch", None), (changed, "body_mismatch", None),
+                (two_ages, "invalid_age", None), (copy(catalog, "1.5"), "invalid_age", None),
+                (copy(catalog, "\u0663"), "invalid_age", None), (deepcopy(catalog), "unknown_or_repeated_receipt", "duplicate"),
+            ):
+                with self.subTest(error=error, state=state), self.assertRaisesRegex(EvidenceError, f"^{error}$") as err:
+                    self.grade([home, catalog, missing, extra], site, arrivals)
+                if state:
+                    self.assertEqual(err.exception.details["receipt_state"], state)
+            # The origin exchange must be in the capture; its copy cannot stand in for it.
+            with self.assertRaisesRegex(EvidenceError, "^missing_exchange$"):
+                self.grade([home, copy(catalog), missing], site, arrivals)
+
     def test_head_claimed_representation_length_matches_origin(self):
         with site_pair("good") as site:
             row = exchange(site, "/login", method="HEAD")

@@ -277,6 +277,48 @@ class DiscoveryCountsTest(unittest.TestCase):
                     if error is None:
                         self.assertEqual(actual["seed_placeholders"], 2)
 
+    def test_reused_copies_repeat_an_exported_exchange_and_add_no_page(self):
+        base = "http://fixture.invalid"
+        visits = [("/", "document"), ("/icon", "image")]
+        entries, receipts = self.export_rows(base, visits)
+
+        def copy(entry, age="0", destination="empty", **response):
+            row = deepcopy(entry)
+            row["request"]["headers"] = [{"name": "Sec-Fetch-Dest", "value": destination}]
+            row["response"]["headers"].append({"name": "Age", "value": age})
+            row["response"].update(response)
+            return row
+
+        unknown = copy(entries[0])
+        unknown["response"]["headers"][0]["value"] = "origin-unknown"
+        moved = copy(entries[0])
+        moved["request"]["url"] = base + "/chapter"
+        cases = (
+            ([copy(entries[0], "3"), *entries, copy(entries[0], "12", "document")], None, 2),
+            ([copy(entries[0]), entries[1]], "missing_receipt", None),
+            ([*entries, unknown], "copy_without_exchange", None),
+            ([*entries, moved], "request_mismatch", None),
+            ([*entries, copy(entries[1])], "status_mismatch", None),
+            ([*entries, copy(entries[0], content={"text": "Changed", "mimeType": "text/html"})], "body_mismatch",
+             None),
+            *(([*entries, copy(entries[0], age)], "invalid_age", None) for age in ("", "x", "-1", "\u0663")),
+        )
+        two_ages = copy(entries[0])
+        two_ages["response"]["headers"].append({"name": "Age", "value": "1"})
+        cases += (([*entries, two_ages], "invalid_age", None),)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "capture.har"
+            for rows, error, copies in cases:
+                with self.subTest(error=error, count=len(rows)):
+                    path.write_text(json.dumps({"log": {"version": "1.2", "entries": rows}}))
+                    actual = compare_export(path, base, visits, receipts)
+                    self.assertEqual(actual.get("exchange_error"), error)
+                    self.assertEqual(actual["status"], "mismatch" if error else "matched")
+                    if error is None:
+                        self.assertEqual((actual["http_pages"], actual["document_pages"]), (["/"], ["/"]))
+                        self.assertEqual((actual["reused_copies"], actual["seed_placeholders"]), (copies, 0))
+                        self.assertNotIn("directory_placeholders", actual)
+
     def test_only_empty_ancestors_of_observed_inventory_pages_are_ignored(self):
         base = "http://fixture.invalid"
         leaf = "/field-notes/editions/winter-survey"

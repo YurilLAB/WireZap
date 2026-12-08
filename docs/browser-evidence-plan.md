@@ -167,7 +167,9 @@ WireZap now keeps a short-lived inventory of the responses each spider receives.
 
 Start WireZap with `-config wirezap.crawl.reuse.maxAge=0` to turn the inventory off, or give another number of seconds. The statistics `stats.wirezap.crawl.reuse.served`, `stats.wirezap.crawl.reuse.stored` and `stats.wirezap.crawl.reuse.invalidated` count its work.
 
-Both museum graders count a reused exchange separately from origin GETs. Its single `Age` value must be a whole number, and it must repeat the receipt of an exchange in the same capture that reached the origin, with the same URL and body, a `GET` and status `200`. It never counts as a page GET or as a document request. A second entry for one receipt without `Age` is still rejected as a replay. Pass `--chrome` to either museum runner to drive the browser spiders with Chrome instead of Firefox. [Independent grader](../tests/benchmark_wirezap_museum.py), [shared-session grader](../tests/benchmark_wirezap_museum_session.py)
+The fixture graders accept a reused exchange only as a copy. Its single `Age` value must be a whole number, and it must repeat the receipt of an exchange in the same capture that reached the origin, with the same URL and body, a `GET` and status `200`. A copy never counts as a page GET, a document request or a finding. A second entry for one receipt without `Age` is still rejected as a replay. The museum graders report copies as reused page responses, and the five-page check reports them as `reused_copies`. The site pair and reading list use the same rule. Pass `--chrome` to either museum runner to drive the browser spiders with Chrome instead of Firefox. [Independent grader](../tests/benchmark_wirezap_museum.py), [shared-session grader](../tests/benchmark_wirezap_museum_session.py), [site pair and reading list](../tests/evidence_wirezap_site_pair.py), [five-page check](../tests/live_wirezap_spider_discovery.py)
+
+The offline HAR evaluator treats a reused exchange as it treats a browser cache hit: an observation of the route when its status and body match. A document copy can only follow a document request that reached the site, so the session also holds the original exchange; an export filtered by time or context can still leave it out. [HAR evaluator](../tools/wirezap/har.py)
 
 On 8 December 2026 one machine ran the earlier build (`6998b64`) and this change (Linux archive SHA-256 `b48ce53b5adccf142ffd7c3dcd1026a938e70c3745e1df49bd3747f1da512349`) with Chrome for Testing 158, both origins in scope and the budgets above. Each run is a fresh independent session. The two runs after the change are listed together. [Recorded independent results](benchmarks/museum-independent-2026-12-08.jsonl)
 
@@ -213,6 +215,8 @@ To drive the browser spiders with Chrome, pass a Chrome executable and `--chrome
 | Traditional Spider | 6 of 8 pages, 10 requests | 6 of 8 pages, 10 requests |
 | Client Spider with the appendix link removed | 4 of 8 pages, 12 requests | 4 of 8 pages, 12 requests |
 | Legacy AJAX job on the Client Spider | 8 of 8 pages, 22 requests | 8 of 8 pages, 22 requests |
+
+With [crawl response reuse](#repeat-crawl-requests), the same Chrome checks reached the same pages with fewer requests at the site: the Client Spider made 9 requests and answered 13 from the inventory, the Traditional Spider 8, the Client Spider with the appendix link removed 5, the legacy AJAX job 9 and the native AJAX Spider 9 for 8 of 8 pages. The site pair and reading list checks also passed with Chrome.
 
 Each HAR export matched the fixture's server log. The removed-link runs reached none of the four disconnected pages, as expected. These are single runs on one fixture.
 

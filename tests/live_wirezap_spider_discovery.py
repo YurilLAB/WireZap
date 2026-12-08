@@ -151,23 +151,60 @@ def _tree_reference_urls(base, receipts, inventory):
     return urls
 
 
+def _exchange_mismatch(request, response, headers, base, receipt, *, copy=False):
+    target, metadata, status, text = receipt
+    url = request["url"]
+    if url == base:
+        url += "/"  # HTTP sends a slash for the empty origin path.
+    # A reused copy keeps the response but has its own request, so only its target must match.
+    if request["method"] != "GET" or url != base + target or (
+            not copy and fetch_metadata(har_headers(request)) != metadata):
+        return "request_mismatch"
+    if response["status"] != status or (copy and status != 200):
+        return "status_mismatch"
+    content = response.get("content")
+    if not isinstance(content, dict):
+        return "body_mismatch"
+    size = len(text.encode())
+    lengths = [value.strip(" \t") for name, value in headers if name == "content-length"]
+    types = [value.strip(" \t").lower() for name, value in headers if name == "content-type"]
+    # This fixed origin sends full, uncompressed, length-delimited responses, including its 404s.
+    if (any(name in ("content-encoding", "transfer-encoding", "content-range") for name, _ in headers)
+            or lengths != [str(size)] or types != ["text/html"]
+            or str(content.get("mimeType")).lower() != "text/html"):
+        return "response_headers_mismatch"
+    if any(type(n) not in (int, float) or n not in (-1, size)
+           for n in (response.get("bodySize", -1), content.get("size", -1))):
+        return "body_mismatch"
+    encoding = content.get("encoding", "")
+    expected = base64.b64encode(text.encode()).decode("ascii") if encoding == "base64" else text
+    if encoding not in ("", "base64") or content.get("text") != expected:
+        return "body_mismatch"
+    return None
+
+
 def exchange_error(entries, base, receipts, inventory):
-    """Check that each origin response is exported exactly once with its original request."""
+    """Check that each origin response is exported exactly once with its original request.
+
+    Return the first error, or None, and the number of reused copies. WireZap marks a copy of a
+    response it received with Age (RFC 9111, section 5.1); the fixture never sends Age.
+    """
     seen = set()
+    copies = []
     tree_urls = _tree_reference_urls(base, receipts, inventory)
     for entry in entries:
         request, response = entry["request"], entry.get("response")
         if not isinstance(response, dict):
-            return "missing_response"
+            return "missing_response", 0
         headers = har_headers(response)
         markers = [value for name, value in headers if name == RECEIPT_HEADER.lower()]
         status_code = response.get("status")
         if type(status_code) is not int:
-            return "status_mismatch"
+            return "status_mismatch", 0
         if any(response.get(field) not in (None, "") for field in ("_error", "_failureText")):
-            return "transfer_failed"
+            return "transfer_failed", 0
         if response.get("redirectURL", "") != "":
-            return "response_headers_mismatch"
+            return "response_headers_mismatch", 0
         if status_code == 0 and not markers:
             # An empty generated tree reference supplies no evidence and consumes no receipt.
             content = response.get("content")
@@ -177,40 +214,31 @@ def exchange_error(entries, base, receipts, inventory):
                     and all(type(n) in (int, float) and n == 0 for n in
                             (response.get("bodySize"), content.get("size"), content.get("compression", 0)))):
                 continue
-            return "unexpected_placeholder"
+            return "unexpected_placeholder", 0
+        ages = [value for name, value in headers if name == "age"]
+        if ages and len(markers) == 1:
+            if len(ages) != 1 or not ages[0].isascii() or not ages[0].isdigit():
+                return "invalid_age", 0
+            copies.append((request, response, headers, markers[0]))
+            continue
         if len(markers) != 1 or markers[0] not in receipts:
-            return "unknown_receipt"
+            return "unknown_receipt", 0
         marker = markers[0]
         if marker in seen:
-            return "duplicate_receipt"
+            return "duplicate_receipt", 0
         seen.add(marker)
-        target, metadata, status, text = receipts[marker]
-        url = request["url"]
-        if url == base:
-            url += "/"  # HTTP sends a slash for the empty origin path.
-        if request["method"] != "GET" or url != base + target or fetch_metadata(har_headers(request)) != metadata:
-            return "request_mismatch"
-        if status_code != status:
-            return "status_mismatch"
-        content = response.get("content")
-        if not isinstance(content, dict):
-            return "body_mismatch"
-        size = len(text.encode())
-        lengths = [value.strip(" \t") for name, value in headers if name == "content-length"]
-        types = [value.strip(" \t").lower() for name, value in headers if name == "content-type"]
-        # This fixed origin sends full, uncompressed, length-delimited responses, including its 404s.
-        if (any(name in ("content-encoding", "transfer-encoding", "content-range") for name, _ in headers)
-                or lengths != [str(size)] or types != ["text/html"]
-                or str(content.get("mimeType")).lower() != "text/html"):
-            return "response_headers_mismatch"
-        if any(type(n) not in (int, float) or n not in (-1, size)
-               for n in (response.get("bodySize", -1), content.get("size", -1))):
-            return "body_mismatch"
-        encoding = content.get("encoding", "")
-        expected = base64.b64encode(text.encode()).decode("ascii") if encoding == "base64" else text
-        if encoding not in ("", "base64") or content.get("text") != expected:
-            return "body_mismatch"
-    return None if len(seen) == len(receipts) else "missing_receipt"
+        error = _exchange_mismatch(request, response, headers, base, receipts[marker])
+        if error:
+            return error, 0
+    if len(seen) != len(receipts):
+        return "missing_receipt", 0
+    for request, response, headers, marker in copies:
+        if marker not in seen:
+            return "copy_without_exchange", 0
+        error = _exchange_mismatch(request, response, headers, base, receipts[marker], copy=True)
+        if error:
+            return error, 0
+    return None, len(copies)
 
 
 def compare_export(path, base, visits, receipts, inventory=PAGES):
@@ -233,7 +261,7 @@ def compare_export(path, base, visits, receipts, inventory=PAGES):
             observations, _ = evaluate_har(raw, {"sha256": digest, "routes": rules}, list(routes))
             pages[kind] = sorted({routes[row["route_id"]] for row in observations})
         entries = decode_json(raw, allow_bom=True)["log"]["entries"]
-        error = exchange_error(entries, base, receipts, inventory)
+        error, copies = exchange_error(entries, base, receipts, inventory)
     except FileNotFoundError:
         return {"status": "missing"}
     except (OSError, ValueError, RecursionError):
@@ -243,11 +271,14 @@ def compare_export(path, base, visits, receipts, inventory=PAGES):
     agrees = set(pages["http_pages"]) == expected_http and set(pages["document_pages"]) == expected_documents
     if error:
         return {"status": "mismatch", **pages, "exchange_error": error}
-    # Every actual response has a consumed receipt; all remaining entries are validated empty references.
-    placeholders = len(entries) - len(receipts)
+    # Every actual response has a consumed receipt, and every copy repeats one.
+    # All remaining entries are validated empty references.
+    placeholders = len(entries) - len(receipts) - copies
     roots = sum(entry["response"]["status"] == 0 and entry["request"]["url"] in (base, base + "/")
                 for entry in entries) if placeholders else 0
     result = {"status": "matched" if agrees else "mismatch", **pages, "seed_placeholders": roots}
+    if copies:
+        result["reused_copies"] = copies
     if NOTEBOOK_PATHS <= inventory.keys() or placeholders > roots:
         result["directory_placeholders"] = placeholders - roots
     return result

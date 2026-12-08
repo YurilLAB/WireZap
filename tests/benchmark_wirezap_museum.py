@@ -12,7 +12,7 @@ import socket
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from evidence_wirezap_site_pair import EvidenceError, _field, _match_response, _response_body
+from evidence_wirezap_site_pair import EvidenceError, _field, _match_response, _response_body, reused_copy
 from fixture_wirezap_museum import HELD_OUT, ROUTES, museum_site
 from fixture_wirezap_site_pair import RECEIPT_HEADER, receipt_fetch_metadata
 from live_wirezap_spider_discovery import (
@@ -44,19 +44,6 @@ def _empty_reference(request, response, headers, allowed):
             and not response.get("redirectURL") and _response_body(response) == b""
             and all(type(n) in (int, float) and n == 0 for n in
                     (response.get("bodySize"), content.get("size"), content.get("compression", 0))))
-
-
-def _reused_copy(headers):
-    """Tell whether WireZap answered the request with a response it had received.
-
-    The fixture never sends Age, so the field marks a stored response (RFC 9111, section 5.1).
-    """
-    ages = _field(headers, "age")
-    if not ages:
-        return False
-    if len(ages) != 1 or not ages[0].isascii() or not ages[0].isdigit():
-        raise EvidenceError("invalid_age")
-    return True
 
 
 def _check_target(url, site, origin, arrival):
@@ -108,7 +95,7 @@ def measure_capture(entries, site, arrivals, allowed_origins):
         if status == 0 and _empty_reference(request, response, headers, references):
             continue
         markers = _field(headers, RECEIPT_HEADER.lower())
-        if len(markers) == 1 and _reused_copy(headers):
+        if len(markers) == 1 and reused_copy(headers):
             copies.append((request, response, headers, status, markers[0]))
             continue
         if len(markers) != 1 or markers[0] not in expected:
