@@ -30,6 +30,7 @@ import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
+import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
@@ -39,8 +40,13 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -62,6 +68,7 @@ import javax.swing.KeyStroke;
 import javax.swing.SwingWorker;
 import javax.swing.UIManager;
 import javax.swing.text.BadLocationException;
+import javax.swing.text.DefaultCaret;
 import javax.swing.text.DefaultEditorKit;
 import javax.swing.text.PlainDocument;
 import org.jdesktop.swingx.WrapLayout;
@@ -71,14 +78,29 @@ import org.parosproxy.paros.Constant;
 @SuppressWarnings("serial")
 final class ReportReviewDialog extends JDialog {
 
+    /** Undo keeps at least the latest step, and older steps up to about 16 MiB of text. */
+    private static final long HISTORY_CHARS = 8L << 20;
+
+    /** The text before a redaction, and the selection that started it. */
+    private record Step(String text, int start, int end, String passage) {}
+
+    /** What a redaction replaces, chosen by the user after seeing the counts. */
+    private enum Scope {
+        SELECTION,
+        EXACT,
+        ALL_FORMS
+    }
+
     private final JTextArea text = new ReviewArea();
     private final JLabel source = new JLabel();
     private final JTextArea status = new StatusArea();
     private final JButton open = button("open", () -> openReport(false));
     private final JButton recover = button("recover", () -> openReport(true));
     private final JButton protect = button("protect", this::protectOriginal);
+    private final JButton find = button("find", this::findSensitiveText);
     private final JButton redact = button("redact", () -> redact(false));
     private final JButton redactAll = button("redactall", () -> redact(true));
+    private final JButton undo = button("undo", this::undoRedaction);
     private final JButton save = button("save", () -> export(Export.TEXT));
     private final JButton savePdf = button("savepdf", () -> export(Export.PDF));
     private final JButton copyPdf = button("copypdf", () -> export(Export.COPY_PDF));
@@ -96,6 +118,19 @@ final class ReportReviewDialog extends JDialog {
                     }
                 }
             };
+
+    /** Text before each redaction, newest first, within {@link #HISTORY_CHARS}. */
+    private final Deque<Step> history = new ArrayDeque<>();
+
+    /** Passages redacted in this review. Find Sensitive Text stops at their other forms. */
+    private final List<String> redactedPassages = new ArrayList<>();
+
+    private long historyChars;
+
+    /** The text as loaded, and as last loaded or exported. */
+    private String loadedText = "";
+
+    private String savedText = "";
     private JComponent announced;
     private boolean originalProtected;
     private boolean hasReport;
@@ -132,8 +167,11 @@ final class ReportReviewDialog extends JDialog {
         source.setLabelFor(text);
         text.addCaretListener(event -> refreshActions());
         var editActions = actionRow();
+        find.setToolTipText(msg("findtip"));
+        editActions.add(find);
         editActions.add(redact);
         editActions.add(redactAll);
+        editActions.add(undo);
         var exportActions = actionRow();
         exportActions.add(save);
         String pdfDescription = msg("pdfformat");
@@ -158,6 +196,22 @@ final class ReportReviewDialog extends JDialog {
                 .registerKeyboardAction(
                         event -> closeReview(),
                         KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+                        JComponent.WHEN_IN_FOCUSED_WINDOW);
+        int shortcut = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+        undo.setToolTipText(
+                Constant.messages.getString(
+                        "wirezap.reportreview.undotip",
+                        InputEvent.getModifiersExText(shortcut)
+                                + "+"
+                                + KeyEvent.getKeyText(KeyEvent.VK_Z)));
+        getRootPane()
+                .registerKeyboardAction(
+                        event -> {
+                            if (undo.isEnabled()) {
+                                undoRedaction();
+                            }
+                        },
+                        KeyStroke.getKeyStroke(KeyEvent.VK_Z, shortcut),
                         JComponent.WHEN_IN_FOCUSED_WINDOW);
 
         var content = new JPanel(new BorderLayout(0, 8));
@@ -235,12 +289,36 @@ final class ReportReviewDialog extends JDialog {
     private void load(String value, String label) {
         originalProtected = false;
         hasReport = true;
-        edited = false;
-        dirty = false;
-        replaceText(text, value);
+        loadedText = value;
+        savedText = value;
+        forgetHistory();
+        display(value);
         source.setText(msg(label));
         status.setText(msg("hint"));
         refreshActions();
+    }
+
+    /** Displays a version of the report and records whether it differs from the loaded one. */
+    private void display(String value) {
+        replaceText(text, value);
+        // Undoing every redaction restores the original, which may then be protected.
+        edited = !value.equals(loadedText);
+        dirty = !value.equals(savedText);
+    }
+
+    private void forgetHistory() {
+        history.clear();
+        historyChars = 0;
+        redactedPassages.clear();
+    }
+
+    private void remember(Step step) {
+        history.push(step);
+        historyChars += step.text().length();
+        redactedPassages.add(step.passage());
+        while (history.size() > 1 && historyChars > HISTORY_CHARS) {
+            historyChars -= history.removeLast().text().length();
+        }
     }
 
     private void refreshActions() {
@@ -248,8 +326,10 @@ final class ReportReviewDialog extends JDialog {
         open.setEnabled(!busy);
         protect.setEnabled(!busy && hasReport && !edited && !originalProtected);
         recover.setEnabled(!busy);
+        find.setEnabled(!busy && hasReport);
         redact.setEnabled(!busy && selected);
         redactAll.setEnabled(!busy && selected);
+        undo.setEnabled(!busy && !history.isEmpty());
         save.setEnabled(!busy && hasReport);
         savePdf.setEnabled(!busy && hasReport);
         copyPdf.setEnabled(!busy && hasReport);
@@ -258,18 +338,15 @@ final class ReportReviewDialog extends JDialog {
     }
 
     private boolean confirm(String message, String title) {
-        return JOptionPane.showConfirmDialog(
-                        this,
-                        msg(message),
-                        msg(title),
-                        JOptionPane.YES_NO_OPTION,
-                        JOptionPane.QUESTION_MESSAGE)
-                == JOptionPane.YES_OPTION;
+        return confirmWithCounts(msg(message), msg(title));
     }
 
     private void closeReview() {
         if (!busy && (!dirty || confirm("discard", "title"))) {
             replaceText(text, "");
+            forgetHistory();
+            loadedText = "";
+            savedText = "";
             dispose();
         }
     }
@@ -354,17 +431,32 @@ final class ReportReviewDialog extends JDialog {
     private void redact(boolean allMatches) {
         int start = text.getSelectionStart();
         int end = text.getSelectionEnd();
-        if (start >= end
-                || !confirm(
-                        allMatches ? "confirmall" : "confirmone",
-                        allMatches ? "redactall" : "redact")) {
+        if (start >= end) {
             return;
         }
         String before = text.getText();
+        // Counting is linear in the report length, so the user decides with the numbers in view.
+        var found = ReportTextRedaction.occurrences(before, start, end);
+        Scope scope = allMatches ? confirmAllMatches(found) : confirmSelection(found);
+        if (scope == null) {
+            return;
+        }
+        int[] ranges =
+                switch (scope) {
+                    case SELECTION -> found.selection();
+                    case EXACT -> found.exact();
+                    case ALL_FORMS -> found.allForms();
+                };
+        int remaining =
+                switch (scope) {
+                    case SELECTION -> found.remainingAfterSelection();
+                    case EXACT -> found.similarCount();
+                    case ALL_FORMS -> 0;
+                };
         runTask(
                 allMatches ? redactAll : redact,
                 () -> {
-                    String after = ReportTextRedaction.apply(before, start, end, allMatches);
+                    String after = ReportTextRedaction.redact(before, ranges);
                     return after.getBytes(StandardCharsets.UTF_8).length
                                     > ReportReviewFiles.MAX_TEXT_BYTES
                             ? null
@@ -375,14 +467,155 @@ final class ReportReviewDialog extends JDialog {
                         status.setText(msg("toolarge"));
                         return;
                     }
-                    replaceText(text, after);
+                    remember(new Step(before, start, end, found.passage()));
+                    display(after);
                     text.setCaretPosition(Math.min(start, after.length()));
-                    edited = true;
-                    dirty = true;
-                    status.setText(msg("removed"));
+                    status.setText(
+                            remaining == 0
+                                    ? msg("removed")
+                                    : Constant.messages.getString(
+                                            "wirezap.reportreview.removedsome", remaining));
                     refreshActions();
                 },
                 "editfailed");
+    }
+
+    private Scope confirmSelection(ReportTextRedaction.Occurrences found) {
+        return confirmWithCounts(
+                        Constant.messages.getString(
+                                "wirezap.reportreview.confirmone", found.remainingAfterSelection()),
+                        msg("redact"))
+                ? Scope.SELECTION
+                : null;
+    }
+
+    private Scope confirmAllMatches(ReportTextRedaction.Occurrences found) {
+        if (found.similarCount() == 0) {
+            return confirmWithCounts(
+                            Constant.messages.getString(
+                                    "wirezap.reportreview.confirmall", found.exactCount()),
+                            msg("redactall"))
+                    ? Scope.EXACT
+                    : null;
+        }
+        Object[] choices = {
+            msg("exactonly"), msg("allforms"), Constant.messages.getString("all.button.cancel")
+        };
+        // Including the other forms is the default: they are what an exact search misses.
+        int choice =
+                JOptionPane.showOptionDialog(
+                        this,
+                        Constant.messages.getString(
+                                "wirezap.reportreview.confirmforms",
+                                found.exactCount(),
+                                found.similarCount()),
+                        msg("redactall"),
+                        JOptionPane.YES_NO_CANCEL_OPTION,
+                        JOptionPane.QUESTION_MESSAGE,
+                        null,
+                        choices,
+                        choices[1]);
+        return switch (choice) {
+            case 0 -> Scope.EXACT;
+            case 1 -> Scope.ALL_FORMS;
+            default -> null;
+        };
+    }
+
+    private boolean confirmWithCounts(Object message, String title) {
+        return JOptionPane.showConfirmDialog(
+                        this,
+                        message,
+                        title,
+                        JOptionPane.YES_NO_OPTION,
+                        JOptionPane.QUESTION_MESSAGE)
+                == JOptionPane.YES_OPTION;
+    }
+
+    /**
+     * Restores the text before the latest redaction and selects the restored passage, so it can be
+     * redacted again with another choice. A protected original is unaffected.
+     */
+    private void undoRedaction() {
+        if (busy || history.isEmpty()) {
+            return;
+        }
+        clearAnnouncement();
+        Step step = history.pop();
+        historyChars -= step.text().length();
+        int passage = redactedPassages.lastIndexOf(step.passage());
+        if (passage >= 0) {
+            redactedPassages.remove(passage);
+        }
+        display(step.text());
+        text.select(step.start(), step.end());
+        reveal(step.start(), step.end());
+        status.setText(msg("undone"));
+        refreshActions();
+        returnFocus(undo);
+    }
+
+    /**
+     * Selects the next likely secret after the caret. Findings are suggestions: nothing changes
+     * until the user redacts the selection.
+     */
+    private void findSensitiveText() {
+        String snapshot = text.getText();
+        int from = text.getSelectionEnd();
+        var passages = List.copyOf(new LinkedHashSet<>(redactedPassages));
+        runTask(
+                find,
+                () -> ReportSensitiveText.find(snapshot, passages),
+                findings -> {
+                    if (findings.isEmpty()) {
+                        status.setText(msg("foundnone"));
+                        return;
+                    }
+                    int index = 0;
+                    while (index < findings.size() && findings.get(index).start() < from) {
+                        index++;
+                    }
+                    if (index == findings.size()) {
+                        // Continue from the start of the report.
+                        index = 0;
+                    }
+                    var finding = findings.get(index);
+                    text.select(finding.start(), finding.end());
+                    reveal(finding.start(), finding.end());
+                    status.setText(
+                            Constant.messages.getString(
+                                    "wirezap.reportreview.found",
+                                    index + 1,
+                                    findings.size(),
+                                    lineOf(snapshot, finding.start()),
+                                    msg("kind." + finding.kind().key())));
+                    refreshActions();
+                },
+                "findfailed");
+    }
+
+    private static int lineOf(String value, int offset) {
+        int line = 1;
+        for (int i = value.indexOf('\n'); i >= 0 && i < offset; i = value.indexOf('\n', i + 1)) {
+            line++;
+        }
+        return line;
+    }
+
+    /** Scrolls a passage into view, keeping its start visible. */
+    private void reveal(int start, int end) {
+        try {
+            var last = text.modelToView2D(end);
+            var first = text.modelToView2D(start);
+            if (last != null) {
+                text.scrollRectToVisible(last.getBounds());
+            }
+            if (first != null) {
+                text.scrollRectToVisible(first.getBounds());
+            }
+        } catch (BadLocationException e) {
+            // The passage is part of the text just displayed.
+        }
     }
 
     private enum Export {
@@ -426,6 +659,7 @@ final class ReportReviewDialog extends JDialog {
                 },
                 saved -> {
                     sharedFolders.add(directory);
+                    savedText = visible;
                     dirty = false;
                     switch (format) {
                         case TEXT -> status.setText(msg("saved"));
@@ -613,15 +847,21 @@ final class ReportReviewDialog extends JDialog {
                 }
                 // A successful email export starts a second task that reports the outcome.
                 if (!busy && isDisplayable()) {
-                    JComponent target =
-                            origin.isEnabled() && origin.isShowing() && origin.isFocusable()
-                                    ? origin
-                                    : text;
-                    target.requestFocusInWindow();
-                    announce(target, status.getText());
+                    returnFocus(origin);
                 }
             }
         }.execute();
+    }
+
+    /**
+     * Returns focus to the control that started an action, or to the review text if that control is
+     * no longer available, and lets it carry the outcome for screen readers.
+     */
+    private void returnFocus(JComponent origin) {
+        JComponent target =
+                origin.isEnabled() && origin.isShowing() && origin.isFocusable() ? origin : text;
+        target.requestFocusInWindow();
+        announce(target, status.getText());
     }
 
     /**
@@ -659,6 +899,23 @@ final class ReportReviewDialog extends JDialog {
             // Preserve the platform copy shortcut without Swing's unrestricted transfer handler.
             getActionMap().put(DefaultEditorKit.copyAction, new DefaultEditorKit.CopyAction());
             getActionMap().put("copy", new DefaultEditorKit.CopyAction());
+            // A look and feel keeps a caret that is not its own when the theme changes.
+            var caret = new ReviewCaret();
+            caret.setBlinkRate(getCaret().getBlinkRate());
+            setCaret(caret);
+            caret.setSelectionVisible(true);
+        }
+
+        /**
+         * Keeps the passage a redaction will replace highlighted while a button has focus, and
+         * shows a passage that Find Sensitive Text or Undo Redaction selects. Swing hides the
+         * selection whenever the text loses focus, such as when the user moves to Redact Selection.
+         */
+        private static final class ReviewCaret extends DefaultCaret {
+            @Override
+            public void setSelectionVisible(boolean visible) {
+                super.setSelectionVisible(true);
+            }
         }
 
         @Override

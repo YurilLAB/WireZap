@@ -1,0 +1,189 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.alert;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Locale;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.Test;
+import org.zaproxy.zap.extension.alert.ReportSensitiveText.Kind;
+
+class ReportSensitiveTextUnitTest {
+
+    private static List<String> found(String text) {
+        return found(text, List.of());
+    }
+
+    /** Each finding as "KIND: text". */
+    private static List<String> found(String text, List<String> redacted) {
+        return ReportSensitiveText.find(text, redacted).stream()
+                .map(f -> f.kind() + ": " + text.substring(f.start(), f.end()))
+                .collect(Collectors.toList());
+    }
+
+    @Test
+    void findsHttpCredentialsInRawAndJsonEscapedMessages() {
+        assertEquals(
+                List.of("AUTHORIZATION: Bearer abc.def-123", "COOKIE: sid=abc123; theme=dark"),
+                found("Authorization: Bearer abc.def-123\r\nCookie: sid=abc123; theme=dark\r\n"));
+        String json =
+                "{\"requestHeader\":\"GET / HTTP/1.1\\r\\nProxy-Authorization: Basic dXNlcjpw\\r\\n"
+                        + "Host: x.test\\r\\n\",\"responseHeader\":\"Set-Cookie: id=7f3a; Secure\"}";
+        assertEquals(
+                List.of("AUTHORIZATION: Basic dXNlcjpw", "COOKIE: id=7f3a; Secure"), found(json));
+        assertEquals(
+                List.of("AUTHORIZATION: Bearer t0k3n"),
+                found("{\"Authorization\": \"Bearer t0k3n\"}"));
+    }
+
+    @Test
+    void findsCredentialsAndNamedSecretValues() {
+        assertEquals(List.of("CREDENTIAL: dXNlcjpwYXNz"), found("Sent Basic dXNlcjpwYXNz twice"));
+        // Prose that names a scheme is not a credential.
+        assertEquals(List.of(), found("Basic authentication and Bearer tokens are weak."));
+        assertEquals(
+                List.of("SECRET: hunter22", "SECRET: s3cr3t-value", "SECRET: AbC9"),
+                found(
+                        "/login?password=hunter22&user=x {\"client_secret\": \"s3cr3t-value\"}"
+                                + " x_api_key=AbC9"));
+        // A field that merely names a secret, such as an alert parameter, has no value.
+        assertEquals(List.of(), found("{\"param\":\"password\",\"name\":\"Session ID in URL\"}"));
+    }
+
+    @Test
+    void findsKnownTokenFormatsAsWholeWords() {
+        String jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl";
+        assertEquals(
+                List.of(
+                        "TOKEN: AKIAIOSFODNN7EXAMPLE",
+                        "TOKEN: " + jwt,
+                        "TOKEN: ghp_" + "a".repeat(36),
+                        "TOKEN: sk_live_" + "0".repeat(24)),
+                found(
+                        "key AKIAIOSFODNN7EXAMPLE. jwt "
+                                + jwt
+                                + " gh ghp_"
+                                + "a".repeat(36)
+                                + " stripe sk_live_"
+                                + "0".repeat(24)));
+        assertEquals(List.of(), found("xAKIAIOSFODNN7EXAMPLE eyJhbGciOiJIUzI1NiJ9 ghp_short"));
+    }
+
+    @Test
+    void findsEmailAddressesIncludingUrlEncodedOnes() {
+        assertEquals(
+                List.of("EMAIL: alice.smith@example.com", "EMAIL: bob%40example.org"),
+                found("Contact alice.smith@example.com. Link ?u=bob%40example.org&x=1"));
+        assertEquals(List.of(), found("{\"@version\":\"2.18.0\"} user@localhost a@b.c"));
+    }
+
+    @Test
+    void findsIpAddressesButNotVersionsTimesOrLoopback() {
+        assertEquals(
+                List.of(
+                        "IP_ADDRESS: 10.0.0.5",
+                        "IP_ADDRESS: 2001:db8::1",
+                        "IP_ADDRESS: 192.0.2.7",
+                        "IP_ADDRESS: fe80::"),
+                found(
+                        "from http://10.0.0.5:8080/ and [2001:db8::1] via ::ffff:192.0.2.7,"
+                                + " link fe80::."));
+        assertEquals(
+                List.of(),
+                found(
+                        "2.18.0 1.2.3.4.5 12:30:45 00:1a:2b:3c:4d:5e 127.0.0.1 ::1 0.0.0.0"
+                                + " v1.2.3.4 256.1.1.1"));
+    }
+
+    @Test
+    void findsWholePrivateKeyBlocks() {
+        String key =
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAK\n-----END RSA PRIVATE KEY-----";
+        assertEquals(List.of("PRIVATE_KEY: " + key), found("before\n" + key + "\nafter"));
+        assertEquals(
+                List.of(), found("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"));
+    }
+
+    @Test
+    void skipsRedactedValuesAndKeepsFindingsApart() {
+        assertEquals(
+                List.of(),
+                found(
+                        "Authorization: [REDACTED]\npassword=[REDACTED]&x\nBearer [REDACTED]\n"
+                                + "[REDACTED]@example.com"));
+        // A token inside a header value is reported once, as the header value.
+        assertEquals(
+                List.of("AUTHORIZATION: Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0."),
+                found("Authorization: Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0."));
+    }
+
+    @Test
+    void findsOtherFormsOfRedactedPassages() {
+        assertEquals(
+                List.of("REDACTED_FORM: ROWAN", "REDACTED_FORM: rowan%40example.org"),
+                found(
+                        "Owner: [REDACTED]\nReviewer: ROWAN\nu=rowan%40example.org",
+                        List.of("Rowan", "rowan@example.org")));
+        // A passage without letters or digits would match ordinary punctuation.
+        assertEquals(List.of(), found("a - b", List.of("-")));
+    }
+
+    @Test
+    void eachKindHasAnEnglishLabel() {
+        var messages = new org.zaproxy.zap.utils.I18N(Locale.ENGLISH);
+        for (Kind kind : Kind.values()) {
+            String label = messages.getString("wirezap.reportreview.kind." + kind.key());
+            assertFalse(label.isBlank(), kind.name());
+        }
+    }
+
+    @Test
+    void searchesLargeOrRepetitiveInputInLinearTime() {
+        for (String unit :
+                new String[] {
+                    "%40",
+                    "a@",
+                    "a.",
+                    "-----BEGIN A PRIVATE KEY-----",
+                    "-----BEGIN ",
+                    "token=",
+                    "Cookie: ",
+                    "Bearer ",
+                    "eyJ",
+                    "1.",
+                    "f:",
+                    "AKIA"
+                }) {
+            String text = unit.repeat((1 << 20) / unit.length());
+            var result =
+                    assertTimeoutPreemptively(
+                            Duration.ofSeconds(10),
+                            () -> ReportSensitiveText.find(text, List.of("Rowan")),
+                            unit);
+            assertTrue(result.size() <= text.length(), unit);
+        }
+    }
+}

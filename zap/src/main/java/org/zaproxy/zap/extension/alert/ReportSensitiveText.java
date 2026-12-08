@@ -1,0 +1,453 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.alert;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+/**
+ * Points out text that commonly identifies a person or grants access, so the reviewer can decide
+ * whether to redact it. Everything runs locally and in time linear in the report length. Nothing is
+ * changed: a finding is only a suggestion.
+ */
+final class ReportSensitiveText {
+
+    /** What a finding looks like. Each kind has a translated label. */
+    enum Kind {
+        PRIVATE_KEY("privatekey"),
+        AUTHORIZATION("authorization"),
+        COOKIE("cookie"),
+        CREDENTIAL("credential"),
+        TOKEN("token"),
+        SECRET("secret"),
+        EMAIL("email"),
+        IP_ADDRESS("ipaddress"),
+        REDACTED_FORM("redactedform");
+
+        private final String key;
+
+        Kind(String key) {
+            this.key = key;
+        }
+
+        /** The message key suffix of the label, such as {@code email}. */
+        String key() {
+            return key;
+        }
+    }
+
+    record Finding(int start, int end, Kind kind) {}
+
+    private static final String MARKER = "[REDACTED]";
+    private static final int MAX_VALUE = 8192;
+
+    // A name starts a word, or follows a JSON-escaped line break inside an HTTP message.
+    private static final String AFTER_ESCAPE = "(?<=\\\\[rnt])";
+    private static final String ASSIGN = "[\"']?[ \\t]{0,4}+[:=][ \\t]{0,4}+[\"']?";
+
+    // Each pattern starts with a literal keyword, so a search runs in linear time.
+    private static final Pattern HEADER =
+            Pattern.compile(
+                    "(?i)(?:(?<![\\w-])|"
+                            + AFTER_ESCAPE
+                            + ")(proxy-authorization|authorization|set-cookie|cookie)"
+                            + ASSIGN);
+    private static final Pattern CREDENTIAL =
+            Pattern.compile("(?i)(?:\\b|" + AFTER_ESCAPE + ")(?:bearer|basic)[ \\t]{1,4}+");
+    private static final Pattern SECRET =
+            Pattern.compile(
+                    "(?i)(?:(?<![A-Za-z0-9])|"
+                            + AFTER_ESCAPE
+                            + ")(?:password|passwd|pwd|passphrase|secret|client[_-]?secret"
+                            + "|api[_-]?key|apikey|access[_-]?key|access[_-]?token|refresh[_-]?token"
+                            + "|auth[_-]?token|id[_-]?token|token|session[_-]?id|sessionid"
+                            + "|jsessionid|phpsessid|private[_-]?key)"
+                            + ASSIGN);
+    private static final Pattern TOKEN =
+            Pattern.compile(
+                    "eyJ[\\w-]{4,}+\\.eyJ[\\w-]{4,}+\\.[\\w-]*+"
+                            + "|(?:AKIA|ASIA)[0-9A-Z]{16}"
+                            + "|gh[pousr]_[A-Za-z0-9]{36,}+"
+                            + "|github_pat_\\w{22,}+"
+                            + "|xox[abposr]-[A-Za-z0-9-]{10,}+"
+                            + "|[rs]k_(?:live|test)_[A-Za-z0-9]{16,}+"
+                            + "|AIza[\\w-]{35}"
+                            + "|glpat-[\\w-]{20,}+");
+
+    private ReportSensitiveText() {}
+
+    /**
+     * Finds likely secrets and personal details in {@code text}, plus remaining occurrences and
+     * other forms of passages redacted earlier in the review. Findings are sorted by start and
+     * never overlap.
+     */
+    static List<Finding> find(String text, Collection<String> redactedPassages) {
+        var found = new ArrayList<Finding>();
+        // Added first, so a form of a redacted passage keeps that label over a pattern's.
+        ReportTextForms forms = null;
+        for (String passage : redactedPassages) {
+            if (ReportTextForms.searchable(passage)) {
+                if (forms == null) {
+                    forms = ReportTextForms.in(text);
+                }
+                int[] ranges = forms.find(passage);
+                for (int i = 0; i < ranges.length; i += 2) {
+                    found.add(new Finding(ranges[i], ranges[i + 1], Kind.REDACTED_FORM));
+                }
+            }
+        }
+        privateKeys(text, found);
+        headerValues(text, found);
+        values(text, CREDENTIAL, Kind.CREDENTIAL, ReportSensitiveText::credentialChar, found);
+        values(text, SECRET, Kind.SECRET, ReportSensitiveText::secretChar, found);
+        tokens(text, found);
+        emails(text, found);
+        ipAddresses(text, found);
+        // Prefer the earliest and then the longest finding, and drop what it already covers. The
+        // sort is stable, so equal ranges keep the order above.
+        found.sort(
+                Comparator.comparingInt(Finding::start)
+                        .thenComparing(Comparator.comparingInt(Finding::end).reversed()));
+        var result = new ArrayList<Finding>();
+        int coveredEnd = 0;
+        for (var finding : found) {
+            if (finding.start() >= coveredEnd
+                    && !text.substring(finding.start(), finding.end()).contains(MARKER)) {
+                result.add(finding);
+                coveredEnd = finding.end();
+            }
+        }
+        return result;
+    }
+
+    private static void privateKeys(String text, List<Finding> found) {
+        // Look up footers in one ordered pass so headers without a footer cost linear time.
+        int footer = text.indexOf("-----END ");
+        for (int start = text.indexOf("-----BEGIN "); start >= 0; ) {
+            int headerEnd = text.indexOf("-----", start + 11);
+            if (headerEnd < 0) {
+                return;
+            }
+            String label = text.substring(start + 11, headerEnd);
+            while (footer >= 0 && footer < headerEnd) {
+                footer = text.indexOf("-----END ", footer + 1);
+            }
+            int end = headerEnd;
+            if (footer >= 0
+                    && label.endsWith("PRIVATE KEY")
+                    && text.startsWith(label + "-----", footer + 9)) {
+                end = footer + 9 + label.length() + 5;
+                found.add(new Finding(start, end, Kind.PRIVATE_KEY));
+            }
+            start = text.indexOf("-----BEGIN ", end);
+        }
+    }
+
+    /** The rest of an Authorization or Cookie header line, or of its JSON-escaped form. */
+    private static void headerValues(String text, List<Finding> found) {
+        var matcher = HEADER.matcher(text);
+        int from = 0;
+        while (from < text.length() && matcher.find(from)) {
+            int start = matcher.end();
+            int end = start;
+            while (end < text.length()
+                    && end - start < MAX_VALUE
+                    && !isLineEnd(text, end)
+                    && text.charAt(end) != '"') {
+                end++;
+            }
+            end = trimEnd(text, start, end);
+            if (end > start) {
+                String name = matcher.group(1).toLowerCase(Locale.ROOT);
+                found.add(
+                        new Finding(
+                                start,
+                                end,
+                                name.endsWith("cookie") ? Kind.COOKIE : Kind.AUTHORIZATION));
+            }
+            from = Math.max(end, matcher.end());
+        }
+    }
+
+    private interface CharTest {
+        boolean test(char c);
+    }
+
+    private static void values(
+            String text, Pattern keyword, Kind kind, CharTest valueChar, List<Finding> found) {
+        var matcher = keyword.matcher(text);
+        int from = 0;
+        while (from < text.length() && matcher.find(from)) {
+            int start = matcher.end();
+            int end = start;
+            boolean digitOrSymbol = false;
+            int upper = 0;
+            int lower = 0;
+            while (end < text.length()
+                    && end - start < MAX_VALUE
+                    && valueChar.test(text.charAt(end))
+                    && !isLineEnd(text, end)) {
+                char c = text.charAt(end);
+                digitOrSymbol |= !Character.isLetter(c);
+                upper += Character.isUpperCase(c) ? 1 : 0;
+                lower += Character.isLowerCase(c) ? 1 : 0;
+                end++;
+            }
+            end = trimEnd(text, start, end);
+            if (text.startsWith(MARKER, start)) {
+                from = Math.max(start + MARKER.length(), matcher.end());
+                continue;
+            }
+            // A Base64 or opaque credential has a digit, a symbol or mixed case, unlike prose
+            // such as "Basic authentication".
+            boolean plausible =
+                    kind == Kind.CREDENTIAL
+                            ? end - start >= 8 && (digitOrSymbol || (upper > 1 && lower > 1))
+                            : end - start >= 3;
+            if (plausible) {
+                found.add(new Finding(start, end, kind));
+            }
+            from = Math.max(end, matcher.end());
+        }
+    }
+
+    private static boolean credentialChar(char c) {
+        return isAsciiLetterOrDigit(c) || "-._~+/=".indexOf(c) >= 0;
+    }
+
+    private static boolean secretChar(char c) {
+        return c > ' ' && "\"'&,;<>\\)]}".indexOf(c) < 0;
+    }
+
+    private static boolean isAsciiLetterOrDigit(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    }
+
+    private static boolean tokenChar(char c) {
+        return isAsciiLetterOrDigit(c) || c == '_' || c == '-' || c == '.';
+    }
+
+    /** Known key and token formats, matched against whole words. */
+    private static void tokens(String text, List<Finding> found) {
+        var matcher = TOKEN.matcher(text);
+        for (int i = 0; i < text.length(); ) {
+            if (!tokenChar(text.charAt(i))) {
+                i++;
+                continue;
+            }
+            int start = i;
+            while (i < text.length() && tokenChar(text.charAt(i))) {
+                i++;
+            }
+            int end = i;
+            while (end > start && text.charAt(end - 1) == '.') {
+                end--;
+            }
+            matcher.region(start, end);
+            if (matcher.matches()) {
+                found.add(new Finding(start, end, Kind.TOKEN));
+            }
+        }
+    }
+
+    private static boolean localChar(char c) {
+        return isAsciiLetterOrDigit(c) || "._%+-".indexOf(c) >= 0;
+    }
+
+    private static boolean domainChar(char c) {
+        return isAsciiLetterOrDigit(c) || c == '.' || c == '-';
+    }
+
+    /** Email addresses, including the {@code %40} form in URLs. */
+    private static void emails(String text, List<Finding> found) {
+        int previousEnd = 0;
+        for (int i = 0; i < text.length(); i++) {
+            int separator;
+            if (text.charAt(i) == '@') {
+                separator = 1;
+            } else if (text.regionMatches(true, i, "%40", 0, 3)) {
+                separator = 3;
+            } else {
+                continue;
+            }
+            int start = i;
+            while (start > previousEnd && localChar(text.charAt(start - 1))) {
+                start--;
+            }
+            while (start < i && text.charAt(start) == '.') {
+                start++;
+            }
+            int domainStart = i + separator;
+            int end = domainStart;
+            while (end < text.length() && domainChar(text.charAt(end))) {
+                end++;
+            }
+            while (end > domainStart && !isAsciiLetterOrDigit(text.charAt(end - 1))) {
+                end--;
+            }
+            // Search back only within this domain, so the search stays linear.
+            int dot = end - 1;
+            while (dot > domainStart && text.charAt(dot) != '.') {
+                dot--;
+            }
+            if (start < i
+                    && dot > domainStart
+                    && end - dot > 2
+                    && text.substring(dot + 1, end).chars().allMatch(Character::isLetter)) {
+                found.add(new Finding(start, end, Kind.EMAIL));
+                previousEnd = end;
+                i = end - 1;
+            } else {
+                // A later address cannot reach back past this separator.
+                previousEnd = domainStart;
+                i = domainStart - 1;
+            }
+        }
+    }
+
+    private static void ipAddresses(String text, List<Finding> found) {
+        for (int i = 0; i < text.length(); ) {
+            char c = text.charAt(i);
+            if (Character.digit(c, 16) < 0 || c > 'f' || c == ':') {
+                i++;
+                continue;
+            }
+            // A run of hexadecimal digits, colons and dots covers both address families.
+            int start = i;
+            while (i < text.length()) {
+                char next = text.charAt(i);
+                boolean hex = next <= 'f' && Character.digit(next, 16) >= 0;
+                if (!hex && next != ':' && next != '.') {
+                    break;
+                }
+                i++;
+            }
+            int end = i;
+            while (end > start && text.charAt(end - 1) == '.') {
+                end--;
+            }
+            if (end - start > 1 && text.charAt(end - 1) == ':' && text.charAt(end - 2) != ':') {
+                end--;
+            }
+            boolean standsAlone =
+                    (start == 0 || !isWordChar(text.charAt(start - 1)))
+                            && (end == text.length() || !isWordChar(text.charAt(end)));
+            if (!standsAlone || end - start < 3) {
+                continue;
+            }
+            String candidate = text.substring(start, end);
+            boolean colon = candidate.indexOf(':') >= 0;
+            boolean dot = candidate.indexOf('.') >= 0;
+            if (dot && !colon && isIpv4(candidate)) {
+                found.add(new Finding(start, end, Kind.IP_ADDRESS));
+            } else if (colon && !dot && isIpv6(candidate)) {
+                found.add(new Finding(start, end, Kind.IP_ADDRESS));
+            } else if (colon && dot) {
+                // An IPv4 address with a port, or after an IPv6 prefix such as ::ffff:.
+                int offset = start;
+                for (String part : candidate.split(":", -1)) {
+                    if (isIpv4(part)) {
+                        found.add(new Finding(offset, offset + part.length(), Kind.IP_ADDRESS));
+                    }
+                    offset += part.length() + 1;
+                }
+            }
+        }
+    }
+
+    private static boolean isWordChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
+    }
+
+    static boolean isIpv4(String candidate) {
+        String[] parts = candidate.split("\\.", -1);
+        if (parts.length != 4) {
+            return false;
+        }
+        int[] octets = new int[4];
+        for (int i = 0; i < 4; i++) {
+            String part = parts[i];
+            if (part.isEmpty() || part.length() > 3 || !part.chars().allMatch(Character::isDigit)) {
+                return false;
+            }
+            octets[i] = Integer.parseInt(part);
+            if (octets[i] > 255) {
+                return false;
+            }
+        }
+        // Loopback and unspecified addresses identify nobody.
+        return octets[0] != 127 && !(octets[0] == 0 && octets[1] == 0 && octets[2] == 0);
+    }
+
+    static boolean isIpv6(String candidate) {
+        int compressed = candidate.indexOf("::");
+        if (compressed != candidate.lastIndexOf("::") || candidate.contains(":::")) {
+            return false;
+        }
+        String[] groups;
+        if (compressed >= 0) {
+            String head = candidate.substring(0, compressed);
+            String tail = candidate.substring(compressed + 2);
+            String[] left = head.isEmpty() ? new String[0] : head.split(":", -1);
+            String[] right = tail.isEmpty() ? new String[0] : tail.split(":", -1);
+            if (left.length + right.length > 7) {
+                return false;
+            }
+            groups = new String[left.length + right.length];
+            System.arraycopy(left, 0, groups, 0, left.length);
+            System.arraycopy(right, 0, groups, left.length, right.length);
+        } else {
+            groups = candidate.split(":", -1);
+            if (groups.length != 8) {
+                return false;
+            }
+        }
+        boolean nonZero = false;
+        for (String group : groups) {
+            if (group.isEmpty() || group.length() > 4) {
+                return false;
+            }
+            nonZero |= Integer.parseInt(group, 16) != 0;
+        }
+        // Skip the unspecified and loopback addresses.
+        return nonZero && !(compressed == 0 && groups.length == 1 && "1".equals(groups[0]));
+    }
+
+    private static boolean isLineEnd(String text, int i) {
+        char c = text.charAt(i);
+        // Also stop at a JSON-escaped line break inside an HTTP message.
+        return c == '\n'
+                || c == '\r'
+                || (c == '\\'
+                        && i + 1 < text.length()
+                        && (text.charAt(i + 1) == 'r' || text.charAt(i + 1) == 'n'));
+    }
+
+    private static int trimEnd(String text, int start, int end) {
+        while (end > start && Character.isWhitespace(text.charAt(end - 1))) {
+            end--;
+        }
+        return end;
+    }
+}

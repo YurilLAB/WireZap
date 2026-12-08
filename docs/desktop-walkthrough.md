@@ -32,8 +32,8 @@ Choose **Close** or press **Escape** to leave at any point. At the last step, **
 7. Choose **Review and Redact Report...** to see the current alert-count snapshot. In low-memory mode, this window starts empty.
 8. Choose **Open Report...** to review UTF-8 text, JSON or a WireZap recipient ZIP. The example loads three lines that name Rowan as owner, reviewer and backup.
 9. If you need a recoverable original, choose **Protect Original...** before editing. Choose a private folder, then enter and confirm a password. Keep the resulting `wirezap-private-recovery.wzr` and its password separate from the material you share.
-10. Try **Redact Selection**. The example preselects Rowan on the Owner line. In a real review, select the passage yourself and confirm. Only the owner entry changes to `[REDACTED]`. Selecting part of a linked character includes that entire character in the redaction.
-11. Try **Redact All Matches** with Rowan selected on the Reviewer line. Both remaining exact, case-sensitive matches change. Read the whole preview before exporting. Spelling and case variants need their own review.
+10. Try **Redact Selection**. The example preselects Rowan on the Owner line. In a real review, select the passage yourself or choose **Find Sensitive Text**, then confirm. The confirmation counts the matching text that stays visible. Only the owner entry changes to `[REDACTED]`. Selecting part of a linked character includes that entire character in the redaction.
+11. Try **Redact All Matches** with Rowan selected on the Reviewer line. Both remaining exact, case-sensitive matches change. In a real review, WireZap also counts other forms, such as ROWAN or an escaped form, so you can include them. **Undo Redaction** restores the text before the latest redaction. Read the whole preview before exporting. Spelling variants need their own review.
 
 ![Step 10 of the desktop walkthrough with Rowan highlighted on the Owner line and Redact Selection in the outlined practice area](images/wirezap-walkthrough.png)
 

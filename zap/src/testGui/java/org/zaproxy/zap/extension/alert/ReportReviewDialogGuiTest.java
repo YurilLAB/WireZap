@@ -634,6 +634,209 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                 5000);
     }
 
+    private String selectedText() {
+        return executeInEdt(
+                () -> {
+                    var area = text.target();
+                    return area.getText()
+                            .substring(area.getSelectionStart(), area.getSelectionEnd());
+                });
+    }
+
+    /** True if the user can see exactly this range highlighted in the review text. */
+    private boolean showsSelection(int start, int end) {
+        return executeInEdt(
+                () -> {
+                    var area = text.target();
+                    if (!area.getCaret().isSelectionVisible()) {
+                        return false;
+                    }
+                    for (var highlight : area.getHighlighter().getHighlights()) {
+                        if (highlight.getStartOffset() == start
+                                && highlight.getEndOffset() == end) {
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+    }
+
+    @Test
+    void selectionStaysVisibleWhileTheUserMovesToRedactAndConfirms() {
+        int start = SOURCE.lastIndexOf(MARKER);
+        int end = start + MARKER.length();
+        text.focus().requireFocused();
+        executeInEdt(() -> text.target().select(start, end));
+        assertTrue(showsSelection(start, end));
+        // Tab, or a click on the button, moves focus there before the confirmation opens.
+        var redact = review.button(withText("Redact Selection"));
+        redact.focus();
+        Pause.pause(
+                new Condition("Redact Selection has keyboard focus") {
+                    @Override
+                    public boolean test() {
+                        return executeInEdt(() -> redact.target().isFocusOwner());
+                    }
+                },
+                10000);
+        assertTrue(showsSelection(start, end), "The passage to redact is still highlighted");
+        activate(redact);
+        var confirmation = findOptionPane().using(robot());
+        assertTrue(showsSelection(start, end), "The highlight stays while the user confirms");
+        confirmation.noButton().click();
+        text.requireText(SOURCE);
+    }
+
+    @Test
+    void redactAllMatchesCountsOtherFormsAndLetsTheUserIncludeThem() {
+        executeInEdt(() -> review.target().dispose());
+        String source = "Owner: Rowan\nReviewer: ROWAN\nBackup: Rowan\n";
+        showReport(source);
+        executeInEdt(() -> text.target().select(7, 12));
+        var redactAll = review.button(withText("Redact All Matches"));
+        activate(redactAll);
+        var choice = findOptionPane().using(robot());
+        choice.requireMessage(
+                "The selection also appears in other forms.\nExact matches: 2\nOther forms: 1\n"
+                        + "Other forms differ in letter case, use JSON, URL or HTML escapes, or"
+                        + " continue on the next line. Replace only the exact matches, or include"
+                        + " the other forms?");
+        choice.button(withText("Exact Matches Only")).click();
+        awaitReviewedText("Owner: [REDACTED]\nReviewer: ROWAN\nBackup: [REDACTED]\n");
+        awaitStatus(
+                "Redaction applied. Matching text still visible: 1. Choose Find Sensitive Text to"
+                        + " review it.");
+
+        // Find Sensitive Text stops at the form that is still visible.
+        activate(review.button(withText("Find Sensitive Text")));
+        awaitStatus(
+                "Possible secret 1 of 1, line 2: Text that matches an earlier redaction. Redact"
+                        + " it, or choose Find Sensitive Text for the next one.");
+        assertEquals("ROWAN", selectedText());
+
+        // Undo restores the earlier text and selection, so the user can choose again.
+        activate(review.button(withText("Undo Redaction")));
+        awaitReviewedText(source);
+        assertEquals("Rowan", selectedText());
+        assertEquals(7, (int) executeInEdt(() -> text.target().getSelectionStart()));
+        activate(redactAll);
+        findOptionPane().using(robot()).button(withText("Include Other Forms")).click();
+        awaitReviewedText("Owner: [REDACTED]\nReviewer: [REDACTED]\nBackup: [REDACTED]\n");
+        awaitStatus("Redaction applied. Review the visible text before saving.");
+    }
+
+    @Test
+    void confirmationsCountTheMatchesThatStayOrGo() {
+        int start = SOURCE.indexOf(MARKER);
+        executeInEdt(() -> text.target().select(start, start + MARKER.length()));
+        activate(review.button(withText("Redact Selection")));
+        findOptionPane()
+                .using(robot())
+                .requireMessage(
+                        "Replace the selected passage with [REDACTED]?\n"
+                                + "Matching text that stays visible: 1")
+                .noButton()
+                .click();
+        activate(review.button(withText("Redact All Matches")));
+        findOptionPane()
+                .using(robot())
+                .requireMessage(
+                        "Replace every exact, case-sensitive match of the selection with"
+                                + " [REDACTED]?\nExact matches: 2\nNo other letter case or"
+                                + " encoded form was found. The shareable copy will contain only"
+                                + " the edited text.")
+                .noButton()
+                .click();
+        text.requireText(SOURCE);
+    }
+
+    @Test
+    void undoRestoresTheOriginalSoNothingIsLeftToDiscard() {
+        var undo = review.button(withText("Undo Redaction"));
+        undo.requireDisabled();
+        int start = SOURCE.lastIndexOf(MARKER);
+        int end = start + MARKER.length();
+        executeInEdt(() -> text.target().select(start, end));
+        activate(review.button(withText("Redact Selection")));
+        findOptionPane().using(robot()).yesButton().click();
+        awaitReviewedText("First " + MARKER + "\nSecond [REDACTED]\n");
+        awaitStatus(
+                "Redaction applied. Matching text still visible: 1. Choose Find Sensitive Text to"
+                        + " review it.");
+        review.button(withText("Protect Original...")).requireDisabled();
+        undo.requireEnabled();
+
+        // Xvfb has no window manager to return focus after the confirmation closes.
+        var shortcut =
+                KeyStroke.getKeyStroke(
+                        KeyEvent.VK_Z, Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx());
+        executeInEdt(
+                () ->
+                        ((JDialog) review.target())
+                                .getRootPane()
+                                .getActionForKeyStroke(shortcut)
+                                .actionPerformed(
+                                        new ActionEvent(
+                                                review.target(),
+                                                ActionEvent.ACTION_PERFORMED,
+                                                "")));
+        awaitReviewedText(SOURCE);
+        assertEquals(MARKER, selectedText());
+        assertTrue(showsSelection(start, end));
+        undo.requireDisabled();
+        // The text is the original again, so it can still be protected.
+        review.button(withText("Protect Original...")).requireEnabled();
+        awaitFocusAndAnnouncement(
+                text.target(), "Redaction undone. The restored text is selected.");
+
+        // Nothing is left to discard, so the review closes without asking.
+        pressEscapeBinding();
+        Pause.pause(
+                new Condition("the review closes") {
+                    @Override
+                    public boolean test() {
+                        return executeInEdt(() -> !review.target().isDisplayable());
+                    }
+                },
+                5000);
+    }
+
+    @Test
+    void findSensitiveTextSelectsEachLikelySecretInTurnWithoutChangingTheText() {
+        executeInEdt(() -> review.target().dispose());
+        String source =
+                "Owner: rowan@example.org\nAuthorization: Bearer abc123def456\nHost 10.1.2.3\n";
+        showReport(source);
+        var find = review.button(withText("Find Sensitive Text"));
+        String[] passages = {"rowan@example.org", "Bearer abc123def456", "10.1.2.3"};
+        String[] kinds = {"Email address", "Authorization header value", "IP address"};
+        // The fourth search continues from the start of the report.
+        for (int i = 0; i < 4; i++) {
+            int expected = i % 3;
+            activate(find);
+            String outcome =
+                    "Possible secret "
+                            + (expected + 1)
+                            + " of 3, line "
+                            + (expected + 1)
+                            + ": "
+                            + kinds[expected]
+                            + ". Redact it, or choose Find Sensitive Text for the next one.";
+            awaitStatus(outcome);
+            assertEquals(passages[expected], selectedText());
+            awaitFocusAndAnnouncement(find.target(), outcome);
+        }
+        text.requireText(source);
+
+        executeInEdt(() -> review.target().dispose());
+        showReport("Public summary");
+        activate(review.button(withText("Find Sensitive Text")));
+        awaitStatus(
+                "No common secrets found, such as email addresses, tokens, keys or IP addresses."
+                        + " Read the whole report for names and other details.");
+        assertEquals("", selectedText());
+    }
+
     @Test
     void assistiveTechnologyReadsTheSelectionWithoutPublishingIt() {
         var events = new java.util.ArrayList<Object>();

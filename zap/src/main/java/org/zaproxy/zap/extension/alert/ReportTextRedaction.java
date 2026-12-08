@@ -19,6 +19,7 @@
  */
 package org.zaproxy.zap.extension.alert;
 
+import java.util.Arrays;
 import java.util.BitSet;
 
 /** Removes selected UTF-16 ranges without leaving partial graphemes in the resulting text. */
@@ -33,44 +34,159 @@ final class ReportTextRedaction {
     }
 
     static String apply(String source, int start, int end, boolean allMatches) {
-        if (start < 0 || start >= end || end > source.length()) {
-            throw new IllegalArgumentException("Invalid text selection");
-        }
+        checkSelection(source, start, end);
         var boundaries = graphemeBoundaries(source);
         start = boundaries.previousSetBit(start);
         end = boundaries.nextSetBit(end);
         if (!allMatches) {
             return source.substring(0, start) + MARKER + source.substring(end);
         }
+        return redact(source, boundaries, exactMatches(source, source.substring(start, end)));
+    }
 
+    private static void checkSelection(String source, int start, int end) {
+        if (start < 0 || start >= end || end > source.length()) {
+            throw new IllegalArgumentException("Invalid text selection");
+        }
+    }
+
+    /**
+     * What a redaction of the selected passage affects, counted before the user confirms it.
+     *
+     * @param passage the selection, expanded to whole graphemes.
+     * @param selection the expanded selection, as {@code [start, end]}.
+     * @param exact every exact, case-sensitive occurrence of the passage, the selection included.
+     * @param similar other forms of the passage that no exact occurrence overlaps, such as another
+     *     letter case or an escaped form.
+     */
+    record Occurrences(String passage, int[] selection, int[] exact, int[] similar) {
+
+        int exactCount() {
+            return exact.length / 2;
+        }
+
+        int similarCount() {
+            return similar.length / 2;
+        }
+
+        /** Exact occurrences and other forms that remain visible after redacting the selection. */
+        int remainingAfterSelection() {
+            return countOutside(exact, selection) + countOutside(similar, selection);
+        }
+
+        /** Both exact occurrences and other forms, sorted by start. */
+        int[] allForms() {
+            var merged = new int[exact.length + similar.length];
+            int e = 0;
+            int s = 0;
+            for (int i = 0; i < merged.length; i += 2) {
+                int[] next =
+                        s == similar.length || (e < exact.length && exact[e] <= similar[s])
+                                ? exact
+                                : similar;
+                int offset = next == exact ? e : s;
+                merged[i] = next[offset];
+                merged[i + 1] = next[offset + 1];
+                if (next == exact) {
+                    e += 2;
+                } else {
+                    s += 2;
+                }
+            }
+            return merged;
+        }
+
+        private static int countOutside(int[] ranges, int[] selection) {
+            int count = 0;
+            for (int i = 0; i < ranges.length; i += 2) {
+                if (ranges[i] >= selection[1] || ranges[i + 1] <= selection[0]) {
+                    count++;
+                }
+            }
+            return count;
+        }
+    }
+
+    static Occurrences occurrences(String source, int start, int end) {
+        checkSelection(source, start, end);
+        var boundaries = graphemeBoundaries(source);
+        start = boundaries.previousSetBit(start);
+        end = boundaries.nextSetBit(end);
+        String passage = source.substring(start, end);
+        int[] exact = exactMatches(source, passage);
+        int[] similar = new int[0];
+        if (ReportTextForms.searchable(passage)) {
+            // A form that overlaps an exact occurrence disappears with it.
+            var covered = new BitSet(source.length());
+            for (int i = 0; i < exact.length; i += 2) {
+                covered.set(
+                        boundaries.previousSetBit(exact[i]), boundaries.nextSetBit(exact[i + 1]));
+            }
+            int[] forms = ReportTextForms.find(source, passage);
+            similar = new int[forms.length];
+            int count = 0;
+            for (int i = 0; i < forms.length; i += 2) {
+                int next = covered.nextSetBit(forms[i]);
+                if (next < 0 || next >= forms[i + 1]) {
+                    similar[count++] = forms[i];
+                    similar[count++] = forms[i + 1];
+                }
+            }
+            similar = Arrays.copyOf(similar, count);
+        }
+        return new Occurrences(passage, new int[] {start, end}, exact, similar);
+    }
+
+    /** Replaces each range, sorted by start, and any grapheme it splits. Touching ranges merge. */
+    static String redact(String source, int[] ranges) {
+        return redact(source, graphemeBoundaries(source), ranges);
+    }
+
+    private static String redact(String source, BitSet boundaries, int[] ranges) {
+        var result = new StringBuilder(source.length());
+        int coveredEnd = -1;
+        for (int i = 0; i < ranges.length; i += 2) {
+            if (i > 0 && ranges[i] < ranges[i - 2]) {
+                throw new IllegalArgumentException("Ranges must be sorted by start");
+            }
+            checkSelection(source, ranges[i], ranges[i + 1]);
+            int left = boundaries.previousSetBit(ranges[i]);
+            int right = boundaries.nextSetBit(ranges[i + 1]);
+            if (left > coveredEnd) {
+                result.append(source, Math.max(0, coveredEnd), left).append(MARKER);
+            }
+            coveredEnd = Math.max(coveredEnd, right);
+        }
+        if (coveredEnd < 0) {
+            return source;
+        }
+        return result.append(source, coveredEnd, source.length()).toString();
+    }
+
+    /** Every exact occurrence of {@code needle}, overlapping ones included, sorted by start. */
+    private static int[] exactMatches(String source, String needle) {
         // KMP finds overlapping literal occurrences in linear time, including repetitive secrets.
-        String needle = source.substring(start, end);
         int[] prefix = new int[needle.length()];
         int matched = 0;
         for (int i = 1; i < needle.length(); i++) {
             matched = advance(needle, prefix, matched, needle.charAt(i));
             prefix[i] = matched;
         }
-        var result = new StringBuilder(source.length());
+        var ranges = new int[16];
+        int count = 0;
         matched = 0;
-        int coveredEnd = -1;
         for (int i = 0; i < source.length(); i++) {
             matched = advance(needle, prefix, matched, source.charAt(i));
             if (matched == needle.length()) {
-                int left = i + 1 - matched;
-                if (left > coveredEnd) {
-                    int boundary = boundaries.previousSetBit(left);
-                    if (boundary > coveredEnd) {
-                        result.append(source, Math.max(0, coveredEnd), boundary).append(MARKER);
-                    }
+                if (count == ranges.length) {
+                    ranges = Arrays.copyOf(ranges, count * 2);
                 }
-                if (i + 1 > coveredEnd) {
-                    coveredEnd = boundaries.nextSetBit(i + 1);
-                }
+                ranges[count++] = i + 1 - matched;
+                ranges[count++] = i + 1;
                 matched = prefix[matched - 1];
             }
         }
-        return result.append(source, coveredEnd, source.length()).toString();
+        return Arrays.copyOf(ranges, count);
     }
 
     private static int advance(String needle, int[] prefix, int matched, char next) {

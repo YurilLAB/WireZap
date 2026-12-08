@@ -19,6 +19,7 @@
  */
 package org.zaproxy.zap.extension.alert;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -39,6 +40,67 @@ class ReportTextRedactionUnitTest {
         assertEquals("[REDACTED] Name.*X NAME.*X", ReportTextRedaction.apply(source, 0, 7, false));
         assertEquals(
                 "[REDACTED] [REDACTED] NAME.*X", ReportTextRedaction.apply(source, 0, 7, true));
+    }
+
+    @Test
+    void countsExactMatchesAndOtherFormsBeforeRedacting() {
+        String source = "Owner: Rowan\nReviewer: ROWAN\nBackup: Rowan\nLink: ?u=rowan%40x.test";
+        var found = ReportTextRedaction.occurrences(source, 7, 12);
+        assertEquals("Rowan", found.passage());
+        assertArrayEquals(new int[] {7, 12}, found.selection());
+        assertEquals(2, found.exactCount());
+        assertEquals(2, found.similarCount());
+        assertEquals(3, found.remainingAfterSelection());
+        assertEquals(
+                "Owner: [REDACTED]\nReviewer: ROWAN\nBackup: [REDACTED]\nLink: ?u=rowan%40x.test",
+                ReportTextRedaction.redact(source, found.exact()));
+        assertEquals(
+                "Owner: [REDACTED]\nReviewer: [REDACTED]\nBackup: [REDACTED]\n"
+                        + "Link: ?u=[REDACTED]%40x.test",
+                ReportTextRedaction.redact(source, found.allForms()));
+        assertEquals(
+                ReportTextRedaction.apply(source, 7, 12, false),
+                ReportTextRedaction.redact(source, found.selection()));
+    }
+
+    @Test
+    void redactsEncodedFormsOfAValueAsWholeEscapes() {
+        String json = "{\"a\":\"alice@example.com\",\"b\":\"alice\\u0040example.com\"}";
+        int start = json.indexOf("alice");
+        var found = ReportTextRedaction.occurrences(json, start, start + 17);
+        assertEquals(1, found.exactCount());
+        assertEquals(1, found.similarCount());
+        assertEquals(1, found.remainingAfterSelection());
+        assertEquals(
+                "{\"a\":\"[REDACTED]\",\"b\":\"[REDACTED]\"}",
+                ReportTextRedaction.redact(json, found.allForms()));
+    }
+
+    @Test
+    void ignoresFormsThatAnExactMatchAlreadyCovers() {
+        // "Aa" overlaps the exact match and disappears with it.
+        var found = ReportTextRedaction.occurrences("Aaa", 1, 3);
+        assertEquals(1, found.exactCount());
+        assertEquals(0, found.similarCount());
+        // Punctuation alone would match every space, so it has no other forms.
+        found = ReportTextRedaction.occurrences("a+b a b", 1, 2);
+        assertEquals(1, found.exactCount());
+        assertEquals(0, found.similarCount());
+        assertEquals(0, found.remainingAfterSelection());
+    }
+
+    @Test
+    void redactsSortedRangesAndMergesTouchingOnes() {
+        assertEquals(
+                "[REDACTED] c [REDACTED]",
+                ReportTextRedaction.redact("ab c de", new int[] {0, 1, 1, 2, 5, 7}));
+        assertEquals("abc", ReportTextRedaction.redact("abc", new int[0]));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ReportTextRedaction.redact("abcd", new int[] {2, 3, 0, 1}));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ReportTextRedaction.redact("abcd", new int[] {2, 5}));
     }
 
     @Test
