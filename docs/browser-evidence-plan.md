@@ -164,6 +164,21 @@ To repeat on Linux, supply the extracted distribution and an installed Firefox b
 python3 tests/with_loopback_only.py python3 tests/live_wirezap_spider_discovery.py /path/to/distribution /path/to/firefox
 ```
 
+To drive the browser spiders with Chrome, pass a Chrome executable and `--chrome`. The ChromeDriver bundled in the Linux add-on set must match the browser's major version. Run as root, for example in a container, the fixture starts Chrome with `--no-sandbox`. On the field-guide edition (`--field-guide`, eight pages), Chrome for Testing 158 in a local container gave the same results as Firefox 161 on the Java 17 CI runner (`b41432b`). Both used the same packaged build line, the same fixture and a loopback-only namespace:
+
+| Run | Chrome for Testing 158 | Firefox 161 |
+| --- | --- | --- |
+| Client Spider | 8 of 8 pages, 22 requests | 8 of 8 pages, 22 requests |
+| Traditional Spider | 6 of 8 pages, 10 requests | 6 of 8 pages, 10 requests |
+| Client Spider with the appendix link removed | 4 of 8 pages, 12 requests | 4 of 8 pages, 12 requests |
+| Legacy AJAX job on the Client Spider | 8 of 8 pages, 22 requests | 8 of 8 pages, 22 requests |
+
+Each HAR export matched the fixture's server log. The removed-link runs reached none of the four disconnected pages, as expected. These are single runs on one fixture.
+
+```sh
+python3 tests/with_loopback_only.py python3 tests/live_wirezap_spider_discovery.py /path/to/distribution /path/to/chrome --chrome --field-guide
+```
+
 Each engine has a 130-second outer deadline. The runner must observe the launcher exit within that budget. If the runner itself is paused across the deadline, it reports a timeout because the exit time is uncertain. The fixture records the pages observed before a timeout, process error or cancellation. `runner_stop` describes how the launcher stopped and `process_exit_code` records the launcher’s return code when available. `missing_required` lists pages missing from that engine’s baseline. A `fixture_status` of `passed` requires a successful process exit, every required page and agreement between the HAR export and the server log. On a job failure the fixture still measures the other engine and exits with an error. Ctrl+C or SIGTERM stops the comparison after recording the interrupted engine. At the end of each job the fixture cleans up workers left in the launcher's process group before the next profile starts.
 
 A fault test ran the packaged Client Spider against a loopback server that accepted the seed requests and withheld its response. Both runs used a shortened 25-second deadline, Firefox 153 and separate PID namespaces. Each observed one document GET and one background GET. Half a second after the fixture returned, the previous runner (`8f6fd50`) had emitted no coverage row and still had eight live driver or browser processes. The revised runner recorded the two requests, four missing fixture pages and a wall timeout, with zero live child processes. The seed counts as a request arrival here. The server sent no page body.

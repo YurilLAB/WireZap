@@ -327,10 +327,11 @@ def confirmed_client_alias(log, reason, code):
     return bool(warnings) and all(line == CLIENT_ALIAS_WARNING for line in warnings)
 
 
-def fixture_spider_job(engine, base, *, native_ajax):
+def fixture_spider_job(engine, base, *, native_ajax, chrome=False):
     params = {"url": base + "/", "context": "docs", "maxDuration": 1}
     if browser_job(engine):
-        params.update(browserId="firefox-headless", numberOfBrowsers=1, scopeCheck="Strict")
+        params.update(browserId="chrome-headless" if chrome else "firefox-headless", numberOfBrowsers=1,
+                      scopeCheck="Strict")
         if not native_ajax:
             params["shutdownTime"] = 5
     job = {"type": engine, "parameters": params}
@@ -341,20 +342,31 @@ def fixture_spider_job(engine, base, *, native_ajax):
     return job
 
 
-def launch_fixture_plan(plan, installation, firefox, work, timeout, *, stdout=None, stderr=None):
-    (work / "firefox").symlink_to(firefox)
+def launch_fixture_plan(plan, installation, browser, work, timeout, *, stdout=None, stderr=None, chrome=False):
+    """Run a plan with the given Firefox executable, or a Chrome one with chrome=True."""
     plan_file = work / "fixture.yaml"
     plan_file.write_text(json.dumps(plan))
-    env = {**os.environ, "PATH": str(work) + os.pathsep + os.environ["PATH"],
-           "MOZ_HEADLESS": "1", "SE_OFFLINE": "true"}
+    env = {**os.environ, "SE_OFFLINE": "true"}
+    sandbox = []
+    if chrome:
+        # The bundled ChromeDriver must match the browser's major version.
+        setting = "selenium.chromeBinary=" + str(browser)
+        if os.geteuid() == 0:
+            # Chrome will not start as root with its sandbox, for example in a container.
+            sandbox = ["-config", "selenium.chromeArgs.arg(0).argument=--no-sandbox",
+                       "-config", "selenium.chromeArgs.arg(0).enabled=true"]
+    else:
+        (work / "firefox").symlink_to(browser)
+        env.update(PATH=str(work) + os.pathsep + os.environ["PATH"], MOZ_HEADLESS="1")
+        setting = "selenium.firefoxBinary=" + str(browser)
     return run_fixture_job([
         str(installation / "zap.sh"), "-cmd", "-silent", "-dir", str(work / "profile"),
         "-config", "view.locale=en_GB", "-config", "network.localServers.mainProxy.port=0",
-        "-config", "selenium.firefoxBinary=" + str(firefox), "-autorun", str(plan_file),
+        "-config", setting, *sandbox, "-autorun", str(plan_file),
     ], cwd=installation, env=env, timeout=timeout, stdout=stdout, stderr=stderr)
 
 
-def measure(engine, installation, firefox, *, timeout=130, native_ajax=False, pages=PAGES):
+def measure(engine, installation, firefox, *, timeout=130, native_ajax=False, pages=PAGES, chrome=False):
     browser = browser_job(engine)
     legacy = engine == "spiderAjax" and not native_ajax
     completed = "finished_with_compatibility_warning" if legacy else "finished"
@@ -373,13 +385,14 @@ def measure(engine, installation, firefox, *, timeout=130, native_ajax=False, pa
                 plan = {
                     "env": {"contexts": [{"name": "docs", "urls": [base]}], "parameters": {"failOnError": True}},
                     "jobs": [
-                        fixture_spider_job(engine, base, native_ajax=native_ajax),
+                        fixture_spider_job(engine, base, native_ajax=native_ajax, chrome=chrome),
                         {"type": "export", "parameters": {"type": "har", "source": "all", "context": "docs",
                                                           "fileName": str(work / "spider.har")}},
                     ],
                 }
                 with ((work / "automation.log").open("w+b") if legacy else nullcontext()) as log:
-                    reason, exit_code = launch_fixture_plan(plan, installation, firefox, work, timeout, stdout=log)
+                    reason, exit_code = launch_fixture_plan(plan, installation, firefox, work, timeout, stdout=log,
+                                                            chrome=chrome)
                     if legacy and log.tell() <= 1024 * 1024:
                         log.seek(0)
                         output = log.read().decode("utf-8", errors="replace")
@@ -393,6 +406,8 @@ def measure(engine, installation, firefox, *, timeout=130, native_ajax=False, pa
     except KeyboardInterrupt as interrupted:
         reason = "terminated" if interrupted.args == (signal.SIGTERM,) else "cancelled"
     result = discovery_counts(engine, visits, pages)
+    if browser:
+        result["browser"] = "chrome" if chrome else "firefox"
     if legacy:
         result.update(automation_job=engine, engine="spiderClient" if alias_confirmed else None)
     elif native_ajax:
@@ -410,10 +425,10 @@ def measure(engine, installation, firefox, *, timeout=130, native_ajax=False, pa
     return result
 
 
-def compare_spiders(installation, firefox, pages=PAGES):
+def compare_spiders(installation, firefox, pages=PAGES, *, chrome=False):
     success = True
     for engine in ("spider", "spiderClient"):
-        result = measure(engine, installation, firefox, pages=pages)
+        result = measure(engine, installation, firefox, pages=pages, chrome=chrome)
         if result["runner_stop"] in ("cancelled", "terminated"):
             return 143 if result["runner_stop"] == "terminated" else 130
         if result["fixture_status"] != "passed":
@@ -425,7 +440,7 @@ def without_appendix_link(pages):
     return {**pages, "/chapter": "<p>End of chapter.</p>"}
 
 
-def check_removed_link(installation, firefox, pages=PAGES):
+def check_removed_link(installation, firefox, pages=PAGES, *, chrome=False):
     expected = {
         "spider": ["/", "/chapter"],
         "spiderClient": ["/", "/button-page", "/chapter", "/rendered-page"],
@@ -435,7 +450,7 @@ def check_removed_link(installation, firefox, pages=PAGES):
     disconnected = {"/appendix"} | (NOTEBOOK_PATHS & pages.keys())
     control_pages = without_appendix_link(pages)
     for engine, reachable in expected.items():
-        result = measure(engine, installation, firefox, pages=control_pages)
+        result = measure(engine, installation, firefox, pages=control_pages, chrome=chrome)
         if result["runner_stop"] in ("cancelled", "terminated"):
             return 143 if result["runner_stop"] == "terminated" else 130
         evidence = result["exported_evidence"]
@@ -458,7 +473,9 @@ def main():
         raise SystemExit("Run this fixture with tests/with_loopback_only.py.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("installation", type=Path, help="extracted Linux distribution containing zap.sh")
-    parser.add_argument("firefox", type=Path, help="installed Firefox executable")
+    parser.add_argument("firefox", type=Path, help="installed Firefox executable, or Chrome with --chrome")
+    parser.add_argument("--chrome", action="store_true",
+                        help="drive the browser spiders with Chrome; ChromeDriver must match its major version")
     parser.add_argument("--field-guide", action="store_true",
                         help="include the three linked field-notebook pages in the discovery inventory")
     mode = parser.add_mutually_exclusive_group()
@@ -473,13 +490,14 @@ def main():
     firefox = args.firefox.resolve(strict=True)
     pages = FIELD_GUIDE if args.field_guide else PAGES
     if args.client_alias or args.native_ajax:
-        row = measure("spiderAjax", installation, firefox, native_ajax=args.native_ajax, pages=pages)
+        row = measure("spiderAjax", installation, firefox, native_ajax=args.native_ajax, pages=pages,
+                      chrome=args.chrome)
         if row["runner_stop"] in ("cancelled", "terminated"):
             return 143 if row["runner_stop"] == "terminated" else 130
         return int(row["fixture_status"] != "passed")
     if args.removed_link:
-        return check_removed_link(installation, firefox, pages)
-    return compare_spiders(installation, firefox, pages)
+        return check_removed_link(installation, firefox, pages, chrome=args.chrome)
+    return compare_spiders(installation, firefox, pages, chrome=args.chrome)
 
 
 def terminate_run(signum, _frame):

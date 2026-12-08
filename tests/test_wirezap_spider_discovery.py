@@ -8,13 +8,56 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from urllib.parse import urldefrag, urljoin
 
+import live_wirezap_spider_discovery
 from live_wirezap_spider_discovery import (
     CLIENT_ALIAS_WARNING, FIELD_GUIDE, NOT_FOUND, PAGES, RECEIPT_HEADER, Site, compare_export,
-    confirmed_client_alias, discovery_counts, serving, without_appendix_link,
+    confirmed_client_alias, discovery_counts, fixture_spider_job, launch_fixture_plan, serving,
+    without_appendix_link,
 )
+
+
+class BrowserLaunchTest(unittest.TestCase):
+    def launch(self, *, chrome, root):
+        with TemporaryDirectory() as tmp, \
+                patch.object(live_wirezap_spider_discovery, "run_fixture_job", return_value=("finished", 0)) as run, \
+                patch.object(live_wirezap_spider_discovery.os, "geteuid", return_value=0 if root else 1000):
+            work = Path(tmp)
+            browser = work / "browser-binary"
+            browser.touch()
+            launch_fixture_plan({"jobs": []}, Path("/opt/zap"), browser, work, 30, chrome=chrome)
+            command, env = run.call_args.args[0], run.call_args.kwargs["env"]
+            linked = (work / "firefox").is_symlink()
+        settings = [command[i + 1] for i, item in enumerate(command) if item == "-config"]
+        return settings, env, linked, str(browser), str(work)
+
+    def test_firefox_launch_is_unchanged_by_the_chrome_option(self):
+        for root in (False, True):
+            settings, env, linked, browser, work = self.launch(chrome=False, root=root)
+            self.assertIn("selenium.firefoxBinary=" + browser, settings)
+            self.assertFalse([item for item in settings if "chrome" in item])
+            self.assertTrue(linked)
+            self.assertEqual("1", env["MOZ_HEADLESS"])
+            self.assertTrue(env["PATH"].startswith(work))
+        self.assertEqual("firefox-headless", fixture_spider_job("spiderClient", "http://h", native_ajax=False)
+                         ["parameters"]["browserId"])
+
+    def test_chrome_launch_names_its_binary_and_drops_the_sandbox_only_as_root(self):
+        for root in (False, True):
+            settings, env, linked, browser, _ = self.launch(chrome=True, root=root)
+            self.assertIn("selenium.chromeBinary=" + browser, settings)
+            self.assertFalse([item for item in settings if "firefox" in item])
+            self.assertFalse(linked)
+            self.assertNotIn("MOZ_HEADLESS", env)
+            sandbox = [item for item in settings if item.startswith("selenium.chromeArgs.arg(0).")]
+            self.assertEqual(["selenium.chromeArgs.arg(0).argument=--no-sandbox",
+                              "selenium.chromeArgs.arg(0).enabled=true"] if root else [], sandbox)
+        job = fixture_spider_job("spiderClient", "http://h", native_ajax=False, chrome=True)
+        self.assertEqual("chrome-headless", job["parameters"]["browserId"])
+        self.assertNotIn("browserId", fixture_spider_job("spider", "http://h", native_ajax=False, chrome=True)
+                         ["parameters"])
 
 
 class DiscoveryCountsTest(unittest.TestCase):
