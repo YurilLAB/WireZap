@@ -6,7 +6,8 @@ import tempfile
 import unittest
 
 from test_wirezap_cli import assessment, cli
-from tools.wirezap.har import MAX_HAR_BYTES, evaluate_har, observations_from_har
+from tools.wirezap.har import HAR_STRUCTURE_SCALE, MAX_HAR_BYTES, evaluate_har, observations_from_har
+from tools.wirezap.json_input import MAX_JSON_CONTAINERS
 
 
 URL = "https://fixture.invalid/a%2Fb?marker=private-url-canary"
@@ -48,6 +49,37 @@ def record_for(raw):
     del record["coverage"]["observations"]
     record["har"] = specification(raw)
     return record
+
+
+class HarSizeTest(unittest.TestCase):
+    def test_a_realistic_capture_close_to_the_size_limit_is_read(self):
+        """A body-free Chrome export near 16 MiB used to exceed the JSON structure limits at 3,197 entries."""
+        headers = [{"name": name, "value": "x" * 20} for name in (
+            ":authority", ":method", ":path", ":scheme", "accept", "accept-encoding", "accept-language",
+            "cache-control", "cookie", "pragma", "priority", "referer", "sec-ch-ua", "sec-ch-ua-mobile",
+            "sec-ch-ua-platform", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "user-agent")]
+        background = {
+            "request": {"method": "GET", "url": "https://fixture.invalid/static/app.js", "httpVersion": "http/2.0",
+                        "headers": headers, "queryString": [], "cookies": [{"name": "a", "value": "1"}],
+                        "headersSize": -1, "bodySize": 0},
+            "response": {"status": 200, "statusText": "", "httpVersion": "http/2.0", "headers": headers[:9],
+                         "cookies": [], "content": {"size": 4321, "mimeType": "application/javascript"},
+                         "redirectURL": "", "headersSize": -1, "bodySize": 1234},
+            "cache": {}, "timings": {"blocked": 1.2, "dns": -1, "connect": -1, "send": 0.1, "wait": 10.0,
+                                     "receive": 1.0},
+            "startedDateTime": "2026-12-08T10:00:00.000Z", "time": 12.3,
+        }
+        size = len(json.dumps(background)) + 1
+        raw = archive(*([background] * ((14 * 1024 * 1024) // size)), entry())
+        self.assertLessEqual(len(raw), MAX_HAR_BYTES)
+        observed, _ = evaluate_har(raw, specification(raw), [ROUTE])
+        self.assertEqual([ROUTE], [row["route_id"] for row in observed])
+
+    def test_structure_beyond_the_scaled_limits_is_still_refused(self):
+        raw = b'{"log":{"version":"1.2","entries":[' + b",".join([b"{}"] * (HAR_STRUCTURE_SCALE * MAX_JSON_CONTAINERS)) + b"]}}"
+        self.assertLessEqual(len(raw), MAX_HAR_BYTES)
+        with self.assertRaisesRegex(ValueError, "structure limit"):
+            evaluate_har(raw, specification(raw), [ROUTE])
 
 
 class HarCoverageTest(unittest.TestCase):
@@ -95,6 +127,82 @@ class HarCoverageTest(unittest.TestCase):
             with self.subTest(entry=bad):
                 self.assertEqual(self.observe(archive(bad)), [])
         self.assertEqual(len(self.observe(archive(*bad_entries, entry()))), 1)
+
+    def test_route_rules_match_the_captured_serialization_exactly(self):
+        """A rule names the exact captured method and URL. Equivalent spellings never count.
+
+        The WHATWG URL Standard serializes scheme and host in lowercase, omits a default
+        port, writes "/" for an empty path, removes dot segments and keeps percent-encoding
+        as written. Browsers record that serialization, so a rule must use it as well.
+        """
+        canonical = "https://fixture.invalid/start?b=2&a=1"
+        spellings = (
+            "HTTPS://fixture.invalid/start?b=2&a=1", "https://FIXTURE.invalid/start?b=2&a=1",
+            "https://fixture.invalid:443/start?b=2&a=1", "https://fixture.invalid./start?b=2&a=1",
+            "https://fixture.invalid/./start?b=2&a=1", "https://fixture.invalid/x/../start?b=2&a=1",
+            "https://fixture.invalid/%73tart?b=2&a=1", "https://fixture.invalid/start?a=1&b=2",
+            "https://fixture.invalid/start/?b=2&a=1", "https://fixture.invalid/start?b=2&a=1&",
+            "https://fixture.invalid/start?b=2&a=1#top", "http://fixture.invalid/start?b=2&a=1",
+            "https://fixture.invalid/start?b=2%26a=1", " https://fixture.invalid/start?b=2&a=1",
+        )
+        for spelling in spellings:
+            with self.subTest(spelling=spelling):
+                for rule_url, captured in ((canonical, spelling), (spelling, canonical)):
+                    if any(char in rule_url for char in "# "):
+                        continue  # A rule URL with a fragment or space is rejected separately.
+                    raw = archive(entry(url=captured), entry(url=captured, method="get"))
+                    spec = specification(raw)
+                    spec["routes"][0]["url"] = rule_url
+                    observed, diagnostics = evaluate_har(raw, spec, [ROUTE])
+                    self.assertEqual(observed, [])
+                    self.assertEqual(diagnostics[0]["status"], "request_not_seen")
+        raw = archive(*(entry(url=spelling) for spelling in spellings), entry(url=canonical))
+        spec = specification(raw)
+        spec["routes"][0]["url"] = canonical
+        observed, diagnostics = evaluate_har(raw, spec, [ROUTE])
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(diagnostics[0]["observations"], 1)
+
+    def test_exporter_extension_fields_and_other_schemes_do_not_change_evidence(self):
+        # Fields from the Chrome DevTools, Firefox, Playwright and ZAP exporters that describe
+        # timing, caching, priority or initiators. HAR 1.2 uses -1 for unavailable timings.
+        chrome = {
+            "startedDateTime": "2026-12-08T10:00:00.000Z", "time": -1, "pageref": "page_1",
+            "cache": {}, "serverIPAddress": "[::1]", "connection": "443", "comment": "",
+            "_initiator": {"type": "parser", "url": "https://fixture.invalid/"},
+            "_priority": "VeryHigh", "_resourceType": "document", "_fromCache": "disk",
+            "timings": {"blocked": -1, "dns": -1, "ssl": -1, "connect": -1, "send": 0,
+                        "wait": -1.5, "receive": -1, "_blocked_queueing": 0.4},
+        }
+        others = (
+            {"request": {"method": "GET", "url": "data:text/plain,private-body-canary"},
+             "response": {"status": 200, "content": {"text": BODY}}},
+            {"request": {"method": "GET", "url": "blob:https://fixture.invalid/0f8b-private"},
+             "response": {"status": 200, "content": {"text": BODY}}},
+            {"request": {"method": "GET", "url": "wss://fixture.invalid/socket"},
+             "response": {"status": 101, "_webSocketMessages": []}},
+            {"request": {"method": "GET", "url": "chrome-extension://abc/private"},
+             "response": {"status": 0, "_error": "net::ERR_BLOCKED_BY_CLIENT"}},
+        )
+        for rows in ([entry()], [entry(status=503)], [entry(content={"text": "other"})], []):
+            plain = archive(*rows)
+            expected = evaluate_har(plain, specification(plain), [ROUTE])
+            decorated = []
+            for row in rows:
+                row = json.loads(json.dumps(row))
+                row["request"].update(httpVersion="http/2.0", queryString=[], headersSize=-1, bodySize=0)
+                row["response"].update(statusText="", _error=None, _fetchedViaServiceWorker=False,
+                                       _serviceWorkerResponseSource="network", comment="")
+                row["response"]["content"]["mimeType"] = "text/html; charset=utf-8"
+                decorated.append({**chrome, **row})
+            raw = json.dumps({"log": {
+                "version": "1.2", "creator": {"name": "WebInspector", "version": "537.36"},
+                "pages": [{"id": "page_1", "title": URL, "startedDateTime": "2026-12-08T10:00:00Z",
+                           "pageTimings": {"onContentLoad": -1, "onLoad": -1}}],
+                "entries": [others[0], *decorated, *others[1:]],
+            }}).encode()
+            with self.subTest(rows=rows):
+                self.assertEqual(evaluate_har(raw, specification(raw), [ROUTE]), expected)
 
     def test_recorder_transfer_errors_override_matching_status_and_body(self):
         for field in ("_failureText", "_error"):

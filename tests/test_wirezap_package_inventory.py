@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import tarfile
@@ -137,6 +138,92 @@ class PackageInventoryTests(unittest.TestCase):
                 self.assertNotEqual(process.returncode, 0)
                 self.assertEqual(process.stdout, b"")
                 self.assertNotIn(b"Traceback", process.stderr)
+
+    def test_inventory_meets_the_cyclonedx_1_6_schema_rules_for_its_fields(self):
+        # From the official bom-1.6.schema.json: closed objects (additionalProperties false),
+        # required fields, the component type and hash algorithm enums, the hash content
+        # pattern and unique bom-ref values that do not start with the BOM-Link prefix.
+        names = [f"{ROOT}/lib/{name}" for name in ("a b.jar", "Café.jar", "urn:cdx:x.jar")]
+        report = self.inventory(BASE + [(name, name.encode()) for name in names])
+        hex_digest = re.compile(r"[a-f0-9]{64}")
+        self.assertEqual(set(report), {"bomFormat", "specVersion", "version", "metadata", "components"})
+        self.assertEqual((report["bomFormat"], report["specVersion"], report["version"]), ("CycloneDX", "1.6", 1))
+        self.assertEqual(set(report["metadata"]), {"component"})
+        subjects = [report["metadata"]["component"], *report["components"]]
+        for component in subjects:
+            self.assertEqual(set(component), {"type", "bom-ref", "name", "version", "hashes"}
+                             if component is subjects[0] else {"type", "bom-ref", "name", "hashes"})
+            self.assertIn(component["type"], ("application", "file"))
+            self.assertTrue(component["name"] and component["bom-ref"])
+            self.assertFalse(component["bom-ref"].startswith("urn:cdx:"))
+            (hash_row,) = component["hashes"]
+            self.assertEqual(set(hash_row), {"alg", "content"})
+            self.assertEqual(hash_row["alg"], "SHA-256")
+            self.assertRegex(hash_row["content"], hex_digest)
+        refs = [component["bom-ref"] for component in subjects]
+        self.assertEqual(len(refs), len(set(refs)))
+
+    def test_release_check_rejects_changed_missing_extra_or_relabelled_files(self):
+        from check_wirezap_package_inventory import verify
+
+        self.archive = self.archive.with_name(ROOT + "_Linux.tar.gz")
+        entries = BASE + [(f"{ROOT}/README", b"readme"), (f"{ROOT}/plugin", (tarfile.DIRTYPE, ""))]
+        document = self.inventory(entries)
+        original = self.archive.read_bytes()
+        archive_sha256 = hashlib.sha256(original).hexdigest()
+        self.assertIn("Verified 5 files", verify(self.archive, document, archive_sha256))
+
+        def edited(change):
+            changed = json.loads(json.dumps(document))
+            change(changed, changed["components"])
+            return changed
+
+        extra = {"type": "file", "bom-ref": f"file:{ROOT}/extra", "name": f"{ROOT}/extra",
+                 "hashes": digest(b"extra")}
+        inventories = {
+            "missing file": edited(lambda d, rows: rows.pop()),
+            "extra file": edited(lambda d, rows: rows.append(extra)),
+            "directory listed as file": edited(lambda d, rows: rows.append(
+                {**extra, "name": f"{ROOT}/plugin", "bom-ref": "file:dir"})),
+            "duplicate file": edited(lambda d, rows: rows.append(dict(rows[0], **{"bom-ref": "x"}))),
+            "duplicate reference": edited(lambda d, rows: rows.append(dict(extra, **{"bom-ref": "archive"}))),
+            "changed digest": edited(lambda d, rows: rows[0].update(hashes=digest(b"other"))),
+            "additional digest": edited(lambda d, rows: rows[0]["hashes"].append(
+                {"alg": "SHA-512", "content": "0" * 128})),
+            "wrong component type": edited(lambda d, rows: rows[0].update(type="library")),
+            "wrong version": edited(lambda d, rows: d["metadata"]["component"].update(version="2.18.0")),
+            "wrong archive digest": edited(lambda d, rows: d["metadata"]["component"].update(
+                hashes=digest(b"other archive"))),
+            "wrong specification": edited(lambda d, rows: d.update(specVersion="1.5")),
+        }
+        for label, inventory in inventories.items():
+            with self.subTest(label=label), self.assertRaises((ValueError, KeyError)):
+                verify(self.archive, inventory, archive_sha256)
+
+        # The same inventory against a rewritten archive and that archive's own digest.
+        archives = {
+            "extra file": entries + [(f"{ROOT}/extra", b"extra")],
+            "missing file": entries[1:],
+            "changed file": [(LAUNCHER, b"launcher!"), *entries[1:]],
+            "file replaced by link": [(LAUNCHER, (tarfile.SYMTYPE, "zap-2.18.0-SNAPSHOT.jar")),
+                                      *entries[1:]],
+            "duplicate file": entries + [entries[0]],
+        }
+        for label, changed in archives.items():
+            with self.subTest(archive=label):
+                self.archive.write_bytes(gzip.compress(make_tar(changed), mtime=0))
+                current = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+                with self.assertRaises(ValueError):
+                    verify(self.archive, document, current)
+        # A reordered archive has the same files but different bytes. Only its digest differs.
+        self.archive.write_bytes(gzip.compress(make_tar(entries[::-1]), mtime=0))
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            verify(self.archive, document, archive_sha256)
+        self.assertEqual(self.inventory(entries[::-1])["components"], document["components"])
+        # The caller's digest must also be the one that the inventory records.
+        self.archive.write_bytes(original)
+        with self.assertRaisesRegex(ValueError, "does not identify"):
+            verify(self.archive, document, hashlib.sha256(b"other").hexdigest())
 
     def test_seeded_inventories_match_independent_digest_and_order(self):
         rng = random.Random(299082)

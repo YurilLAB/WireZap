@@ -117,6 +117,18 @@ class PackageSbomTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(self.archive, embedded_sboms(self.archive), sha256(self.archive.read_bytes()))
 
+    def test_release_gate_hashes_the_archive_that_it_reopens(self):
+        self.archive = self.archive.with_name(ROOT + "_Linux.tar.gz")
+        self.package(artifact([]))
+        coverage = embedded_sboms(self.archive)
+        digest = sha256(self.archive.read_bytes())
+        verify(self.archive, coverage, digest)
+        # The same members in another order: every row still matches, but the bytes differ.
+        self.package(artifact([]), reverse=True)
+        self.assertEqual(embedded_sboms(self.archive)["artifacts"], coverage["artifacts"])
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            verify(self.archive, coverage, digest)
+
     def test_distinguishes_missing_root_metadata_from_invalid_artifacts(self):
         aliases = artifact([(name, BOM) for name in ("BOM.JSON", "./bom.json", "META-INF/bom.json")])
         self.package(aliases, core=b"unreadable core")

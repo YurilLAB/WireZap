@@ -7,8 +7,33 @@ import tarfile
 from pathlib import Path, PurePosixPath
 
 
+class _HashingReader:
+    """Hash exactly the bytes that tarfile reads, plus any remainder, in one pass."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.digest = hashlib.sha256()
+
+    def read(self, size=-1):
+        data = self.stream.read(size)
+        self.digest.update(data)
+        return data
+
+
 def verify(archive, document, archive_sha256):
-    root = archive.name.removesuffix("_Linux.tar.gz")
+    with archive.open("rb") as stream:
+        reader = _HashingReader(stream)
+        summary = _verify_members(archive.name, reader, document, archive_sha256)
+        while reader.read(1024 * 1024):
+            pass
+    # The listed bytes must be the archive that the inventory and the caller identify.
+    if reader.digest.hexdigest() != archive_sha256:
+        raise ValueError("The archive does not have the expected SHA-256 digest")
+    return summary
+
+
+def _verify_members(filename, stream, document, archive_sha256):
+    root = filename.removesuffix("_Linux.tar.gz")
     subject = document["metadata"]["component"]
     if (
         document["bomFormat"] != "CycloneDX"
@@ -33,7 +58,7 @@ def verify(archive, document, archive_sha256):
     count = len(files)
     core = []
     libraries = addons = 0
-    with tarfile.open(archive, "r|gz") as distribution:
+    with tarfile.open(fileobj=stream, mode="r|gz") as distribution:
         for member in distribution:
             if member.isdir():
                 continue

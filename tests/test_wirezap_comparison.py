@@ -247,6 +247,15 @@ class AssessmentComparisonTest(unittest.TestCase):
         after["findings"].reverse()
         self.assertEqual(comparison, compare_assessments(before, after))
 
+    def test_findings_are_sorted_by_stable_identifier(self):
+        # The documented order must not depend on input order or on string hashing.
+        inputs = [f"input-{index}" for index in range(24)]
+        self.before["findings"].extend(finding_for(self.before, name) for name in inputs[:16])
+        self.after["findings"].extend(finding_for(self.after, name) for name in reversed(inputs[8:]))
+        identifiers = [row["finding_id"] for row in compare_assessments(self.before, self.after)["findings"]]
+        self.assertEqual(len(identifiers), 25)
+        self.assertEqual(identifiers, sorted(identifiers))
+
 
 if __name__ == "__main__":
     unittest.main()

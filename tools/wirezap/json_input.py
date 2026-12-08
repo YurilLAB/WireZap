@@ -14,8 +14,11 @@ MAX_JSON_SLOTS = 1_048_576
 _STRUCTURE = re.compile(rb'\\.|["{}\[\],]')
 
 
-def _check_structure(raw):
-    """Bound the decoded graph before json.loads allocates lists, dicts and their values."""
+def _check_structure(raw, scale=1):
+    """Bound the decoded graph before json.loads allocates lists, dicts and their values.
+
+    A larger input may scale the container and slot budgets; depth and width stay fixed.
+    """
     widths = []
     quoted = False
     containers = slots = 0
@@ -29,7 +32,7 @@ def _check_structure(raw):
         elif marker in (b'{', b'['):
             containers += 1
             slots += 1
-            if len(widths) >= MAX_JSON_DEPTH or containers > MAX_JSON_CONTAINERS:
+            if len(widths) >= MAX_JSON_DEPTH or containers > MAX_JSON_CONTAINERS * scale:
                 raise ValueError("JSON structure limit exceeded")
             # Reserve a first item even for an empty container. Every additional
             # array element or object member in valid JSON requires one comma.
@@ -41,7 +44,7 @@ def _check_structure(raw):
                 raise ValueError("JSON structure limit exceeded")
         elif marker in (b'}', b']') and widths:
             widths.pop()
-        if slots > MAX_JSON_SLOTS:
+        if slots > MAX_JSON_SLOTS * scale:
             raise ValueError("JSON structure limit exceeded")
 
 
@@ -72,8 +75,8 @@ def read_bytes(stream, limit):
     return data
 
 
-def decode_json(raw, *, allow_bom=False):
-    _check_structure(raw)
+def decode_json(raw, *, allow_bom=False, structure_scale=1):
+    _check_structure(raw, structure_scale)
     return json.loads(
         raw.decode("utf-8-sig" if allow_bom else "utf-8"),
         object_pairs_hook=_unique_object,

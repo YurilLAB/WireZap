@@ -3,10 +3,16 @@
 from collections import Counter
 import io
 import json
+import os
 from pathlib import Path
+import stat
 import sys
 from tempfile import TemporaryDirectory
+import time
 import zipfile
+
+if not __debug__:
+    raise SystemExit("Share fuzzing requires Python assertions. Run without -O or PYTHONOPTIMIZE.")
 
 import atheris
 
@@ -14,9 +20,16 @@ with atheris.instrument_imports():
     from tools.wirezap.assessment import report_from_record
     from tools.wirezap.comparison import compare_assessments
     from tools.wirezap.draft import draft_from_record
-    from tools.wirezap.sharing import assessment_document, comparison_document, write_share
+    from tools.wirezap.sharing import (
+        assessment_document, comparison_document, write_recipient_zip, write_share,
+    )
 
-from test_wirezap_share import private_record
+from test_wirezap_share import private_record, reference_zip
+
+
+MEMBERS = {"assessment": "report.json", "comparison": "report.json", "finding": "finding.txt"}
+FIXED_TIME_NS = 315532800 * 10**9
+ZONES = ("UTC", "Pacific/Auckland", "America/St_Johns", "Asia/Kathmandu")
 
 
 def verdict(observed):
@@ -54,6 +67,8 @@ def fuzz_share(data):
     source = atheris.FuzzedDataProvider(data)
     kind = source.PickValueInList(["assessment", "comparison", "finding"])
     package = source.ConsumeIntInRange(0, 15) == 0
+    umask = source.PickValueInList([0o000, 0o022, 0o027, 0o077])
+    zone = source.PickValueInList(list(ZONES))
     ready = source.ConsumeBool()
     before, after = {}, {}
     # Use the same rule for different identities so accidental merging or splitting is visible.
@@ -115,10 +130,14 @@ def fuzz_share(data):
             content = json.dumps(document, sort_keys=True).encode()
         for secret in (b"PRIVATE-METADATA", b"private-", b"wza1-", b"wz1-"):
             assert secret not in content
+        # Every archive must equal an independent APPNOTE encoding of the one fixed member.
+        expected = reference_zip(MEMBERS[kind], content)
+        buffer = io.BytesIO()
+        write_recipient_zip(buffer, kind, content)
+        assert buffer.getvalue() == expected
         if package:
-            with TemporaryDirectory() as directory:
-                write_share(Path(directory), kind, content)
-                raw = (Path(directory) / f"wirezap-{kind}.zip").read_bytes()
+            raw = published(kind, content, umask, zone)
+            assert raw == expected
             with zipfile.ZipFile(io.BytesIO(raw)) as archive:
                 member, = archive.infolist()
                 assert member.date_time == (1980, 1, 1, 0, 0, 0)
@@ -127,6 +146,31 @@ def fuzz_share(data):
             content = raw
         copies.append(content)
     assert copies[0] == copies[1]
+
+
+def published(kind, content, umask, zone):
+    """Publish under another process umask and local time zone, then read the file as a recipient."""
+    previous_zone = os.environ.get("TZ")
+    previous_umask = os.umask(umask)
+    os.environ["TZ"] = zone
+    time.tzset()
+    try:
+        with TemporaryDirectory() as directory:
+            write_share(Path(directory), kind, content)
+            path = Path(directory) / f"wirezap-{kind}.zip"
+            info = path.stat()
+            if os.name == "posix":
+                assert stat.S_IMODE(info.st_mode) == 0o600
+            assert info.st_mtime_ns == info.st_atime_ns == FIXED_TIME_NS
+            assert [item.name for item in Path(directory).iterdir()] == [path.name]
+            return path.read_bytes()
+    finally:
+        os.umask(previous_umask)
+        if previous_zone is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous_zone
+        time.tzset()
 
 
 if __name__ == "__main__":

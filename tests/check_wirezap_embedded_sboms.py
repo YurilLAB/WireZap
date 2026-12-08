@@ -27,18 +27,42 @@ def check_document(component, row):
         raise ValueError("Wrong embedded BOM declarations")
 
 
+class _HashingReader:
+    """Hash exactly the bytes that tarfile reads, plus any remainder, in one pass."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.digest = hashlib.sha256()
+
+    def read(self, size=-1):
+        data = self.stream.read(size)
+        self.digest.update(data)
+        return data
+
+
 def verify(archive, coverage, archive_sum):
     version = coverage["version"]
     root = "ZAP_" + version
     if archive.name != root + "_Linux.tar.gz" or archive_sum != coverage["archive_sha256"]:
         raise ValueError("Embedded coverage belongs to a different Linux archive")
+    with archive.open("rb") as stream:
+        reader = _HashingReader(stream)
+        summary = _verify_components(reader, coverage, root, version)
+        while reader.read(1024 * 1024):
+            pass
+    if reader.digest.hexdigest() != archive_sum:
+        raise ValueError("The archive does not have the expected SHA-256 digest")
+    return summary
+
+
+def _verify_components(stream, coverage, root, version):
     rows = {row["path"]: row for row in coverage["artifacts"]}
     if len(rows) != len(coverage["artifacts"]):
         raise ValueError("Duplicate coverage row")
 
     counts = Counter()
     found_core = False
-    with tarfile.open(archive, "r|gz") as package:
+    with tarfile.open(fileobj=stream, mode="r|gz") as package:
         for member in package:
             path = PurePosixPath(member.name)
             if member.name == f"{root}/zap-{version}.jar":

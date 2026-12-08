@@ -23,12 +23,14 @@ def fuzz(data):
     seen, referenced, responded, navigated = set(), set(), set(), set()
     visits = [0] * len(expected)
     first_visible = [None] * len(expected)
+    gaps = [set() for _ in expected]
     events = []
 
     def event(kind, **fields):
         events.append({"seq": len(events) + 1, "tab_id": "private-tab", "kind": kind, **fields})
 
-    mutation = source.ConsumeIntInRange(0, 6)
+    mutation = source.ConsumeIntInRange(0, 7)
+    previous = None
     for index in range(source.ConsumeIntInRange(1, 8)):
         slot = source.ConsumeIntInRange(0, 2)
         place = expected[slot]["location_id"]
@@ -37,6 +39,12 @@ def fuzz(data):
         referred, received = source.ConsumeBool(), source.ConsumeBool()
         nav = f"private-nav-{index}"
         event("identity", role_id="private-role", verified=role_ok)
+        if previous is not None and source.ConsumeIntInRange(0, 3) == 0:
+            # A new identity interval ends the earlier navigation, even for the same role and page.
+            event("visible", navigation_id=previous[0], location_id=previous[1],
+                  condition_id="private-heading", document_visible=True, element_visible=True,
+                  in_viewport=True, identity_verified=True, role_id="private-role")
+        previous = (nav, place)
         if referred:
             event("reference", in_scope=scope, location_id=place)
         if received:
@@ -58,6 +66,27 @@ def fuzz(data):
                 if slot not in seen:
                     first_visible[slot] = visits[slot]
                 seen.add(slot)
+            elif target_tab and current and identity:
+                gaps[slot].update(name for name, shown in (
+                    ("document_hidden", document), ("element_hidden", element),
+                    ("outside_viewport", viewport)) if not shown)
+        # Another tab in the same context can never add, remove or bind evidence.
+        noise = source.ConsumeIntInRange(0, 5)
+        if noise == 1:
+            event("identity", role_id="private-role", verified=False, tab_id="other-tab")
+        elif noise == 2:
+            event("navigation", in_scope=True, location_id=place, navigation_id=nav, tab_id="other-tab")
+        elif noise == 3:
+            event("visible", navigation_id=nav, location_id=place, condition_id="private-heading",
+                  document_visible=True, element_visible=True, in_viewport=True,
+                  identity_verified=True, role_id="private-role", tab_id="other-tab")
+        elif noise == 4:
+            event(source.PickValueInList(["reference", "response"]), in_scope=True, location_id=place,
+                  status=200, tab_id="other-tab")
+        elif noise == 5:
+            event("visible", navigation_id=nav, location_id=place, condition_id="private-heading",
+                  document_visible=True, element_visible=True, in_viewport=True,
+                  identity_verified=False, role_id="guest", tab_id="other-tab")
     # Always include a valid revisit when requested, so the oracle exercises first
     # witnesses on later visits without relying on several rare booleans coinciding.
     if source.ConsumeBool():
@@ -100,17 +129,24 @@ def fuzz(data):
         events[0], events[1] = events[1], events[0]
     elif mutation == 6:
         events[-1]["seq"] = True
+    elif mutation == 7:
+        # Redeliver earlier events anywhere after their first delivery.
+        for _ in range(source.ConsumeIntInRange(1, 4)):
+            original = source.ConsumeIntInRange(0, len(events) - 1)
+            events.insert(source.ConsumeIntInRange(original + 1, len(events)), dict(events[original]))
     stop = "exhausted" if source.ConsumeBool() else "cancelled"
     capture = {
         "schema_version": 1, "inventory_sha256": digest, "run_id": "private-run", "context_id": "private-context",
         "stop_reason": stop, "event_count": raw_count, "events": events,
     }
+    raw_capture = json.dumps(capture).encode()
     try:
-        report, diagnostics = evaluate_browser_map(inventory, json.dumps(capture).encode(), include_diagnostics=True)
+        report, diagnostics = evaluate_browser_map(inventory, raw_capture, include_diagnostics=True)
     except ValueError:
-        assert mutation >= 2
+        assert mutation not in (0, 1, 7)
         return
-    assert mutation in (0, 1)
+    assert mutation in (0, 1, 7)
+    assert evaluate_browser_map(inventory, raw_capture) == (report, None)
     assert len(diagnostics["states"]) == len(expected)
     for i, row in enumerate(diagnostics["states"]):
         assert row["location_id"] == expected[i]["location_id"]
@@ -121,8 +157,7 @@ def fuzz(data):
         assert row["location_visits"] == visits[i]
         assert row["first_visible_on_visit"] == first_visible[i]
         assert row["visible"] == (i in seen)
-        if row["visible"]:
-            assert not row["visibility_gaps"]
+        assert row["visibility_gaps"] == ([] if i in seen else sorted(gaps[i]))
     assert report["states"] == {"expected": 3, "visible": len(seen), "unverified": 3-len(seen)}
     assert report["locations"] == {
         "expected": 3, "referenced": len(referenced), "with_http_response": len(responded),

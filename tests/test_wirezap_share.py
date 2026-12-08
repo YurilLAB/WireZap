@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
@@ -22,6 +23,24 @@ from tools.wirezap.assessment import report_from_record
 
 CANARY = "Private-Author-Canary"
 COVERAGE = {"expected": 1, "reached": 1, "status": "complete"}
+
+
+def reference_zip(name, content):
+    """Encode the one-member recipient archive from PKWARE APPNOTE 6.3.10, without zipfile.
+
+    Local header (4.3.7), central directory header (4.3.12) and end record (4.3.16).
+    Version 2.0 made by MS-DOS (4.4.2), stored (4.4.5), 1980-01-01 00:00:00 in MS-DOS
+    date and time (4.4.6), no flags, extra fields, comments or Unix permission bits; only
+    the MS-DOS archive attribute (0x20) is set (4.4.15).
+    """
+    name = name.encode("ascii")
+    crc, size, dos_time, dos_date = zlib.crc32(content), len(content), 0, (1 << 5) | 1
+    local = struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 0, dos_time, dos_date,
+                        crc, size, size, len(name), 0) + name
+    central = struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 0, dos_time, dos_date,
+                          crc, size, size, len(name), 0, 0, 0, 0, 0x20, 0) + name
+    end = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(central), len(local) + size, 0)
+    return local + content + central + end
 
 
 def private_record(label="private-alpha", run="baseline", rows=None):
@@ -270,6 +289,36 @@ class RecipientExportTest(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(ValueError) as error:
                 convert(value)
             self.assertNotIn(CANARY, str(error.exception))
+
+    def test_archive_bytes_match_an_independent_encoding_for_every_kind(self):
+        from tools.wirezap.sharing import write_recipient_zip
+
+        members = {"assessment": "report.json", "comparison": "report.json",
+                   "finding": "finding.txt", "browser-states": "report.json"}
+        for kind, member in members.items():
+            for content in (b"", b"{}\n", "café\n".encode(), bytes(range(256)) * 300):
+                with self.subTest(kind=kind, size=len(content)):
+                    output = io.BytesIO()
+                    write_recipient_zip(output, kind, content)
+                    self.assertEqual(output.getvalue(), reference_zip(member, content))
+
+    def test_cli_archives_are_identical_across_umask_time_zone_and_locale(self):
+        source = self.save(private_record())
+        archives = []
+        for index, (umask, zone, locale) in enumerate((
+            (0o022, "UTC", "C.UTF-8"), (0o000, "Pacific/Chatham", "C"),
+            (0o077, "America/St_Johns", "POSIX"),
+        )):
+            destination = self.destination / str(index)
+            destination.mkdir()
+            env = dict(os.environ, TZ=zone, LC_ALL=locale, LANG=locale)
+            result = invoke("tools.wirezap", source, "--share-to", destination, env=env,
+                            preexec_fn=(lambda mask=umask: os.umask(mask)) if os.name == "posix" else None)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            raw, payload = self.inspect("assessment", destination)
+            self.assertEqual(raw, reference_zip("report.json", payload))
+            archives.append(raw)
+        self.assertEqual(len(set(archives)), 1)
 
     def test_publication_error_leaves_no_final_or_temporary_file(self):
         from tools.wirezap.sharing import write_share

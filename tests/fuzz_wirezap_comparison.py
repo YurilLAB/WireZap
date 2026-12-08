@@ -4,6 +4,9 @@ import hashlib
 import json
 import sys
 
+if not __debug__:
+    raise SystemExit("Comparison fuzzing requires Python assertions. Run without -O or PYTHONOPTIMIZE.")
+
 import atheris
 
 with atheris.instrument_imports():
@@ -26,17 +29,28 @@ def captured_routes(source, inventory):
     body = source.PickValueInList(["private-body-a", "private-body-b"])
     digest = hashlib.sha256(body.encode()).hexdigest()
     rule = {"route_id": inventory[0], "url": url, "method": method, "body_sha256": digest}
+    # Schema version 3 rules can also require a status or a browser document request.
+    expected_status = source.PickValueInList([None, None, 200, 201])
+    document = source.PickValueInList([None, None, False, True])
+    if expected_status is not None:
+        rule["expected_status"] = expected_status
+    if document is not None:
+        rule["require_document_request"] = document
     rules = [rule]
     # The other route has no matching request; its existence changes the declared inventory.
     for other in inventory[1:]:
         rules.append({**rule, "route_id": other, "url": origin + other})
-    reached = method == "GET" and url == request_url and body == request_body and status in (200, 201)
-    fingerprint = {r["route_id"]: (r["method"], r["url"], body) for r in rules}
+    # The recorded request carries no Fetch Metadata, so a document rule cannot be met.
+    reached = (method == "GET" and url == request_url and body == request_body and status in (200, 201)
+               and expected_status in (None, status) and not document)
+    fingerprint = {r["route_id"]: (r["method"], r["url"], body, expected_status, bool(document))
+                   for r in rules}
     if source.ConsumeBool():
         for item in rules:
             item["body_sha256"] = item["body_sha256"].upper()
         rules.reverse()
-    return raw, {"routes": rules, "sha256": hashlib.sha256(raw).hexdigest()}, reached, fingerprint
+    version = 1 if expected_status is None and document is None else 3
+    return raw, {"routes": rules, "sha256": hashlib.sha256(raw).hexdigest()}, reached, fingerprint, version
 
 
 def assessment(source, side):
@@ -50,6 +64,7 @@ def assessment(source, side):
         ["private-route-canary", "extra"], ["extra", "private-route-canary"],
     ])
     verified_route = source.ConsumeBool()
+    in_scope = source.ConsumeBool()
     exhausted = source.ConsumeBool()
     findings = []
     expected = {}
@@ -85,7 +100,7 @@ def assessment(source, side):
             "stop_reason": "exhausted" if exhausted else "time_limit",
             "observations": [{
                 "route_id": "private-route-canary", "response_status": 200,
-                "in_scope": True, "response_verified": verified_route,
+                "in_scope": in_scope, "response_verified": verified_route,
             }],
         },
     }
@@ -99,10 +114,11 @@ def assessment(source, side):
     scope = set(inventory)
     raw, fingerprint = None, None
     if source.ConsumeBool():
-        raw, record["har"], reached, fingerprint = captured_routes(source, inventory)
+        raw, record["har"], reached, fingerprint, record["schema_version"] = captured_routes(source, inventory)
         del record["coverage"]["observations"]
     else:
-        reached = verified_route and "private-route-canary" in scope
+        # An observation outside the declared scope never reaches a route.
+        reached = verified_route and in_scope and "private-route-canary" in scope
     complete = (
         all((browser_ready, extension_ready, exhausted, reached))
         and len(inventory) == 1
@@ -140,6 +156,9 @@ def fuzz_comparison(data):
     assert result["after"]["coverage"] == after_coverage
     findings = result["findings"]
     assert len(findings) == len(earlier.keys() | later.keys())
+    # Findings are documented as sorted by their stable identifier.
+    identifiers = [row["finding_id"] for row in findings]
+    assert identifiers == sorted(set(identifiers))
     assert {row["rule_id"]: (row["before"], row["after"]) for row in findings} == {
         rule: (earlier.get(rule), later.get(rule)) for rule in earlier.keys() | later.keys()
     }
@@ -177,6 +196,36 @@ def fuzz_comparison(data):
             row["verification"] == "inconclusive" for row in expected.values()
         )
     assert "private-" not in json.dumps(result)
+    check_symmetry(result, before, after, options)
+
+
+def mirrored(limit):
+    for side, other in (("before_", "after_"), ("after_", "before_")):
+        if limit.startswith(side):
+            return other + limit.removeprefix(side)
+    return limit
+
+
+def check_symmetry(result, before, after, options):
+    """Swapping the runs mirrors the result. Record order never changes it."""
+    swapped = compare_assessments(
+        after, before, before_har=options["after_har"], after_har=options["before_har"],
+        require_context=options["require_context"],
+    )
+    assert (swapped["before"], swapped["after"]) == (result["after"], result["before"])
+    assert [(row["finding_id"], row["rule_id"], row["after"], row["before"]) for row in swapped["findings"]] == [
+        (row["finding_id"], row["rule_id"], row["before"], row["after"]) for row in result["findings"]
+    ]
+    assert sorted(map(mirrored, swapped["comparison_limits"])) == sorted(result["comparison_limits"])
+
+    shuffled = []
+    for record in (before, after):
+        copy = json.loads(json.dumps(record))
+        copy["findings"].reverse()
+        if "har" in copy:
+            copy["har"]["routes"].reverse()
+        shuffled.append(copy)
+    assert compare_assessments(*shuffled, **options) == result
 
 
 if __name__ == "__main__":

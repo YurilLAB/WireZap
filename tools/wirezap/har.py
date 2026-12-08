@@ -12,6 +12,10 @@ from .report import HTTP_METHOD
 
 
 MAX_HAR_BYTES = 16 * 1024 * 1024
+# A body-free Chrome export near MAX_HAR_BYTES has about 282,000 objects and arrays and 960,000
+# values, beyond the default JSON budgets. Four times those budgets admits such captures. The
+# densest input they allow decodes in under 90 MiB, less than a realistic 16 MiB capture needs.
+HAR_STRUCTURE_SCALE = 4
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 _BAD_ROUTE_CHAR = re.compile(r"[^\x21-\x7e]|[\\#]")
 _BAD_LOCATION = re.compile(r"[^A-Za-z0-9._~!$&'()*+;=:@/%?#\[\]-]|%(?![0-9A-Fa-f]{2})")
@@ -402,7 +406,7 @@ def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint
         allow_document_constraint=allow_document_constraint,
     )
 
-    document = decode_json(raw, allow_bom=True)
+    document = decode_json(raw, allow_bom=True, structure_scale=HAR_STRUCTURE_SCALE)
     log = document.get("log") if isinstance(document, dict) else None
     if not isinstance(log, dict) or log.get("version") != "1.2":
         raise ValueError("Expected a HAR 1.2 log")

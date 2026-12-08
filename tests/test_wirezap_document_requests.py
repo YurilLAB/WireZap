@@ -1,8 +1,11 @@
 """A document rule needs request and response proof in the same HAR entry."""
 
+from collections import Counter
+import hashlib
 from itertools import product
 import json
 from pathlib import Path
+import random
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -117,6 +120,75 @@ class DocumentRequestEvidenceTest(unittest.TestCase):
                 rule = specification(raw)
                 rule["routes"][0].update(url=url, method=method, require_document_request=True)
                 self.assertEqual(bool(evaluate_har(raw, rule, [ROUTE])[0]), matches)
+
+    def test_generated_request_targets_agree_with_an_independent_rfc_reference(self):
+        """Compare generated HTTP/2 pseudo-headers with a reference built from their parts.
+
+        RFC 9113 section 8.3.1: :path is the path and query of the target URI, "/" for an
+        empty path and "*" for OPTIONS with neither. RFC 3986 sections 3.1, 6.2.2.1 and 6.2.3
+        and RFC 9110 section 4.2.3: schemes and hosts are case-insensitive, an IP literal
+        names an address, and an omitted port is the scheme default. The tool compares the
+        path exactly and leaves an empty port unverified, which a browser does not send.
+        """
+        hosts = {
+            "fixture.invalid": ("fixture.invalid", "FIXTURE.INVALID", "Fixture.invalid"),
+            "127.0.0.1": ("127.0.0.1",),
+            "::1": ("[::1]", "[0:0:0:0:0:0:0:1]", "[::0001]"),
+            "2001:db8::1": ("[2001:db8::1]", "[2001:DB8:0:0::1]", "[2001:0db8::0001]"),
+            "other.invalid": ("other.invalid",),
+            "::2": ("[::2]",),
+        }
+        rng = random.Random(9113)
+        checked = Counter()
+        for _ in range(1500):
+            scheme = rng.choice(("http", "https"))
+            default = 443 if scheme == "https" else 80
+            host = rng.choice(("fixture.invalid", "127.0.0.1", "::1", "2001:db8::1"))
+            port = rng.choice((None, default, 8443))
+            path = rng.choice(("", "/", "/a%2Fb", "/%7Euser/x", "/a;b", "//double", "/a/./b"))
+            query = rng.choice((None, "", "x=1&y=2", "q=%20"))
+            method = rng.choice(("GET", "HEAD", "OPTIONS"))
+            authority = rng.choice(hosts[host]) + ("" if port is None else f":{port}")
+            url = f"{scheme}://{authority}{path}" + ("" if query is None else "?" + query)
+
+            pseudo, expected = [], True
+            if rng.random() < 0.6:
+                value = rng.choice((scheme, scheme.upper(), "ftp", "http" if scheme == "https" else "https"))
+                pseudo.append(header(":scheme", value))
+                expected &= value.lower() == scheme
+            if rng.random() < 0.6:
+                other = rng.choice(tuple(hosts))
+                form = rng.choice((None, "default", "zero", 8443, 81, "empty"))
+                suffix = {None: "", "default": f":{default}", "zero": f":0{default}",
+                          "empty": ":"}.get(form, f":{form}")
+                pseudo.append(header(":authority", rng.choice(hosts[other]) + suffix))
+                effective = {None: default, "default": default, "zero": default}.get(form, form)
+                expected &= other == host and form != "empty" and effective == (port or default)
+            if rng.random() < 0.6:
+                target = (path or "/") + ("" if query is None else "?" + query)
+                if method == "OPTIONS" and not path and query is None:
+                    target = "*"
+                value = rng.choice((target, target, target.upper(), target + "x", "/", "*"))
+                pseudo.append(header(":path", value))
+                expected &= value == target
+            if rng.random() < 0.3:
+                value = rng.choice((method, method.lower(), "POST"))
+                pseudo.append(header(":method", value))
+                expected &= value == method
+            rng.shuffle(pseudo)
+            raw = archive(exchange([*pseudo, DEST], url=url, method=method,
+                                   content={"text": "" if method == "HEAD" else BODY}))
+            rule = specification(raw)
+            body = "" if method == "HEAD" else BODY
+            rule["routes"][0].update(url=url, method=method, require_document_request=True,
+                                     body_sha256=hashlib.sha256(body.encode()).hexdigest())
+            observations, (diagnostic,) = evaluate_har(raw, rule, [ROUTE])
+            with self.subTest(url=url, method=method, pseudo=pseudo):
+                self.assertEqual(bool(observations), expected)
+                self.assertEqual(diagnostic["reasons"], [] if expected else ["document_metadata_invalid"])
+            checked[expected] += 1
+        # Both outcomes occur often enough for the comparison to mean something.
+        self.assertGreater(min(checked.values()), 200)
 
     def test_later_consistent_request_can_supply_document_evidence(self):
         first = exchange([header(":path", "/other"), DEST])
