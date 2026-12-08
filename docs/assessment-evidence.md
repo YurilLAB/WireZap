@@ -38,6 +38,8 @@ The legacy baseline and full Docker scripts accept a starting URL with `-t`. Wit
 
 The baseline wrapper applies the configured job lifetime to both its legacy and Automation Framework runs. Set `ZAP_JOB_TIMEOUT_SECONDS` to a positive whole number to change the one-hour default. `-T` separately controls startup and passive processing. A whole-job timeout exits with code 3 and starts cleanup of resources owned by that invocation.
 
+Each packaged scan error is logged with a category code, such as `WZ-TIME-LIMIT` for that timeout. [Error codes](error-codes.md) lists the categories and explains `WIREZAP_EXIT_CODES=detailed`, which gives each category its own exit code.
+
 For console grading, WireZap examines the URLs returned for the selected Core API prefix. A path can contain percent-encoded bytes that do not form UTF-8 text. The wrapper compares path segments without changing the recorded URL. If an actionable alert has uncertain target membership, the command reports an incomplete result (exit 3). [URI percent-encoding](https://www.rfc-editor.org/rfc/rfc3986#section-2.1)
 
 In legacy mode, the HTML, JSON, Markdown and XML files requested with `-r`, `-J`, `-w` and `-x` are raw reports from the entire current ZAP session. A reused session can include another application's alerts. Use a separate session for each assessment and review the report before sharing it.
@@ -143,6 +145,8 @@ Use [recorded HAR evidence](#route-evidence-from-a-recorded-har) when you have t
 | 1 | Input, validation or output failed. A failed archive write leaves no new archive. Discard any partial output from shell redirection. |
 | 2 | The command arguments were invalid, such as requesting private route diagnostics without a HAR. |
 | 3 | The summary was written with incomplete coverage or an inconclusive finding. |
+
+The [error codes](error-codes.md#offline-evidence-commands) page lists the exit codes that all the offline commands share.
 
 ## Prepare the assessment record
 

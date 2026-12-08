@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, PropertyMock, call, patch
 
 import zap_common
+import zap_errors
 
 
 class TestSpiderPolling(unittest.TestCase):
@@ -67,7 +68,7 @@ class TestSpiderPolling(unittest.TestCase):
     def test_ajax_rejected_budget_prevents_start(self):
         engine = Mock()
         engine.set_option_max_duration.return_value = "illegal_parameter"
-        with patch.object(zap_common.time, "sleep"), self.assertRaisesRegex(IOError, "time budget"):
+        with patch.object(zap_common.time, "sleep"), self.assertRaisesRegex(zap_errors.EngineError, "time budget"):
             zap_common.zap_ajax_spider(Mock(ajaxSpider=engine), "http://fixture.invalid/", 1)
         engine.scan.assert_not_called()
         engine.stop.assert_not_called()
@@ -269,7 +270,7 @@ class TestSpiderPolling(unittest.TestCase):
     def test_rejected_duration_prevents_start(self):
         engine = Mock()
         engine.set_option_max_duration.return_value = "illegal_parameter"
-        with self.assertRaisesRegex(IOError, "time budget"):
+        with self.assertRaisesRegex(zap_errors.EngineError, "time budget"):
             zap_common.zap_client_spider(Mock(clientSpider=engine), "http://fixture.invalid/", 1)
         engine.scan.assert_not_called()
         engine.stop.assert_not_called()
@@ -299,10 +300,10 @@ class TestSpiderPolling(unittest.TestCase):
         # A time limit cannot hide a browser that never completed a task.
         for after in (self.client_stats(1, 0, 0), self.client_stats(1, 0, 1)):
             with self.subTest(after=after), \
-                    self.assertRaisesRegex(IOError, "did not complete a browser task"):
+                    self.assertRaisesRegex(zap_errors.BrowserError, "did not complete a browser task"):
                 self.run_spider("clientSpider", ["100"], minutes=1, stats=[self.client_stats(0, 0, 0), after])
             self.engine.stop.assert_not_called()
-        with self.assertRaisesRegex(IOError, "did not complete a browser task"):
+        with self.assertRaisesRegex(zap_errors.BrowserError, "did not complete a browser task"):
             self.run_spider("clientSpider", ["47"] * 100, minutes=1,
                             stats=[self.client_stats(0, 0, 0), self.client_stats(1, 0, 0)])
         self.engine.stop.assert_called_once_with("7")
@@ -321,7 +322,7 @@ class TestSpiderPolling(unittest.TestCase):
         self.run_spider("clientSpider", ["100"], minutes=1,
                         stats=[earlier, self.client_stats("3", "7", "1", wrapped=True)])
         self.assertEqual(self.result, "completed")
-        with self.assertRaisesRegex(IOError, "did not complete a browser task"):
+        with self.assertRaisesRegex(zap_errors.BrowserError, "did not complete a browser task"):
             self.run_spider("clientSpider", ["100"], minutes=1, stats=[earlier, self.client_stats(3, 5, 2)])
 
     def test_unreadable_client_spider_counters_leave_the_outcome_unknown(self):

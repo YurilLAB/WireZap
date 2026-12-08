@@ -55,6 +55,8 @@ import time
 from datetime import datetime
 from zapv2 import ZAPv2
 from zap_common import *
+import zap_errors
+from zap_errors import fail, log_error
 
 
 config_dict = {}
@@ -115,7 +117,12 @@ def main(argv):
 
 def run(argv, resources, deadlines):
     with packaged_api_session(resources) as api_key:
-        return _run_authenticated(argv, resources, deadlines, api_key)
+        try:
+            return _run_authenticated(argv, resources, deadlines, api_key)
+        except (SystemExit, PackagedJobInterrupted):
+            raise
+        except BaseException as error:
+            fail(zap_errors.report_failure(error))
 
 
 def _run_authenticated(argv, resources, deadlines, api_key):
@@ -156,14 +163,14 @@ def _run_authenticated(argv, resources, deadlines, api_key):
     ignore_count = 0
     warn_inprog_count = 0
     fail_inprog_count = 0
-    exception_raised = False
+    error_category = None
 
     try:
         opts, args = getopt.getopt(argv, "t:c:u:g:m:n:r:J:w:x:l:hdaijp:sz:P:D:T:IU:", ["hook=", "ajax-spider", "client-spider"])
     except getopt.GetoptError as exc:
-        logging.warning('Invalid option ' + exc.opt + ' : ' + exc.msg)
+        log_error(zap_errors.USAGE, 'Invalid option %s: %s', exc.opt, exc.msg)
         usage()
-        sys.exit(3)
+        fail(zap_errors.USAGE)
 
     for opt, arg in opts:
         if opt == '-h':
@@ -181,11 +188,11 @@ def _run_authenticated(argv, resources, deadlines, api_key):
         elif opt == '-d':
             logging.getLogger().setLevel(logging.DEBUG)
         elif opt == '-m':
-            mins = int(arg)
+            mins = int_option(opt, arg)
         elif opt == '-P':
-            port = int(arg)
+            port = int_option(opt, arg)
         elif opt == '-D':
-            delay = int(arg)
+            delay = int_option(opt, arg)
         elif opt == '-n':
             context_file = arg
         elif opt == '-p':
@@ -210,15 +217,15 @@ def _run_authenticated(argv, resources, deadlines, api_key):
             try:
                 min_level = zap_conf_lvls.index(arg)
             except ValueError:
-                logging.warning('Level must be one of ' + str(zap_conf_lvls))
+                log_error(zap_errors.USAGE, 'Level must be one of %s', zap_conf_lvls)
                 usage()
-                sys.exit(3)
+                fail(zap_errors.USAGE)
         elif opt == '-z':
             zap_options = arg
         elif opt == '-s':
             detailed_output = False
         elif opt == '-T':
-            timeout = int(arg)
+            timeout = int_option(opt, arg)
         elif opt == '-U':
             user = arg
         elif opt == '--hook':
@@ -236,30 +243,30 @@ def _run_authenticated(argv, resources, deadlines, api_key):
     # Check target supplied and ok
     if len(target) == 0:
         usage()
-        sys.exit(3)
+        fail(zap_errors.USAGE, 'A target is required. Use -t.')
 
     if not (target.startswith('http://') or target.startswith('https://')):
-        logging.warning('Target must start with \'http://\' or \'https://\'')
+        log_error(zap_errors.USAGE, 'Target must start with \'http://\' or \'https://\'')
         usage()
-        sys.exit(3)
+        fail(zap_errors.USAGE)
 
     if "-silent" in zap_options and zap_alpha:
-        logging.warning('You cannot use the \'-a\' option with the ZAP \'-silent\' option')
-        sys.exit(3)
+        fail(zap_errors.USAGE, 'You cannot use the \'-a\' option with the ZAP \'-silent\' option')
 
     if running_in_docker():
         base_dir = '/zap/wrk/'
         if config_file or generate or report_html or report_xml or report_json or report_md or progress_file or context_file:
             # Check directory has been mounted
             if not os.path.exists(base_dir):
-                logging.warning('A file based option has been specified but the directory \'/zap/wrk\' is not mounted ')
+                log_error(zap_errors.ENVIRONMENT,
+                          'A file based option has been specified but the directory \'/zap/wrk\' is not mounted')
                 usage()
-                sys.exit(3)
+                fail(zap_errors.ENVIRONMENT)
 
     if user and not context_file:
-        logging.warning('A context file must be specified (and include the user) if the user option is selected')
+        log_error(zap_errors.USAGE, 'A context file must be specified (and include the user) if the user option is selected')
         usage()
-        sys.exit(3)
+        fail(zap_errors.USAGE)
 
     # Choose a random 'ephemeral' port and check its available if it wasn't specified with -P option
     if port == 0:
@@ -270,28 +277,20 @@ def _run_authenticated(argv, resources, deadlines, api_key):
     if config_file:
         # load config file from filestore
         config_file = os.path.join(base_dir, config_file)
-        with open(config_file) as f:
-            try:
+        try:
+            with open(config_file) as f:
                 load_config(f, config_dict, config_msg, out_of_scope_dict)
-            except ValueError as e:
-                logging.warning("Failed to load config file " + config_file + " " + str(e))
-                sys.exit(3)
+        except (OSError, ValueError) as e:
+            fail(zap_errors.CONFIG, 'Failed to load config file %s: %s', config_file, e)
     elif config_url:
         try:
             load_remote_config(config_url, config_dict, config_msg, out_of_scope_dict)
         except RuleConfigError as error:
-            logging.warning('%s', error)
-            sys.exit(3)
+            fail(zap_errors.CONFIG, str(error))
 
     if progress_file:
         # load progress file from filestore
-        with open(os.path.join(base_dir, progress_file)) as f:
-            progress = json.load(f)
-            # parse into something more useful...
-            # in_prog_issues = map of vulnid -> {object with everything in}
-            for issue in progress["issues"]:
-                if issue["state"] == "inprogress":
-                    in_progress_issues[issue["id"]] = issue
+        load_progress_file(os.path.join(base_dir, progress_file), in_progress_issues)
 
     install_options = []
     if "-silent" not in zap_options:
@@ -310,9 +309,8 @@ def _run_authenticated(argv, resources, deadlines, api_key):
             process = start_zap_in_own_session(port, params)
             resources.callback(stop_zap_process_group, process)
 
-        except OSError:
-            logging.warning('Failed to start ZAP :(')
-            sys.exit(3)
+        except OSError as err:
+            fail(zap_errors.START, 'Failed to start ZAP: %s', err)
 
     else:
         # Not running in docker, so start one
@@ -326,8 +324,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
             if context_file:
                 context_file = STANDALONE_CONTEXT_PATH
         except OSError as err:
-            logging.warning('Failed to prepare or start the Docker container: %s', err)
-            sys.exit(3)
+            fail(zap_errors.ENVIRONMENT, 'Failed to prepare or start the Docker container: %s', err)
 
     try:
         zap = ZAPv2(apikey=api_key, proxies={'http': 'http://' + zap_ip + ':' + str(port), 'https': 'http://' + zap_ip + ':' + str(port)})
@@ -385,7 +382,8 @@ def _run_authenticated(argv, resources, deadlines, api_key):
         # Print out a count of the number of urls
         num_urls = zap_target_url_count(zap, target)
         if num_urls == 0:
-            logging.warning('No URLs found - is the target URL accessible? Local services may not be accessible from the Docker container')
+            zap_errors.log_warning(zap_errors.TARGET, 'No URLs found - is the target URL accessible? '
+                                   'Local services may not be accessible from the Docker container')
         else:
             if detailed_output:
                 print('Total of ' + str(num_urls) + ' URLs for the target in this session')
@@ -487,33 +485,18 @@ def _run_authenticated(argv, resources, deadlines, api_key):
         # Stop ZAP
         zap.core.shutdown()
 
-    except UserInputException as e:
-        exception_raised = True
-        print("ERROR %s" % e)
-
-    except ScanNotStartedException:
-        exception_raised = True
-        dump_log_file(cid)
-
-    except IOError as e:
-        exception_raised = True
-        print("ERROR %s" % e)
-        logging.warning('I/O error: ' + str(e))
-        dump_log_file(cid)
-
     except PackagedJobInterrupted:
         raise
 
-    except:
-        exception_raised = True
-        print("ERROR " + str(sys.exc_info()[0]))
-        logging.warning('Unexpected error: ' + str(sys.exc_info()[0]))
-        dump_log_file(cid)
+    except BaseException as error:
+        error_category = zap_errors.report_failure(error)
+        if not isinstance(error, UserInputException):
+            dump_log_file(cid)
 
     trigger_hook('pre_exit', fail_count, warn_count, pass_count)
 
-    if exception_raised:
-        sys.exit(3)
+    if error_category:
+        fail(error_category)
     elif fail_count > 0:
         sys.exit(1)
     elif (not ignore_warn) and warn_count > 0:
@@ -521,7 +504,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
     elif pass_count > 0:
         sys.exit(0)
     else:
-        sys.exit(3)
+        fail(zap_errors.TARGET, 'No rule passed, warned or failed. Check that the target is reachable and in scope.')
 
 
 if __name__ == "__main__":

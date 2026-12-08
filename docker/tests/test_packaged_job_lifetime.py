@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import zap_common
+import zap_errors
 
 
 def stalled_container_copy(argv, resources, deadlines):
@@ -148,6 +149,11 @@ class TestPackagedJobLifetime(unittest.TestCase):
                 parent.wait(timeout=5)
 
     def test_signal_free_standalone_worker_exits_and_cleans_a_blocked_provider(self):
+        for mode, status in ((None, 3), ('detailed', zap_errors.TIME_LIMIT.exit_status)):
+            with self.subTest(mode=mode):
+                self.run_stalled_worker(mode, status)
+
+    def run_stalled_worker(self, mode, status):
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory) / 'stalled_worker.py'
             cleaned = Path(directory) / 'cleanup.txt'
@@ -168,10 +174,13 @@ class TestPackagedJobLifetime(unittest.TestCase):
                 '        Path(sys.argv[2]).write_text(str(os.getpid()))\n')
             paths = [str(Path(__file__).parent), str(Path(zap_common.__file__).parent), *sys.path]
             env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths))
+            env.pop(zap_errors.EXIT_CODES_VARIABLE, None)
+            if mode:
+                env[zap_errors.EXIT_CODES_VARIABLE] = mode
             result = subprocess.run([sys.executable, str(fixture), str(cleaned), str(seen), str(selected), str(paths_file)],
                                     env=env, timeout=5, capture_output=True)
-            self.assertEqual(result.returncode, 3, result.stderr)
-            self.assertIn(b'exceeded', result.stderr)
+            self.assertEqual(result.returncode, status, result.stderr)
+            self.assertIn(b'ERROR [WZ-TIME-LIMIT] The packaged ZAP job exceeded', result.stderr)
             self.assertTrue(cleaned.is_file(), 'Expired worker did not clean its created container')
             operations = [line.split() for line in cleaned.read_text().splitlines()]
             self.assertEqual([operation for operation, pid in operations], ['stop', 'rm'])

@@ -42,7 +42,10 @@ import threading
 import traceback
 import errno
 import zapv2
+import zap_errors
 from zap_control_profile import protect_profile_config
+from zap_errors import (BrowserError, EngineError, EngineValueError, OutputError, StartError, TargetError,
+                        TimeLimitError)
 from zap_scope import MAX_PATTERN_CHARS, MAX_RULE_REFERENCES, ScopeMatcher, af_scope_pattern_supported
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -58,11 +61,14 @@ from six.moves.urllib.request import urlopen
 from six import binary_type
 
 
-class ScanNotStartedException(Exception):
-    pass
+class ScanNotStartedException(zap_errors.Categorised, Exception):
+    category = zap_errors.TARGET
 
-class UserInputException(Exception):
-    pass
+class UserInputException(zap_errors.Categorised, Exception):
+    category = zap_errors.CONFIG
+
+class ReportScopeError(UserInputException):
+    category = zap_errors.OUTPUT
 
 OLD_ZAP_CLIENT_WARNING = '''A newer version of zaproxy is available.
  Please run \'pip install -U zaproxy\' to update to
@@ -168,8 +174,9 @@ _CONFIG_TIMEOUT_SECONDS = 30
 _CONFIG_TIMEOUT_MESSAGE = 'The remote rule configuration download timed out.'
 
 
-class RuleConfigError(ValueError):
+class RuleConfigError(zap_errors.Categorised, ValueError):
     """A rule configuration error safe to show to the operator."""
+    category = zap_errors.CONFIG
 
 
 class _ConfigRedirectHandler(HTTPRedirectHandler):
@@ -619,6 +626,10 @@ def stop_zap_process_group(process):
 class PackagedJobInterrupted(BaseException):
     """Abort the CLI without entering a provider's diagnostic or retry loop."""
 
+    def __init__(self, message='', category=zap_errors.TIME_LIMIT):
+        super().__init__(message)
+        self.category = category
+
 
 # Windows uses unsigned millisecond waits. Reserve the cleanup allowance and
 # keep the sum strictly below the special infinite wait value.
@@ -629,7 +640,8 @@ _MAX_JOB_SECONDS = (2**32 - 2) // 1000 - _JOB_CLEANUP_ALLOWANCE
 def packaged_job_seconds():
     value = os.environ.get('ZAP_JOB_TIMEOUT_SECONDS', '3600')
     if not re.fullmatch(r'[0-9]{1,10}', value) or not 1 <= int(value) <= _MAX_JOB_SECONDS:
-        raise PackagedJobInterrupted(f'ZAP_JOB_TIMEOUT_SECONDS must be a whole number from 1 to {_MAX_JOB_SECONDS}.')
+        raise PackagedJobInterrupted(f'ZAP_JOB_TIMEOUT_SECONDS must be a whole number from 1 to {_MAX_JOB_SECONDS}.',
+                                     zap_errors.USAGE)
     return int(value)
 
 
@@ -656,7 +668,9 @@ def run_packaged_cli(script, argv, run, *, standalone):
                                         timeout=packaged_job_seconds() + _JOB_CLEANUP_ALLOWANCE)
             except subprocess.TimeoutExpired as error:
                 raise PackagedJobInterrupted('The packaged worker did not exit after its cleanup allowance.') from error
-            sys.exit(result.returncode if result.returncode >= 0 else 3)
+            if result.returncode < 0:
+                zap_errors.fail(zap_errors.CRASH, 'The packaged worker stopped with signal %d.', -result.returncode)
+            sys.exit(result.returncode)
         with ExitStack() as resources, ExitStack() as deadlines:
             token = _worker_cleanup.set(resources.close if worker else None)
             try:
@@ -664,8 +678,7 @@ def run_packaged_cli(script, argv, run, *, standalone):
             finally:
                 _worker_cleanup.reset(token)
     except PackagedJobInterrupted as error:
-        logging.warning('%s', error)
-        sys.exit(3)
+        zap_errors.fail(error.category, str(error))
 
 
 def _owned_job_prefix(*, standalone=False):
@@ -692,7 +705,7 @@ def packaged_job_deadline(seconds):
         if active:
             if cleanup is None and signum == signal.SIGUSR1:
                 raise PackagedJobInterrupted(message)
-            raise PackagedJobInterrupted('The packaged ZAP job was cancelled.')
+            raise PackagedJobInterrupted('The packaged ZAP job was cancelled.', zap_errors.INTERRUPTED)
 
     cleanup = _worker_cleanup.get()
     handlers = {}
@@ -701,12 +714,13 @@ def packaged_job_deadline(seconds):
     else:
         def stop_worker():
             try:
-                logging.warning('%s', message)
+                zap_errors.log_error(zap_errors.TIME_LIMIT, message)
                 cleanup()
             except (PackagedJobInterrupted, Exception):
                 logging.warning('Could not confirm complete cleanup of the expired packaged job.')
             finally:
-                os._exit(3)  # This interpreter belongs solely to the packaged CLI.
+                # This interpreter belongs solely to the packaged CLI.
+                os._exit(zap_errors.exit_status(zap_errors.TIME_LIMIT))
         timer = threading.Timer(seconds, stop_worker)
     timer.daemon = True
     token = _owned_job_expires.set(deadline)
@@ -767,7 +781,7 @@ def wait_for_zap_start(zap, timeout_in_secs = 600):
             time.sleep(1)
 
     if not version:
-        raise IOError(
+        raise StartError(
           errno.EIO,
           'Failed to connect to ZAP after {0} seconds'.format(timeout_in_secs))
 
@@ -898,7 +912,8 @@ def stop_docker(cid, *, owned_job=False):
             subprocess.run(['docker', 'rm', '--force', cid], check=True, timeout=10,
                            stdout=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as error:
-            raise PackagedJobInterrupted('Could not confirm removal of the owned ZAP container.') from error
+            raise PackagedJobInterrupted('Could not confirm removal of the owned ZAP container.',
+                                         zap_errors.ENVIRONMENT) from error
         return
 
     # Close container - ignore failures
@@ -922,7 +937,7 @@ def stop_docker(cid, *, owned_job=False):
 def zap_access_target(zap, target):
     res = zap.urlopen(target)
     if res.startswith("ZAP Error"):
-        raise IOError(errno.EIO, 'ZAP failed to access: {0}'.format(target))
+        raise TargetError(errno.EIO, 'ZAP failed to access: {0}'.format(target))
 
 
 def zap_tune(zap):
@@ -945,7 +960,7 @@ _SPIDER_FINAL_STATUS_SECONDS = 1
 
 
 @contextmanager
-def _spider_control_timeout(seconds, message='Timed out waiting for the spider control API.'):
+def _spider_control_timeout(seconds, message='Timed out waiting for the spider control API.', error=TimeoutError):
     if (not hasattr(signal, 'setitimer') or threading.current_thread() is not threading.main_thread()
             or signal.getsignal(signal.SIGALRM) != signal.SIG_DFL
             or signal.getitimer(signal.ITIMER_REAL) != (0, 0)):
@@ -954,7 +969,7 @@ def _spider_control_timeout(seconds, message='Timed out waiting for the spider c
         return
 
     def timed_out(_signum, _frame):
-        raise TimeoutError(message)
+        raise error(message)
 
     previous = signal.signal(signal.SIGALRM, timed_out)
     try:
@@ -980,7 +995,7 @@ def _spider_status_timeout(deadline, label):
         return _SPIDER_CONTROL_SECONDS
     remaining = deadline + _SPIDER_FINAL_STATUS_SECONDS - time.monotonic()
     if remaining <= 0:
-        raise TimeoutError(label + ' did not finish within its configured duration.')
+        raise TimeLimitError(label + ' did not finish within its configured duration.')
     return min(_SPIDER_CONTROL_SECONDS, remaining)
 
 
@@ -1011,7 +1026,7 @@ def _wait_for_spider(spider, scan_id, label, max_minutes=None):
             with _spider_control_timeout(_spider_status_timeout(deadline, label)):
                 raw = str(spider.status(scan_id))
             if not re.fullmatch(r'[0-9]{1,3}', raw) or int(raw) > 100:
-                raise ValueError(label + ' returned an invalid progress value.')
+                raise EngineValueError(label + ' returned an invalid progress value.')
             progress = int(raw)
             if progress == 100:
                 # Check elapsed time even when an embedding application owns the timer.
@@ -1023,14 +1038,14 @@ def _wait_for_spider(spider, scan_id, label, max_minutes=None):
                 with _spider_control_timeout(_SPIDER_CONTROL_SECONDS):
                     minutes = spider.option_max_duration if max_minutes is None else max_minutes
                 if not re.fullmatch(r'[0-9]+', str(minutes)):
-                    raise ValueError(label + ' returned an invalid time budget.')
+                    raise EngineValueError(label + ' returned an invalid time budget.')
                 if int(minutes) > 0:
                     deadline = started + 60 * int(minutes)
                 duration_known = True
             if deadline is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise TimeoutError(label + ' did not finish within its configured duration.')
+                    raise TimeLimitError(label + ' did not finish within its configured duration.')
                 delay = min(5, remaining)
     except TimeoutError:
         _stop_spider_run(spider, scan_id, label)
@@ -1056,7 +1071,8 @@ def zap_spider(zap, target):
     if not str(spider_scan_id).isdigit():
         raise_scan_not_started()
     if _wait_for_spider(zap.spider, spider_scan_id, 'Spider'):
-        logging.warning('Spider stopped at its time limit before finishing. Crawl coverage is incomplete.')
+        zap_errors.log_warning(zap_errors.TIME_LIMIT,
+                               'Spider stopped at its time limit before finishing. Crawl coverage is incomplete.')
 
 
 @hook(wrap=True)
@@ -1077,7 +1093,7 @@ def _zap_ajax_spider(zap, target, max_time, *, report_result_count):
         with _spider_control_timeout(_SPIDER_CONTROL_SECONDS):
             result = zap.ajaxSpider.set_option_max_duration(str(max_time))
         if result != 'OK':
-            raise IOError('Ajax Spider did not accept its requested time budget.')
+            raise EngineError('Ajax Spider did not accept its requested time budget.')
         if int(max_time) > 0:
             deadline = time.monotonic() + 60 * int(max_time)
 
@@ -1108,13 +1124,14 @@ def _zap_ajax_spider(zap, target, max_time, *, report_result_count):
             logging.debug('Ajax Spider stopped')
             return
         if status != 'running':
-            raise IOError('Ajax Spider returned an invalid status. Completion was not confirmed.')
+            raise EngineError('Ajax Spider returned an invalid status. Completion was not confirmed.')
         if deadline is not None and time.monotonic() >= deadline:
-            raise TimeoutError('Ajax Spider did not finish within its configured duration.')
+            raise TimeLimitError('Ajax Spider did not finish within its configured duration.')
 
 
 # Client Spider 0.35.0 reports progress 100 for a normal end, its own time limit
 # and a stop request alike. Its global counters tell those outcomes apart.
+CLIENT_SPIDER_BROWSER_TEST = 'Client Spider browser completed a task'
 _CLIENT_SPIDER_COUNTERS = {
     'started': 'stats.client.spider.started',
     'finished': 'stats.client.spider.task.finished',
@@ -1164,7 +1181,7 @@ def zap_client_spider(zap, target, max_time):
         with _spider_control_timeout(_SPIDER_CONTROL_SECONDS):
             result = zap.clientSpider.set_option_max_duration(str(max_time))
         if result != 'OK':
-            raise IOError('Client Spider did not accept its requested time budget.')
+            raise EngineError('Client Spider did not accept its requested time budget.')
     with _spider_start_acknowledgement('Client Spider'):
         if scan_user:
             logging.debug('Client Spider %s as user %s', target, scan_user['name'])
@@ -1177,13 +1194,15 @@ def zap_client_spider(zap, target, max_time):
     at_budget = _wait_for_spider(zap.clientSpider, spider_scan_id, 'Client Spider', max_time or None)
     outcome = _client_spider_outcome(before, _client_spider_counters(zap))
     if outcome == 'browser_failed':
-        raise IOError('Client Spider did not complete a browser task. Check that its browser can start.')
+        raise BrowserError('Client Spider did not complete a browser task. Check that its browser can start.')
     if at_budget and outcome == 'completed':
         outcome = 'time_limit'
     if outcome == 'time_limit' or at_budget:
-        logging.warning('Client Spider stopped at its time limit before finishing. Browser coverage is incomplete.')
+        zap_errors.log_warning(zap_errors.TIME_LIMIT, 'Client Spider stopped at its time limit before finishing. '
+                               'Browser coverage is incomplete.')
     if outcome == 'unknown':
-        logging.warning('Client Spider run health is unknown because its statistics are unavailable.')
+        zap_errors.log_warning(zap_errors.BROWSER,
+                               'Client Spider run health is unknown because its statistics are unavailable.')
     return outcome
 
 
@@ -1213,16 +1232,16 @@ def zap_wait_for_passive_scan(zap, timeout_in_secs=0):
     def time_left():
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise TimeoutError(timeout_message)
+            raise TimeLimitError(timeout_message)
         return remaining
 
     while True:
-        timer = nullcontext() if deadline is None else _spider_control_timeout(time_left(), timeout_message)
+        timer = nullcontext() if deadline is None else _spider_control_timeout(time_left(), timeout_message, TimeLimitError)
         with timer:
             records = str(zap.pscan.records_to_scan)
         delay = 2 if deadline is None else min(2, time_left())
         if not re.fullmatch(r'[0-9]+', records):
-            raise IOError('Invalid passive scan queue count.')
+            raise EngineError('Invalid passive scan queue count.')
         if not records.lstrip('0'):
             logging.debug('Passive scanning complete')
             return
@@ -1314,8 +1333,8 @@ def _read_scoped_alerts(zap, baseurl, ignore_scan_rules, matcher):
             if not matcher.in_scope(plugin_id, url):
                 continue
             if membership is None:
-                raise UserInputException('Target report incomplete. The scope of a recorded alert URL '
-                                         'could not be determined. Review the saved alert in ZAP.')
+                raise ReportScopeError('Target report incomplete. The scope of a recorded alert URL '
+                                       'could not be determined. Review the saved alert in ZAP.')
             if (plugin_id not in alert_dict):
                 alert_dict[plugin_id] = []
             alert_dict[plugin_id].append(alert)
@@ -1387,11 +1406,36 @@ def check_zap_client_version():
         logging.warning(OLD_ZAP_CLIENT_WARNING)
 
 
+def int_option(option, value):
+    try:
+        return int(value)
+    except ValueError:
+        zap_errors.fail(zap_errors.USAGE, 'Option %s needs a whole number, not %r.', option, value)
+
+
+def load_progress_file(path, in_progress_issues):
+    """Read the -p progress file into in_progress_issues, keyed by rule ID."""
+    try:
+        with open(path) as f:
+            progress = json.load(f)
+        for issue in progress["issues"]:
+            if issue["state"] == "inprogress":
+                in_progress_issues[issue["id"]] = issue
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        zap_errors.fail(zap_errors.CONFIG, 'Failed to load progress file %s: %s', path, error)
+
+
 def write_report(file_path, report):
     if not isinstance(report, binary_type):
         report = report.encode('utf-8')
-    with publish_wrapper_output(file_path) as f:
-        f.write(report)
+    try:
+        with publish_wrapper_output(file_path) as f:
+            f.write(report)
+    except OutputError:
+        raise
+    except OSError as error:
+        raise OutputError(error.errno, 'Could not write the report {0}: {1}'.format(
+            file_path, error.strerror or error)) from error
 
 @hook(wrap=True)
 def zap_import_context(zap, context_file):
@@ -1493,7 +1537,7 @@ def get_af_spiderClient(target, mins):
             'url': target,
             'maxDuration': mins},
         'tests': [
-            {'name': 'Client Spider browser completed a task', 'type': 'stats',
+            {'name': CLIENT_SPIDER_BROWSER_TEST, 'type': 'stats',
              'statistic': _CLIENT_SPIDER_COUNTERS['finished'], 'operator': '>=', 'value': 1, 'onFail': 'error'},
             {'name': 'Client Spider finished before its time limit', 'type': 'stats',
              'statistic': _CLIENT_SPIDER_COUNTERS['time_limit'], 'operator': '==', 'value': 0, 'onFail': 'warn'}]
