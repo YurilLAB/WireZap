@@ -277,7 +277,7 @@ class TestErrorCodesAutomationFramework(unittest.TestCase):
         self.addCleanup(root.cleanup)
         self.root = Path(root.name)
 
-    def run_plan(self, outcome):
+    def run_plan(self, outcome, *, output='', options=()):
         baseline = self.baseline
 
         def run_zap(_, options, **kwargs):
@@ -288,16 +288,17 @@ class TestErrorCodesAutomationFramework(unittest.TestCase):
                 raise outcome
             if outcome is not None:
                 Path(summary).write_text(json.dumps(outcome))
-            return ''
+            return output
 
         with patch.object(baseline, 'running_in_docker', return_value=True), \
                 patch.object(baseline, 'check_zap_client_version'), \
                 patch.object(baseline.Path, 'home', return_value=self.root), \
                 patch.object(baseline, 'AF_MAPPED_PLAN', str(self.root / 'mapped' / 'zap.yaml')), \
                 patch.object(baseline, 'run_zap_inline', side_effect=run_zap), \
-                patch('builtins.print'), self.assertLogs(level='INFO') as logs, \
+                patch('builtins.print') as printed, self.assertLogs(level='INFO') as logs, \
                 self.assertRaises(SystemExit) as stopped:
-            baseline.main(['-P', '19000', '-z', '-silent', '-j', '-t', 'https://fixture.invalid'])
+            baseline.main(['-P', '19000', '-z', '-silent', '-j', *options, '-t', 'https://fixture.invalid'])
+        self.printed = '\n'.join(' '.join(map(str, c.args)) for c in printed.call_args_list)
         return stopped.exception.code, logs
 
     def test_plan_outcomes_exit_with_their_category(self):
@@ -324,6 +325,42 @@ class TestErrorCodesAutomationFramework(unittest.TestCase):
                 code, logs = self.run_plan(counts)
                 self.assertEqual(code, expected)
                 self.assertFalse([line for line in logs.output if 'ERROR [WZ-' in line])
+
+    def test_ajax_spider_stand_in_without_a_browser_fails_before_reports(self):
+        # The plan output when the stand-in Client Spider started but no browser task finished.
+        output = ('Automation plan warnings:\n\tJob spiderAjax test of type stats failed: '
+                  + zap_common.AJAX_SPIDER_BROWSER_TEST + ' [0 < 1]\n')
+        with patch.object(self.baseline, 'publish_af_reports') as publish:
+            code, logs = self.run_plan({'pass': 3, 'warn': 0, 'fail': 0}, output=output, options=('--ajax-spider',))
+        self.assertEqual(code, zap_errors.BROWSER.exit_status)
+        self.assertTrue([line for line in logs.output if 'ERROR [WZ-BROWSER] Ajax Spider did not complete a browser task'
+                         in line], logs.output)
+        publish.assert_not_called()
+        self.assertNotIn(zap_common.AJAX_SPIDER_BROWSER_TEST, self.printed)
+        self.assertNotIn('Automation plan warnings', self.printed)
+
+    def test_ajax_spider_add_on_keeps_the_alert_exit_code_and_hides_the_probes(self):
+        # A separately installed AJAX Spider leaves the Client Spider counters at zero, so both probes fail.
+        probes = ''.join('\tJob spiderAjax test of type stats failed: ' + name + ' [0 < 1]\n'
+                         for name in (zap_common.AJAX_SPIDER_STAND_IN_TEST, zap_common.AJAX_SPIDER_BROWSER_TEST))
+        other = '\tJob spider test of type stats failed: Other check [0 < 1]\n'
+        for warnings, expected_output in ((probes, ''), (probes + other, 'Automation plan warnings:\n' + other.rstrip())):
+            with self.subTest(other=bool(expected_output)), \
+                    patch.object(self.baseline, 'publish_af_reports') as publish:
+                code, logs = self.run_plan({'pass': 3, 'warn': 0, 'fail': 0}, output='Automation plan warnings:\n' + warnings,
+                                           options=('--ajax-spider',))
+            self.assertEqual(code, 0)
+            self.assertFalse([line for line in logs.output if 'ERROR [WZ-' in line], logs.output)
+            publish.assert_called_once()
+            plan_output = self.printed.replace('Using the Automation Framework', '').strip()
+            self.assertEqual(plan_output, expected_output)
+
+    def test_client_spider_plan_ignores_ajax_spider_probe_names(self):
+        output = ('Automation plan warnings:\n\tJob spiderAjax test of type stats failed: '
+                  + zap_common.AJAX_SPIDER_BROWSER_TEST + ' [0 < 1]\n')
+        code, logs = self.run_plan({'pass': 3, 'warn': 0, 'fail': 0}, output=output)
+        self.assertEqual(code, 0)
+        self.assertFalse([line for line in logs.output if 'ERROR [WZ-' in line], logs.output)
 
 
 if __name__ == '__main__':

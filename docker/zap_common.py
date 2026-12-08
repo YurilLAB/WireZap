@@ -1086,6 +1086,9 @@ def zap_baseline_ajax_spider(zap, target, max_time):
 
 
 def _zap_ajax_spider(zap, target, max_time, *, report_result_count):
+    # Without the AJAX Spider add-on, the Client Spider runs this scan, so its counters show
+    # whether a browser started. A separately installed AJAX Spider leaves them unchanged.
+    before = _client_spider_counters(zap)
     deadline = None
     if max_time:
         if not re.fullmatch(r'[0-9]+', str(max_time)):
@@ -1122,6 +1125,8 @@ def _zap_ajax_spider(zap, target, max_time, *, report_result_count):
         _spider_status_timeout(deadline, 'Ajax Spider')
         if status == 'stopped':
             logging.debug('Ajax Spider stopped')
+            # Return nothing, as before, because zap_ajax_spider_wrap hooks receive the return value.
+            _report_ajax_spider_outcome(before, _client_spider_counters(zap))
             return
         if status != 'running':
             raise EngineError('Ajax Spider returned an invalid status. Completion was not confirmed.')
@@ -1139,6 +1144,13 @@ _CLIENT_SPIDER_COUNTERS = {
 }
 # A local statistics read is brief. Keep it close to the run budget like a stop request.
 _CLIENT_SPIDER_STATS_SECONDS = 5
+
+# Plan tests for the Ajax Spider job. Unlike the Client Spider job's tests, these only warn, because a
+# separately installed AJAX Spider add-on does not update the Client Spider counters. The baseline
+# script reads the results from the plan output: the stand-in started but no browser task finished.
+AJAX_SPIDER_STAND_IN_TEST = 'Ajax Spider ran on the Client Spider'
+AJAX_SPIDER_BROWSER_TEST = 'Ajax Spider browser completed a task'
+AJAX_SPIDER_BROWSER_FAILURE = 'Ajax Spider did not complete a browser task. Check that its browser can start.'
 
 
 def _client_spider_counters(zap):
@@ -1172,6 +1184,18 @@ def _client_spider_outcome(before, after):
     if delta['time_limit'] > 0:
         return 'time_limit'
     return 'completed'
+
+
+def _report_ajax_spider_outcome(before, after):
+    outcome = _client_spider_outcome(before, after)
+    if outcome == 'browser_failed':
+        raise BrowserError(AJAX_SPIDER_BROWSER_FAILURE)
+    if outcome == 'time_limit':
+        zap_errors.log_warning(zap_errors.TIME_LIMIT, 'Ajax Spider stopped at its time limit before finishing. '
+                               'Browser coverage is incomplete.')
+    if outcome == 'unknown':
+        # Expected with the AJAX Spider add-on, which does not update the Client Spider counters.
+        logging.debug('Ajax Spider run health is unknown because the Client Spider counters did not change.')
 
 
 @hook(wrap=True)
@@ -1522,12 +1546,43 @@ def get_af_spider(target, mins):
         }
 
 def get_af_spiderAjax(target, mins):
+    # These checks read ZAP's default in-memory statistics. A fresh plan starts them at zero.
     return {
         'type': 'spiderAjax',
         'parameters': {
             'url': target,
-            'maxDuration': mins}
+            'maxDuration': mins},
+        'tests': [
+            {'name': AJAX_SPIDER_STAND_IN_TEST, 'type': 'stats',
+             'statistic': _CLIENT_SPIDER_COUNTERS['started'], 'operator': '>=', 'value': 1, 'onFail': 'warn'},
+            {'name': AJAX_SPIDER_BROWSER_TEST, 'type': 'stats',
+             'statistic': _CLIENT_SPIDER_COUNTERS['finished'], 'operator': '>=', 'value': 1, 'onFail': 'warn'},
+            {'name': 'Ajax Spider finished before its time limit', 'type': 'stats',
+             'statistic': _CLIENT_SPIDER_COUNTERS['time_limit'], 'operator': '==', 'value': 0, 'onFail': 'warn'}]
         }
+
+
+def _af_test_failed(line, name):
+    # ZAP reports a failed plan test as "Job <job> test of type <type> failed: <name> [<detail>]".
+    return 'failed: ' + name + ' [' in line
+
+
+def af_ajax_spider_browser_failed(output):
+    """Whether the plan's Ajax Spider stand-in started but its browser completed no task."""
+    lines = (output or '').splitlines()
+    return (any(_af_test_failed(line, AJAX_SPIDER_BROWSER_TEST) for line in lines)
+            and not any(_af_test_failed(line, AJAX_SPIDER_STAND_IN_TEST) for line in lines))
+
+
+def hide_af_ajax_spider_probes(output):
+    """Remove the Ajax Spider probe results, which the baseline script reports itself."""
+    probes = (AJAX_SPIDER_STAND_IN_TEST, AJAX_SPIDER_BROWSER_TEST)
+    lines = [line for line in (output or '').splitlines()
+             if not any(_af_test_failed(line, name) for name in probes)]
+    # Drop a warnings heading that no longer has any entries below it.
+    return '\n'.join(line for index, line in enumerate(lines)
+                     if not (line.strip() == 'Automation plan warnings:'
+                             and not (index + 1 < len(lines) and lines[index + 1].startswith('\t'))))
 
 def get_af_spiderClient(target, mins):
     # These checks read ZAP's default in-memory statistics. A fresh plan starts them at zero.

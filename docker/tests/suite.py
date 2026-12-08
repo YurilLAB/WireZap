@@ -19,13 +19,18 @@ def get_test_cases(directory):
         module_name = os.path.basename(module_path).replace('.py', '')
         class_name  = module_name_to_class(module_name)
         mod = __import__(module_name, fromlist=[class_name])
-        klass = getattr(mod, class_name)
+        # Run every test class the module defines, not only the one named after it.
+        classes = [klass for klass in vars(mod).values()
+                   if isinstance(klass, type) and issubclass(klass, unittest.TestCase)
+                   and klass.__module__ == mod.__name__]
+        if getattr(mod, class_name, None) not in classes:
+            raise ImportError('%s does not define %s' % (module_name, class_name))
 
-        # add a default priority
-        if not hasattr(klass, 'priority'):
-            klass.priority = 1000
-        
-        test_list.append(klass)
+        for klass in classes:
+            # add a default priority
+            if not hasattr(klass, 'priority'):
+                klass.priority = 1000
+            test_list.append(klass)
     # lower priority number ... the sooner it gets loaded
     return sorted(test_list, key=lambda k: k.priority, reverse=False)
 

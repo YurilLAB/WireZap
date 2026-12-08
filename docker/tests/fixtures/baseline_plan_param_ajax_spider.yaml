@@ -19,6 +19,25 @@ jobs:
 - parameters:
     maxDuration: 1
     url: https://example.com/
+  tests:
+  - name: Ajax Spider ran on the Client Spider
+    onFail: warn
+    operator: '>='
+    statistic: stats.client.spider.started
+    type: stats
+    value: 1
+  - name: Ajax Spider browser completed a task
+    onFail: warn
+    operator: '>='
+    statistic: stats.client.spider.task.finished
+    type: stats
+    value: 1
+  - name: Ajax Spider finished before its time limit
+    onFail: warn
+    operator: ==
+    statistic: stats.client.spider.event.max.time
+    type: stats
+    value: 0
   type: spiderAjax
 - parameters:
     maxDuration: 0

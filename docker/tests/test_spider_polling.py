@@ -308,6 +308,46 @@ class TestSpiderPolling(unittest.TestCase):
                             stats=[self.client_stats(0, 0, 0), self.client_stats(1, 0, 0)])
         self.engine.stop.assert_called_once_with("7")
 
+    def run_ajax(self, stats):
+        # The wrapper reports the outcome itself and returns nothing, as zap_ajax_spider_wrap hooks expect.
+        self.ajax = Mock()
+        self.ajax.set_option_max_duration.return_value = "OK"
+        self.ajax.scan.return_value = "OK"
+        type(self.ajax).status = PropertyMock(side_effect=["running", "stopped"])
+        zap = Mock(ajaxSpider=self.ajax)
+        zap.stats.stats.side_effect = stats
+        with patch.object(zap_common.time, "sleep"):
+            self.assertIsNone(zap_common.zap_ajax_spider(zap, "http://fixture.invalid/", 1))
+
+    def test_ajax_stand_in_reports_its_client_spider_outcome(self):
+        # Without the AJAX Spider add-on, the Client Spider runs the scan and updates its counters.
+        before = self.client_stats(0, 0, 0)
+        for outcome, after, warning in (("completed", self.client_stats(1, 4, 0), None),
+                                        ("time_limit", self.client_stats(1, 4, 1),
+                                         "WARNING [WZ-TIME-LIMIT] Ajax Spider stopped at its time limit")):
+            with self.subTest(outcome=outcome), self.assertLogs(level="DEBUG") as logs:
+                self.run_ajax([before, after])
+            warnings = [line for line in logs.output if line.startswith("WARNING:")]
+            self.assertEqual([warning in line for line in warnings], [True] if warning else [])
+            self.ajax.stop.assert_not_called()
+
+    def test_ajax_stand_in_without_a_finished_browser_task_fails(self):
+        for after in (self.client_stats(1, 0, 0), self.client_stats(1, 0, 1)):
+            with self.subTest(after=after), \
+                    self.assertRaisesRegex(zap_errors.BrowserError, "Ajax Spider did not complete a browser task"):
+                self.run_ajax([self.client_stats(0, 0, 0), after])
+            self.ajax.stop.assert_not_called()
+
+    def test_native_ajax_spider_is_not_judged_by_client_spider_counters(self):
+        # A separately installed AJAX Spider leaves the Client Spider counters unchanged.
+        earlier = self.client_stats(2, 0, 1)
+        for before, after in ((earlier, earlier), (self.client_stats(0, 0, 0), self.client_stats(0, 0, 0)),
+                              (OSError("control unavailable"), earlier), (earlier, ["not", "a", "map"])):
+            with self.subTest(before=before, after=after), self.assertLogs(level="DEBUG") as logs:
+                self.run_ajax([before, after])
+            self.assertFalse([line for line in logs.output if not line.startswith("DEBUG:")], logs.output)
+            self.assertIn("Ajax Spider run health is unknown", "\n".join(logs.output))
+
     def test_time_limit_with_unreadable_counters_reports_both(self):
         with self.assertLogs(level="WARNING") as logs:
             self.run_spider("clientSpider", ["47"] * 100, minutes=1, stats=[OSError("control unavailable")] * 2)

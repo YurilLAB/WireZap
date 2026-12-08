@@ -612,16 +612,21 @@ def _run(argv, resources, deadlines, api_key):
                 # The default AF exit code 2 means the plan completed with warnings.
                 out = run_zap_inline(port, params, allowed_exit_codes=(0, 2))
 
-                status = af_summary_exit_code(summary_file, ignore_warn)
-                if status != 3:
-                    publish_af_reports(reports)
+                # Like a Client Spider browser failure, this fails the plan before any report is published.
+                status_message = None
+                if ajax and ajax_spider and af_ajax_spider_browser_failed(out):
+                    status, status_category, status_message = 3, zap_errors.BROWSER, AJAX_SPIDER_BROWSER_FAILURE
                 else:
-                    status_category = af_summary_category(summary_file)
+                    status = af_summary_exit_code(summary_file, ignore_warn)
+                    if status != 3:
+                        publish_af_reports(reports)
+                    else:
+                        status_category = af_summary_category(summary_file)
 
                 ignore_strs = ["Found Java version", "Available memory", "Using JVM args", "Add-on already installed", "[main] INFO",
                                "Automation plan succeeded"]
 
-                for line in out.splitlines():
+                for line in hide_af_ajax_spider_probes(out).splitlines():
                     if any(x in line for x in ignore_strs):
                         continue
                     print(line)
@@ -634,7 +639,7 @@ def _run(argv, resources, deadlines, api_key):
                 fail(zap_errors.category_of(err), 'Failed to prepare or run the Automation Framework plan: %s', err)
 
             if status == 3:
-                fail(status_category)
+                fail(status_category, status_message)
             sys.exit(status)
 
         else:

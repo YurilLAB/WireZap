@@ -134,11 +134,14 @@ class TestZapCommon(unittest.TestCase):
         zap = zapv2.ZAPv2()
         for reply in ({"code": "internal_error", "message": "Status unavailable"},
                       {"status": ""}, {"status": None}):
+            # The wrapper reads the Client Spider counters before it starts the scan.
             with self.subTest(reply=reply), patch("time.sleep"), \
-                    patch.object(zap, "_request", side_effect=[{"Result": "OK"}, reply]) as request:
+                    patch.object(zap, "_request", side_effect=[{"stats": {}}, {"Result": "OK"}, reply]) as request:
                 with self.assertRaisesRegex(IOError, "Ajax Spider.*status"):
                     zap_common.zap_ajax_spider(zap, "http://fixture.invalid/", None)
-                self.assertEqual(request.call_count, 2)
+                self.assertEqual(request.call_count, 3)
+                self.assertEqual(request.call_args_list[0].args,
+                                 (zap.base + "stats/view/stats/", {"keyPrefix": "stats.client.spider"}))
 
     def test_zap_ajax_spider_raises_exception_if_not_started(self):
         """AJAX Spider raises exception if not started."""
