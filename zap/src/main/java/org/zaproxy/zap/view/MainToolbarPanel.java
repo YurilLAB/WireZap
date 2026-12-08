@@ -30,6 +30,8 @@ import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
+import java.io.IOException;
+import java.io.StringReader;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
@@ -40,6 +42,9 @@ import javax.swing.JToggleButton;
 import javax.swing.JToolBar;
 import javax.swing.SwingUtilities;
 import javax.swing.ToolTipManager;
+import javax.swing.plaf.basic.BasicHTML;
+import javax.swing.text.BadLocationException;
+import javax.swing.text.html.HTMLEditorKit;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.parosproxy.paros.Constant;
@@ -263,6 +268,24 @@ public class MainToolbarPanel extends JPanel {
         removeToolBarComponent(separator);
     }
 
+    /**
+     * Returns the text of a Swing HTML string, with line breaks as spaces, or the string itself if
+     * it is not HTML.
+     */
+    static String plainText(String text) {
+        if (!BasicHTML.isHTMLString(text)) {
+            return text;
+        }
+        var kit = new HTMLEditorKit();
+        var document = kit.createDefaultDocument();
+        try {
+            kit.read(new StringReader(text), document, 0);
+            return document.getText(0, document.getLength()).replaceAll("\\s+", " ").strip();
+        } catch (IOException | BadLocationException e) {
+            return text.replaceAll("<[^>]*>", " ").replaceAll("\\s+", " ").strip();
+        }
+    }
+
     private JComboBox<String> getModeSelect() {
         if (modeSelect == null) {
             modeSelect = new JComboBox<>();
@@ -271,10 +294,12 @@ public class MainToolbarPanel extends JPanel {
             modeSelect.addItem(Constant.messages.getString("view.toolbar.mode.standard.select"));
             modeSelect.addItem(Constant.messages.getString("view.toolbar.mode.attack.select"));
 
-            modeSelect.setToolTipText(Constant.messages.getString("view.toolbar.mode.tooltip"));
-            modeSelect
-                    .getAccessibleContext()
-                    .setAccessibleName(Constant.messages.getString("view.toolbar.mode.tooltip"));
+            String tooltip = Constant.messages.getString("view.toolbar.mode.tooltip");
+            modeSelect.setToolTipText(tooltip);
+            // Screen readers read markup aloud, so give them a short name and the tooltip's text.
+            var accessible = modeSelect.getAccessibleContext();
+            accessible.setAccessibleName(Constant.messages.getString("wirezap.toolbar.mode.name"));
+            accessible.setAccessibleDescription(plainText(tooltip));
             // Increase the time the tooltip is displayed, to give people a chance to read it!
             ToolTipManager.sharedInstance().setDismissDelay(12000);
             ToolTipManager.sharedInstance().registerComponent(modeSelect);

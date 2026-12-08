@@ -39,6 +39,7 @@
 // ZAP: 2022/02/26 Remove code deprecated in 2.5.0
 // ZAP: 2022/08/05 Address warns with Java 18 (Issue 7389).
 // ZAP: 2024/10/07 Add stats to main toolbar buttons (Issue 8375).
+// WireZap: 2026/12/08 Focus a control when the frame gains focus without a focus owner.
 package org.parosproxy.paros.view;
 
 import java.awt.BorderLayout;
@@ -70,6 +71,7 @@ import org.parosproxy.paros.model.OptionsParam;
 import org.parosproxy.paros.model.Session;
 import org.zaproxy.zap.utils.DisplayUtils;
 import org.zaproxy.zap.utils.Stats;
+import org.zaproxy.zap.view.FocusRecovery;
 import org.zaproxy.zap.view.MainToolbarPanel;
 import org.zaproxy.zap.view.ZapToggleButton;
 import org.zaproxy.zap.view.widgets.PopupButton;
@@ -261,6 +263,9 @@ public class MainFrame extends AbstractFrame {
                         getMainMenuBar().getMenuFileControl().exit();
                     }
                 });
+        // Startup prompts can leave the frame focused without a focus owner, so keyboard and
+        // screen reader users would reach no control until they click.
+        FocusRecovery.install(this);
 
         this.setVisible(false);
     }
