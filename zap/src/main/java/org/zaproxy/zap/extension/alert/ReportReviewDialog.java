@@ -21,6 +21,8 @@ package org.zaproxy.zap.extension.alert;
 
 import com.formdev.flatlaf.FlatClientProperties;
 import java.awt.BorderLayout;
+import java.awt.Component;
+import java.awt.Container;
 import java.awt.FlowLayout;
 import java.awt.GridLayout;
 import java.awt.Toolkit;
@@ -40,10 +42,8 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
+import java.security.MessageDigest;
 import java.util.Arrays;
-import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -65,7 +65,9 @@ import javax.swing.JPasswordField;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
+import javax.swing.Timer;
 import javax.swing.UIManager;
 import javax.swing.text.BadLocationException;
 import javax.swing.text.DefaultCaret;
@@ -80,9 +82,6 @@ final class ReportReviewDialog extends JDialog {
 
     /** Undo keeps at least the latest step, and older steps up to about 16 MiB of text. */
     private static final long HISTORY_CHARS = 8L << 20;
-
-    /** The text before a redaction, and the selection that started it. */
-    private record Step(String text, int start, int end, String passage) {}
 
     /** What a redaction replaces, chosen by the user after seeing the counts. */
     private enum Scope {
@@ -101,6 +100,7 @@ final class ReportReviewDialog extends JDialog {
     private final JButton redact = button("redact", () -> redact(false));
     private final JButton redactAll = button("redactall", () -> redact(true));
     private final JButton undo = button("undo", this::undoRedaction);
+    private final JButton redo = button("redo", this::redoRedaction);
     private final JButton save = button("save", () -> export(Export.TEXT));
     private final JButton savePdf = button("savepdf", () -> export(Export.PDF));
     private final JButton copyPdf = button("copypdf", () -> export(Export.COPY_PDF));
@@ -119,19 +119,36 @@ final class ReportReviewDialog extends JDialog {
                 }
             };
 
-    /** Text before each redaction, newest first, within {@link #HISTORY_CHARS}. */
-    private final Deque<Step> history = new ArrayDeque<>();
+    /**
+     * Versions for Undo and Redo, and the redacted passages for Find Sensitive Text, encrypted in
+     * memory until the review closes.
+     */
+    private final ReportReviewHistory history = new ReportReviewHistory(HISTORY_CHARS);
 
-    /** Passages redacted in this review. Find Sensitive Text stops at their other forms. */
-    private final List<String> redactedPassages = new ArrayList<>();
+    /** Fingerprints of the text as loaded, and as last loaded or exported. */
+    private byte[] loadedPrint = history.fingerprint("");
 
-    private long historyChars;
-
-    /** The text as loaded, and as last loaded or exported. */
-    private String loadedText = "";
-
-    private String savedText = "";
+    private byte[] savedPrint = loadedPrint;
     private JComponent announced;
+
+    /**
+     * Screen readers read a newly focused control, description included, a little after the focus
+     * change. An outcome set on it in the meantime would be read twice: with the control and again
+     * as a change. Such an outcome waits until the control has had focus this long.
+     */
+    private static final int FOCUS_SETTLE_MS = 500;
+
+    private Timer pendingAnnouncement;
+    private Component lastFocused;
+    private long lastFocusedAt;
+    private final FocusAdapter focusClock =
+            new FocusAdapter() {
+                @Override
+                public void focusGained(FocusEvent event) {
+                    lastFocused = event.getComponent();
+                    lastFocusedAt = System.nanoTime();
+                }
+            };
     private boolean originalProtected;
     private boolean hasReport;
     private boolean imported;
@@ -172,6 +189,7 @@ final class ReportReviewDialog extends JDialog {
         editActions.add(redact);
         editActions.add(redactAll);
         editActions.add(undo);
+        editActions.add(redo);
         var exportActions = actionRow();
         exportActions.add(save);
         String pdfDescription = msg("pdfformat");
@@ -213,6 +231,27 @@ final class ReportReviewDialog extends JDialog {
                         },
                         KeyStroke.getKeyStroke(KeyEvent.VK_Z, shortcut),
                         JComponent.WHEN_IN_FOCUSED_WINDOW);
+        redo.setToolTipText(
+                Constant.messages.getString(
+                        "wirezap.reportreview.redotip",
+                        InputEvent.getModifiersExText(shortcut)
+                                + "+"
+                                + KeyEvent.getKeyText(KeyEvent.VK_Y)));
+        for (var keys :
+                List.of(
+                        KeyStroke.getKeyStroke(KeyEvent.VK_Y, shortcut),
+                        KeyStroke.getKeyStroke(
+                                KeyEvent.VK_Z, shortcut | InputEvent.SHIFT_DOWN_MASK))) {
+            getRootPane()
+                    .registerKeyboardAction(
+                            event -> {
+                                if (redo.isEnabled()) {
+                                    redoRedaction();
+                                }
+                            },
+                            keys,
+                            JComponent.WHEN_IN_FOCUSED_WINDOW);
+        }
 
         var content = new JPanel(new BorderLayout(0, 8));
         content.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
@@ -220,6 +259,7 @@ final class ReportReviewDialog extends JDialog {
         content.add(new JScrollPane(text), BorderLayout.CENTER);
         content.add(bottom, BorderLayout.PAGE_END);
         setContentPane(content);
+        timeFocus(content);
         if (snapshot == null) {
             source.setText(msg("choosefirst"));
             status.setText(msg("hint"));
@@ -228,6 +268,15 @@ final class ReportReviewDialog extends JDialog {
             load(snapshot, "snapshot");
         }
         packForScreen(this, owner);
+    }
+
+    private void timeFocus(Container container) {
+        for (Component child : container.getComponents()) {
+            child.addFocusListener(focusClock);
+            if (child instanceof Container nested) {
+                timeFocus(nested);
+            }
+        }
     }
 
     private static void packForScreen(JDialog dialog, Window owner) {
@@ -289,9 +338,9 @@ final class ReportReviewDialog extends JDialog {
     private void load(String value, String label) {
         originalProtected = false;
         hasReport = true;
-        loadedText = value;
-        savedText = value;
-        forgetHistory();
+        history.clear();
+        loadedPrint = history.fingerprint(value);
+        savedPrint = loadedPrint;
         display(value);
         source.setText(msg(label));
         status.setText(msg("hint"));
@@ -302,23 +351,9 @@ final class ReportReviewDialog extends JDialog {
     private void display(String value) {
         replaceText(text, value);
         // Undoing every redaction restores the original, which may then be protected.
-        edited = !value.equals(loadedText);
-        dirty = !value.equals(savedText);
-    }
-
-    private void forgetHistory() {
-        history.clear();
-        historyChars = 0;
-        redactedPassages.clear();
-    }
-
-    private void remember(Step step) {
-        history.push(step);
-        historyChars += step.text().length();
-        redactedPassages.add(step.passage());
-        while (history.size() > 1 && historyChars > HISTORY_CHARS) {
-            historyChars -= history.removeLast().text().length();
-        }
+        byte[] print = history.fingerprint(value);
+        edited = !MessageDigest.isEqual(print, loadedPrint);
+        dirty = !MessageDigest.isEqual(print, savedPrint);
     }
 
     private void refreshActions() {
@@ -329,7 +364,8 @@ final class ReportReviewDialog extends JDialog {
         find.setEnabled(!busy && hasReport);
         redact.setEnabled(!busy && selected);
         redactAll.setEnabled(!busy && selected);
-        undo.setEnabled(!busy && !history.isEmpty());
+        undo.setEnabled(!busy && history.canUndo());
+        redo.setEnabled(!busy && history.canRedo());
         save.setEnabled(!busy && hasReport);
         savePdf.setEnabled(!busy && hasReport);
         copyPdf.setEnabled(!busy && hasReport);
@@ -344,9 +380,6 @@ final class ReportReviewDialog extends JDialog {
     private void closeReview() {
         if (!busy && (!dirty || confirm("discard", "title"))) {
             replaceText(text, "");
-            forgetHistory();
-            loadedText = "";
-            savedText = "";
             dispose();
         }
     }
@@ -467,7 +500,7 @@ final class ReportReviewDialog extends JDialog {
                         status.setText(msg("toolarge"));
                         return;
                     }
-                    remember(new Step(before, start, end, found.passage()));
+                    history.record(before, start, end, found.passage());
                     display(after);
                     text.setCaretPosition(Math.min(start, after.length()));
                     status.setText(
@@ -537,22 +570,41 @@ final class ReportReviewDialog extends JDialog {
      * redacted again with another choice. A protected original is unaffected.
      */
     private void undoRedaction() {
-        if (busy || history.isEmpty()) {
+        if (busy || !history.canUndo()) {
             return;
         }
         clearAnnouncement();
-        Step step = history.pop();
-        historyChars -= step.text().length();
-        int passage = redactedPassages.lastIndexOf(step.passage());
-        if (passage >= 0) {
-            redactedPassages.remove(passage);
-        }
+        var step = history.undo(text.getText());
         display(step.text());
         text.select(step.start(), step.end());
         reveal(step.start(), step.end());
         status.setText(msg("undone"));
         refreshActions();
         returnFocus(undo);
+    }
+
+    /** Applies the latest undone redaction again. */
+    private void redoRedaction() {
+        if (busy || !history.canRedo()) {
+            return;
+        }
+        clearAnnouncement();
+        var step = history.redo(text.getText());
+        display(step.text());
+        text.setCaretPosition(Math.min(step.start(), step.text().length()));
+        status.setText(msg("redone"));
+        refreshActions();
+        returnFocus(redo);
+    }
+
+    /** Overwrites the history keys, so earlier versions cannot be decrypted after the review. */
+    @Override
+    public void dispose() {
+        stopPendingAnnouncement();
+        if (!history.isClosed()) {
+            history.close();
+        }
+        super.dispose();
     }
 
     /**
@@ -562,7 +614,7 @@ final class ReportReviewDialog extends JDialog {
     private void findSensitiveText() {
         String snapshot = text.getText();
         int from = text.getSelectionEnd();
-        var passages = List.copyOf(new LinkedHashSet<>(redactedPassages));
+        var passages = List.copyOf(new LinkedHashSet<>(history.passages()));
         runTask(
                 find,
                 () -> ReportSensitiveText.find(snapshot, passages),
@@ -659,7 +711,7 @@ final class ReportReviewDialog extends JDialog {
                 },
                 saved -> {
                     sharedFolders.add(directory);
-                    savedText = visible;
+                    savedPrint = history.fingerprint(visible);
                     dirty = false;
                     switch (format) {
                         case TEXT -> status.setText(msg("saved"));
@@ -870,23 +922,83 @@ final class ReportReviewDialog extends JDialog {
      * moves on.
      */
     private void announce(JComponent target, String message) {
-        clearAnnouncement();
         if (message.isBlank()) {
+            clearAnnouncement();
             return;
         }
-        announced = target;
-        target.getAccessibleContext().setAccessibleDescription(message);
-        target.addFocusListener(announcementReader);
+        if (announced != target) {
+            clearAnnouncement();
+            announced = target;
+            target.addFocusListener(announcementReader);
+        }
+        stopPendingAnnouncement();
+        long wait =
+                target == lastFocused
+                        ? FOCUS_SETTLE_MS - (System.nanoTime() - lastFocusedAt) / 1_000_000
+                        : 0;
+        if (wait <= 0) {
+            // A new outcome on the same control replaces the old one directly, so its tooltip is
+            // not read in between.
+            target.getAccessibleContext().setAccessibleDescription(message);
+            return;
+        }
+        pendingAnnouncement =
+                new Timer(
+                        (int) wait,
+                        event -> {
+                            pendingAnnouncement = null;
+                            if (announced == target) {
+                                target.getAccessibleContext().setAccessibleDescription(message);
+                            }
+                        });
+        pendingAnnouncement.setRepeats(false);
+        pendingAnnouncement.start();
+    }
+
+    private void stopPendingAnnouncement() {
+        if (pendingAnnouncement != null) {
+            pendingAnnouncement.stop();
+            pendingAnnouncement = null;
+        }
     }
 
     private void clearAnnouncement() {
-        if (announced != null) {
-            announced.removeFocusListener(announcementReader);
-            // The dialog's controls have no description of their own; buttons fall back to
-            // their tooltip.
-            announced.getAccessibleContext().setAccessibleDescription(null);
-            announced = null;
+        stopPendingAnnouncement();
+        if (announced == null) {
+            return;
         }
+        JComponent previous = announced;
+        announced = null;
+        previous.removeFocusListener(announcementReader);
+        if (previous.isFocusOwner()) {
+            // Keep the outcome until focus moves on, such as when a task disables the control.
+            previous.addFocusListener(
+                    new FocusAdapter() {
+                        @Override
+                        public void focusLost(FocusEvent event) {
+                            if (!event.isTemporary()) {
+                                previous.removeFocusListener(this);
+                                restoreDescription(previous);
+                            }
+                        }
+                    });
+        } else {
+            restoreDescription(previous);
+        }
+    }
+
+    /**
+     * Restores a control's own description once the focus change has been delivered. The dialog's
+     * controls have no description of their own; buttons fall back to their tooltip, which a screen
+     * reader would otherwise read as news on the control it is leaving.
+     */
+    private void restoreDescription(JComponent previous) {
+        SwingUtilities.invokeLater(
+                () -> {
+                    if (announced != previous) {
+                        previous.getAccessibleContext().setAccessibleDescription(null);
+                    }
+                });
     }
 
     private static final class ReviewArea extends JTextArea {

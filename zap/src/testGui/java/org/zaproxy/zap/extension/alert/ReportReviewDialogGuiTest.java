@@ -35,6 +35,7 @@ import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
 import java.awt.event.FocusEvent;
+import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -561,8 +562,16 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                     for (var listener : button.getFocusListeners()) {
                         listener.focusLost(new FocusEvent(button, FocusEvent.FOCUS_LOST, false));
                     }
-                    assertEquals(tooltip, button.getAccessibleContext().getAccessibleDescription());
+                    // The control's own description returns after the focus change is delivered,
+                    // so a screen reader does not read the tooltip on the control it leaves.
+                    assertEquals(
+                            "Saved wirezap-reviewed-report.pdf.",
+                            button.getAccessibleContext().getAccessibleDescription());
                 });
+        assertEquals(
+                tooltip,
+                executeInEdt(
+                        () -> savePdf.target().getAccessibleContext().getAccessibleDescription()));
         assertNull(
                 executeInEdt(
                         () -> text.target().getAccessibleContext().getAccessibleDescription()));
@@ -799,6 +808,137 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                     }
                 },
                 5000);
+    }
+
+    @Test
+    void redoAppliesTheUndoneRedactionAgainFromEitherShortcut() {
+        var undo = review.button(withText("Undo Redaction"));
+        var redo = review.button(withText("Redo Redaction"));
+        redo.requireDisabled();
+        int start = SOURCE.lastIndexOf(MARKER);
+        int end = start + MARKER.length();
+        String redacted = "First " + MARKER + "\nSecond [REDACTED]\n";
+        executeInEdt(() -> text.target().select(start, end));
+        activate(review.button(withText("Redact Selection")));
+        findOptionPane().using(robot()).yesButton().click();
+        awaitReviewedText(redacted);
+        int shortcut = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+        for (var redoKeys :
+                new KeyStroke[] {
+                    KeyStroke.getKeyStroke(KeyEvent.VK_Y, shortcut),
+                    KeyStroke.getKeyStroke(KeyEvent.VK_Z, shortcut | InputEvent.SHIFT_DOWN_MASK)
+                }) {
+            pressBinding(KeyStroke.getKeyStroke(KeyEvent.VK_Z, shortcut));
+            awaitReviewedText(SOURCE);
+            redo.requireEnabled();
+            undo.requireDisabled();
+
+            pressBinding(redoKeys);
+            awaitReviewedText(redacted);
+            awaitStatus("Redaction applied again. Review the visible text before saving.");
+            redo.requireDisabled();
+            undo.requireEnabled();
+            review.button(withText("Protect Original...")).requireDisabled();
+            // Redo is no longer available, so the report text carries the outcome.
+            awaitFocusAndAnnouncement(
+                    text.target(),
+                    "Redaction applied again. Review the visible text before saving.");
+        }
+        // A new redaction starts a new branch, so nothing is left to redo.
+        pressBinding(KeyStroke.getKeyStroke(KeyEvent.VK_Z, shortcut));
+        awaitReviewedText(SOURCE);
+        redo.requireEnabled();
+        int first = SOURCE.indexOf(MARKER);
+        executeInEdt(() -> text.target().select(first, first + MARKER.length()));
+        activate(review.button(withText("Redact Selection")));
+        findOptionPane().using(robot()).yesButton().click();
+        awaitReviewedText("First [REDACTED]\nSecond " + MARKER + "\n");
+        redo.requireDisabled();
+    }
+
+    @Test
+    void outcomeForAControlThatJustGainedFocusWaitsUntilItsFocusHasBeenRead() {
+        int start = SOURCE.lastIndexOf(MARKER);
+        executeInEdt(() -> text.target().select(start, start + MARKER.length()));
+        activate(review.button(withText("Redact Selection")));
+        findOptionPane().using(robot()).yesButton().click();
+        awaitReviewedText("First " + MARKER + "\nSecond [REDACTED]\n");
+        awaitFocusAndAnnouncement(
+                text.target(),
+                "Redaction applied. Matching text still visible: 1. Choose Find Sensitive Text to"
+                        + " review it.");
+        var area = text.target();
+        // Xvfb cannot move real focus here, so deliver the focus events to the listeners directly.
+        executeInEdt(
+                () -> {
+                    for (var listener : area.getFocusListeners()) {
+                        listener.focusLost(new FocusEvent(area, FocusEvent.FOCUS_LOST, false));
+                    }
+                });
+        Pause.pause(
+                new Condition("the outcome leaves the report text with focus") {
+                    @Override
+                    public boolean test() {
+                        return executeInEdt(
+                                        () ->
+                                                area.getAccessibleContext()
+                                                        .getAccessibleDescription())
+                                == null;
+                    }
+                },
+                10000);
+        var spoken = new CopyOnWriteArrayList<Object>();
+        int shortcut = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+        String described =
+                executeInEdt(
+                        () -> {
+                            area.getAccessibleContext()
+                                    .addPropertyChangeListener(
+                                            event -> {
+                                                if (AccessibleContext
+                                                        .ACCESSIBLE_DESCRIPTION_PROPERTY
+                                                        .equals(event.getPropertyName())) {
+                                                    spoken.add(event.getNewValue());
+                                                }
+                                            });
+                            // Focus arrives on the report text just before the outcome, as when
+                            // a confirmation closes while its task runs.
+                            for (var listener : area.getFocusListeners()) {
+                                listener.focusGained(new FocusEvent(area, FocusEvent.FOCUS_GAINED));
+                            }
+                            runBinding(KeyStroke.getKeyStroke(KeyEvent.VK_Z, shortcut));
+                            return area.getAccessibleContext().getAccessibleDescription();
+                        });
+        assertNull(described);
+        awaitStatus("Redaction undone. The restored text is selected.");
+        awaitFocusAndAnnouncement(area, "Redaction undone. The restored text is selected.");
+
+        // Once the focus has been read, an outcome is described at once.
+        assertEquals(
+                "Redaction applied again. Review the visible text before saving.",
+                executeInEdt(
+                        () -> {
+                            runBinding(KeyStroke.getKeyStroke(KeyEvent.VK_Y, shortcut));
+                            return area.getAccessibleContext().getAccessibleDescription();
+                        }));
+        assertEquals(
+                List.of(
+                        "Redaction undone. The restored text is selected.",
+                        "Redaction applied again. Review the visible text before saving."),
+                spoken);
+    }
+
+    private void pressBinding(KeyStroke keys) {
+        // Xvfb has no window manager to return focus after a confirmation closes.
+        executeInEdt(() -> runBinding(keys));
+    }
+
+    private void runBinding(KeyStroke keys) {
+        ((JDialog) review.target())
+                .getRootPane()
+                .getActionForKeyStroke(keys)
+                .actionPerformed(
+                        new ActionEvent(review.target(), ActionEvent.ACTION_PERFORMED, ""));
     }
 
     @Test
