@@ -31,6 +31,7 @@ WireZap reads a private assessment record and turns the evidence into a summary,
 - [Optional comparison fuzz check](#optional-comparison-fuzz-check)
 - [Optional issue draft fuzz check](#optional-issue-draft-fuzz-check)
 - [Optional redacted archive fuzz check](#optional-redacted-archive-fuzz-check)
+- [Optional team workflow fuzz check](#optional-team-workflow-fuzz-check)
 
 ## Packaged scan scope and raw reports
 
@@ -453,7 +454,7 @@ python3 -m tools.wirezap.handoff prepare assessment.json --finding "$finding_id"
 | `pending` | A reservation already exists without a ticket ID. Check with the original operator and reconcile the tracker before attempting another submission. |
 | `recorded` | Use the ticket ID in the result. |
 
-After observing the ticket in the tracker, record its ID. Use `status` after a restart or a lost response. Recording the same ID again is safe. A conflicting ticket or changed evidence returns exit code 2 and preserves the original reservation.
+After observing the ticket in the tracker, record its ID. Use `status` after a restart or a lost response. Recording the same ID again is safe. Ticket IDs are compared exactly, so `eng-42` after `ENG-42` is a conflict. A conflicting ticket or changed evidence returns exit code 2 and preserves the original reservation. If the tracker later renames the ticket, for example when a Jira issue moves to another project, the receipt keeps the ID recorded at submission.
 
 ```sh
 python3 -m tools.wirezap.handoff record --finding "$finding_id" --destination engineering --directory private-handoffs --ticket ENG-42
@@ -522,6 +523,18 @@ PYTHONPATH=. python3 tests/fuzz_wirezap_share.py -runs=100000 -max_len=256 \
   -seed=31807 /path/to/synthetic-corpus
 ```
 
+## Optional team workflow fuzz check
+
+Five targets check the review and handoff commands against independent models. The review and handoff targets append, retry, conflict and damage entries through the library and the command line, then compare the directory byte for byte with the model. The evidence target saves a review and supplies matching, altered, oversized, missing and special-file evidence. The verification target checks each verdict and its reasons against the documented rules. The JSON target compares the strict decoder with Python's parser under random structure limits. Use a writable scratch corpus for each target.
+
+```sh
+PYTHONPATH=. python3 tests/fuzz_wirezap_review.py -runs=100000 -max_len=512 -seed=7302 /path/to/review-corpus
+PYTHONPATH=. python3 tests/fuzz_wirezap_handoff.py -runs=100000 -max_len=512 -seed=7304 /path/to/handoff-corpus
+PYTHONPATH=. python3 tests/fuzz_wirezap_review_evidence.py -runs=100000 -max_len=256 -seed=7303 /path/to/evidence-corpus
+PYTHONPATH=. python3 tests/fuzz_wirezap_verification.py -runs=100000 -max_len=256 -seed=7305 /path/to/verification-corpus
+PYTHONPATH=. python3 tests/fuzz_wirezap_json_input.py -runs=100000 -max_len=4096 -seed=7301 /path/to/json-corpus
+```
+
 ## Record an analyst decision
 
 Use the full finding ID from the local assessment report. Choose a private directory on a local filesystem that supports hard links. Limit access to trusted reviewers with operating-system permissions. The author field is a reviewer-supplied label. The command reads the decision from standard input and validates the finding against the assessment. Supply the original HAR with `--har` when the assessment requires one.
@@ -532,7 +545,7 @@ python3 -m tools.wirezap.review assessment.json --finding "$finding_id" --direct
 JSON
 ```
 
-Decisions are `confirmed`, `dismissed`, or `needs_review`. Read the numbered JSON files for that finding in revision order. Use zero for the first edit, then the last accepted revision number. Exit code 2 means a revision conflict. Read the accepted entry before resubmitting. Repeating an identical accepted edit returns its original revision. An interrupted process can leave a private temporary file. Only numbered entries are accepted decisions.
+Decisions are `confirmed`, `dismissed`, or `needs_review`. Read the numbered JSON files for that finding in revision order. Use zero for the first edit, then the last accepted revision number. Exit code 2 means a revision conflict. Read the accepted entry before resubmitting. Repeating an identical accepted edit returns its original revision; the retry needs write access to the directory. A missing directory, or a path that is not a directory, exits with code 1. On Linux the command flushes the entry and the directory's record of its name before it reports the revision, so an accepted entry survives a crash or power loss. Windows offers no such directory flush. An interrupted process can leave a private temporary file. Only numbered entries are accepted decisions.
 
 Before appending a decision, WireZap checks the preceding numbered entry’s structure, finding and project. Numbered entries must be regular files in the private history directory. A damaged entry stops the append so the reviewer can inspect the history. Each entry identifies the project, assessment, finding, author and evidence digests. Retain the original assessment and HAR separately to revisit the evidence. The command leaves those inputs and automated verdicts intact. Review reasons may contain sensitive details. Keep the directory out of recipient exports.
 

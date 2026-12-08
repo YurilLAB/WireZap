@@ -11,7 +11,7 @@ from .assessment import MAX_INPUT_BYTES
 from .draft import draft_from_record
 from .har import MAX_HAR_BYTES
 from .json_input import decode_json
-from .output import json_text, new_output, write_stdout
+from .output import json_text, new_output, sync_directory, write_stdout
 from .report import validate_selector
 from .review import read_regular_file
 from .sharing import write_recipient_zip
@@ -37,6 +37,8 @@ def _publish_once(path, data):
         previous = read_regular_file(path, 64 * 1024, numbered=True)
         if previous != data:
             raise HandoffConflict
+        # The first writer may have stopped before it made the new name durable.
+        sync_directory(path.parent)
         return False
     return True
 

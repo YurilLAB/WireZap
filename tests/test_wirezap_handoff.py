@@ -204,3 +204,90 @@ class FindingHandoffTest(unittest.TestCase):
             self.failure(self.command("status"), 1)
             self.failure(prepare, 1)
             self.assertEqual(external.read_bytes(), original)
+
+    def test_crafted_ticket_ids_are_refused_and_recorded_ids_compare_literally(self):
+        prepare = self.command("prepare", "--approved-zip", self.approve())
+        self.success(prepare, "prepared")
+        crafted = ("", " ", "ENG 42", "ENG-42\n", "#42", "owner/repo#42", "../ENG-42", "ENG-42/../1",
+                   "C:\\ENG-42", "-42", "_42", "ENG\u201042", "\u0415NG-42", "ENG-\uff14\uff12", "x" * 129,
+                   '{"ticket":"T-1"}', "ENG-42\u200b")
+        for ticket in crafted:
+            with self.subTest(ticket=ticket):
+                self.failure(self.command("record", f"--ticket={ticket}"), 1)
+                self.assertFalse(list(self.ledger.glob("*.ticket.json")))
+        self.success(self.command("status"), "pending")
+        self.success(self.command("record", "--ticket", "ENG-42"), "recorded", "ENG-42")
+        # Trackers may resolve keys case-insensitively, but the receipt keeps the observed spelling.
+        for other in ("eng-42", "ENG-042", "ENG-43", "x" * 128):
+            with self.subTest(other=other):
+                self.failure(self.command("record", f"--ticket={other}"), 2)
+        self.success(self.command("record", "--ticket", "ENG-42"), "recorded", "ENG-42")
+        self.success(self.command("status"), "recorded", "ENG-42")
+
+    def test_reserved_and_case_variant_aliases_never_become_filenames(self):
+        approved = self.approve()
+        aliases = ("CON", "con", "NUL", "COM1", "LPT9", "aux", "PRN", "board", "Board", "BOARD")
+        for alias in aliases:
+            self.success(self.command("prepare", "--approved-zip", approved, destination=alias), "prepared")
+        names = [path.name for path in self.ledger.iterdir()]
+        self.assertEqual(len(names), len(aliases))
+        self.assertEqual(len({name.casefold() for name in names}), len(names))
+        for name in names:
+            self.assertRegex(name, r"\Awzh1-[0-9a-f]{64}\.prepared\.json\Z")
+        for alias in ("", "a b", "../board", "board/x", "C:board", "b\u00f6rd", "x" * 129, ".board"):
+            with self.subTest(alias=alias):
+                self.failure(self.command("status", destination=alias), 1)
+        self.assertEqual(sorted(path.name for path in self.ledger.iterdir()), sorted(names))
+
+    def test_interrupted_reservation_or_receipt_write_can_be_retried(self):
+        prepare = self.command("prepare", "--approved-zip", self.approve())
+        record = self.command("record", "--ticket", "T-7")
+        before_link = "from tools.wirezap import handoff; os.link=lambda *a,**k: os._exit(61); handoff.main()"
+        after_link = ("from tools.wirezap import handoff; real=os.link; "
+                      "os.link=lambda *a,**k: (real(*a,**k), os._exit(62)); handoff.main()")
+        for command, status, ticket, kind in ((prepare, "prepared", None, "prepared"),
+                                              (record, "recorded", "T-7", "ticket")):
+            crashed = run_command([sys.executable, "-c", "import os; " + before_link, *command[3:]])
+            self.assertEqual((crashed.returncode, crashed.stdout), (61, b""))
+            self.assertFalse(list(self.ledger.glob(f"wzh1-*.{kind}.json")))
+            leftovers = [path for path in self.ledger.iterdir() if path.name.startswith(".wirezap-")]
+            self.assertEqual(len(leftovers), 1)
+            leftovers[0].unlink()
+            self.success(command, status, ticket)
+        for path in self.ledger.iterdir():
+            path.unlink()
+        for command, status, ticket in ((prepare, "pending", None), (record, "recorded", "T-7")):
+            crashed = run_command([sys.executable, "-c", "import os; " + after_link, *command[3:]])
+            self.assertEqual((crashed.returncode, crashed.stdout), (62, b""))
+            self.success(command, status, ticket)
+        self.assertEqual(len(list(self.ledger.glob("wzh1-*.json"))), 2)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX permissions")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root bypasses directory permissions")
+    def test_read_only_ledger_reports_status_but_records_nothing(self):
+        prepare = self.command("prepare", "--approved-zip", self.approve())
+        self.success(prepare, "prepared")
+        self.ledger.chmod(0o500)
+        self.addCleanup(self.ledger.chmod, 0o700)
+        self.success(self.command("status"), "pending")
+        self.failure(self.command("record", "--ticket", "T-1"), 1)
+        self.failure(prepare, 1)
+        self.assertEqual(len(list(self.ledger.iterdir())), 1)
+        self.ledger.chmod(0o700)
+        self.success(self.command("record", "--ticket", "T-1"), "recorded", "T-1")
+
+    def test_repeated_publication_flushes_the_ledger_directory(self):
+        prepare = self.command("prepare", "--approved-zip", self.approve())
+        self.success(prepare, "prepared")
+        self.success(self.command("record", "--ticket", "T-1"), "recorded", "T-1")
+        probe = (
+            "import os, stat, sys; from tools.wirezap import handoff; real=os.fsync; seen=[]\n"
+            "def fsync(fd):\n    seen.append(stat.S_ISDIR(os.fstat(fd).st_mode)); return real(fd)\n"
+            "os.fsync=fsync; code=handoff.main(); sys.stderr.write(repr(seen)); raise SystemExit(code)"
+        )
+        for command in (prepare, self.command("record", "--ticket", "T-1")):
+            result = run_command([sys.executable, "-c", probe, *command[3:]])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            # The staged copy is discarded, but the existing names are made durable before success.
+            self.assertEqual(result.stderr, b"[False, True]" if os.name == "posix" else b"[False]")
+        self.assertEqual(len(list(self.ledger.iterdir())), 2)

@@ -1,6 +1,7 @@
 """Write command output and publish complete, owner-private files."""
 
 from contextlib import contextmanager, suppress
+import errno
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,27 @@ from tempfile import NamedTemporaryFile
 
 def json_text(value):
     return json.dumps(value, ensure_ascii=True, allow_nan=False, indent=2, sort_keys=True)
+
+
+def sync_directory(directory):
+    """Persist the directory's entries, as fsync on a file does not cover its name.
+
+    Windows offers no directory flush through os. Like PostgreSQL, ignore only the errors
+    that mean a system cannot open or flush a directory; any other error means unknown state.
+    """
+    if os.name != "posix":
+        return
+    try:
+        descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except (PermissionError, IsADirectoryError):
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError as error:
+        if error.errno not in (errno.EBADF, errno.EINVAL):
+            raise
+    finally:
+        os.close(descriptor)
 
 
 @contextmanager
@@ -29,6 +51,14 @@ def new_output(destination, *, timestamp=None):
             os.utime(temporary, (timestamp, timestamp))
         # A competing writer (including a dangling symlink) must never be replaced.
         os.link(temporary, destination)
+        try:
+            sync_directory(destination.parent)
+        except OSError:
+            # Withdraw our own entry if its name may not survive a crash, so failure publishes nothing.
+            with suppress(OSError):
+                if os.path.samestat(os.lstat(destination), os.stat(temporary)):
+                    os.unlink(destination)
+            raise
     finally:
         temporary.unlink()
 

@@ -43,6 +43,42 @@ class JsonInputBudgetTest(unittest.TestCase):
                     self.assertEqual(json_input.decode_json(raw), value)
                     self.assertEqual(json_input.decode_json(b'\xef\xbb\xbf' + raw, allow_bom=True), value)
 
+    def test_ambiguous_or_unrepresentable_values_are_rejected(self):
+        rejected = (
+            b'{"a":1,"\\u0061":2}',          # a duplicate name after unescaping
+            b'{"a":{"b":1,"b":1}}',          # a nested duplicate with equal values
+            b'[NaN]', b'[Infinity]', b'[-Infinity]', b'[1e999]', b'[-1e999]', b'[1E400]',
+            b'[' + b'9' * 4301 + b']',       # Python's integer string conversion limit
+            b'\xef\xbb\xbf{}',               # a byte order mark without allow_bom
+            b'"\xc0\xaf"', b'"\xed\xa0\x80"', b'"\xff"',  # overlong, encoded surrogate, invalid byte
+            '{}'.encode("utf-16"), b'{"a":1,}', b"{'a':1}", b'[1] [2]', b'"\x01"',
+        )
+        for raw in rejected:
+            with self.subTest(raw=raw[:24]):
+                with self.assertRaises(ValueError):
+                    json_input.decode_json(raw)
+
+    def test_accepted_numbers_and_strings_keep_python_values(self):
+        composed, decomposed = "\N{LATIN SMALL LETTER E WITH ACUTE}", "e\N{COMBINING ACUTE ACCENT}"
+        cases = (
+            (b'[-0]', [0]), (b'[0.1e-400]', [0.0]), (b'[1.0]', [1.0]),
+            (b'[' + b'9' * 4300 + b']', [int("9" * 4300)]),
+            # JSON allows an escaped lone surrogate; it survives as text and is re-escaped on output.
+            (b'"\\ud800"', "\ud800"), (b'"\\u00e9"', composed), (f'"{composed}"'.encode(), composed),
+            (f'"{decomposed}"'.encode(), decomposed),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw[:24]):
+                value = json_input.decode_json(raw)
+                self.assertEqual(value, expected)
+                self.assertEqual(repr(value), repr(expected))
+        # Canonically equivalent names stay distinct; schemas compare names exactly.
+        self.assertEqual(json_input.decode_json(f'{{"{composed}":1,"{decomposed}":2}}'.encode()),
+                         {composed: 1, decomposed: 2})
+        self.assertEqual(json_input.decode_json(b'\xef\xbb\xbf{"a":[]}', allow_bom=True), {"a": []})
+        with self.assertRaises(ValueError):
+            json_input.decode_json(b'\xef\xbb\xbf\xef\xbb\xbf{}', allow_bom=True)
+
     def test_limits_keep_cli_diagnostics_private_and_publish_no_output(self):
         with TemporaryDirectory() as tmp:
             directory = Path(tmp)

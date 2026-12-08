@@ -10,7 +10,7 @@ import sys
 from .arguments import ReportArgumentParser
 from .assessment import MAX_INPUT_BYTES, read_har, report_from_record
 from .json_input import decode_json, read_bytes
-from .output import json_text, new_output, write_stdout
+from .output import json_text, new_output, sync_directory, write_stdout
 from .report import validate_selector
 
 
@@ -79,6 +79,9 @@ def append_review(directory, raw, finding_id, edit, har=None):
     if not any(row["finding_id"] == finding_id for row in report["findings"]):
         raise ValueError("Unknown finding")
     validate_edit(edit)
+    # A mistyped or missing history directory is an input error, not a competing edit.
+    if not stat.S_ISDIR(directory.stat().st_mode):
+        raise NotADirectoryError("Review history must be a directory")
     previous = edit["expected_revision"]
     if previous:
         path = directory / f"{finding_id}.{previous}.json"
@@ -106,6 +109,8 @@ def append_review(directory, raw, finding_id, edit, har=None):
             raise RevisionConflict() from None
         if existing != payload:
             raise RevisionConflict() from None
+        # The first writer may have stopped before it made the new name durable.
+        sync_directory(directory)
     return revision
 
 
