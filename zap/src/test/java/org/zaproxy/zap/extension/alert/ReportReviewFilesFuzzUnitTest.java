@@ -89,9 +89,31 @@ class ReportReviewFilesFuzzUnitTest {
             out.writeBytes(new byte[] {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF});
         }
         String[] pieces = {
-            "a", "é", "王", "🔒", "\r\n", "\r", "\n", "\t", " ", "\u202E", "\u2066", "\u200E",
-            "\u061C", "\u200B", "\u200D", "\uFEFF", "\u0085", "\u001B", "\u0000", "\u2028",
-            "\u00AD", "x\u0301"
+            "a",
+            "é",
+            "王",
+            "🔒",
+            "\r\n",
+            "\r",
+            "\n",
+            "\t",
+            " ",
+            "\u202E",
+            "\u2066",
+            "\u200E",
+            "\u061C",
+            "\u200B",
+            "\u200D",
+            "\uFEFF",
+            "\u0085",
+            "\u001B",
+            "\u0000",
+            "\u2028",
+            "\u00AD",
+            "x\u0301",
+            "\uDB40\uDC73",
+            "\uDB40\uDC7F",
+            "\u2060"
         };
         for (int n = random.nextInt(20); n > 0; n--) {
             if (random.nextInt(6) == 0) {
@@ -124,9 +146,11 @@ class ReportReviewFilesFuzzUnitTest {
             text = text.substring(1);
         }
         text = text.replace("\r\n", "\n").replace('\r', '\n');
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
+        for (int i = 0; i < text.length(); ) {
+            int c = text.codePointAt(i);
+            i += Character.charCount(c);
             boolean control = Character.getType(c) == Character.CONTROL && c != '\n' && c != '\t';
+            boolean tag = c >= 0xE0000 && c <= 0xE007F;
             boolean bidi =
                     c == '\u061C'
                             || c == '\u200E'
@@ -134,7 +158,7 @@ class ReportReviewFilesFuzzUnitTest {
                             || (c >= '\u202A' && c <= '\u202E')
                             || (c >= '\u2066' && c <= '\u206F')
                             || c == '\uFEFF';
-            if (control || bidi) {
+            if (control || bidi || tag) {
                 return null;
             }
         }

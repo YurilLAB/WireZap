@@ -97,7 +97,9 @@ final class ReportReviewFiles {
                 || c == 0x200F
                 || (c >= 0x202A && c <= 0x202E)
                 || (c >= 0x2066 && c <= 0x206F)
-                || c == 0xFEFF;
+                || c == 0xFEFF
+                // Tag characters are invisible, yet a run of them can spell out hidden text.
+                || (c >= 0xE0000 && c <= 0xE007F);
     }
 
     private static byte[] readReportMember(Path file) throws IOException {

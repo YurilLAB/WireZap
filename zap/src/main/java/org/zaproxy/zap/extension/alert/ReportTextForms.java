@@ -410,7 +410,7 @@ final class ReportTextForms {
         if (isSpace(point)) {
             return new int[] {' '};
         }
-        if (isAccent(point)) {
+        if (isAccent(point) || isDefaultIgnorable(point)) {
             return new int[0];
         }
         String decomposed =
@@ -455,6 +455,34 @@ final class ReportTextForms {
                 || (point >= 0x1DC0 && point <= 0x1DFF)
                 || (point >= 0x20D0 && point <= 0x20FF)
                 || (point >= 0xFE20 && point <= 0xFE2F);
+    }
+
+    /**
+     * Characters that Unicode lets a renderer show as nothing, such as a zero-width space, soft
+     * hyphen, word joiner or variation selector (the Default_Ignorable_Code_Point property, UAX
+     * #44). Like accents they are left out of the comparison, so a value they break up is still
+     * found, and they stay with the character before them.
+     */
+    static boolean isDefaultIgnorable(int point) {
+        return point == 0x00AD
+                || point == 0x034F
+                || point == 0x061C
+                || point == 0x115F
+                || point == 0x1160
+                || point == 0x17B4
+                || point == 0x17B5
+                || (point >= 0x180B && point <= 0x180F)
+                || (point >= 0x200B && point <= 0x200F)
+                || (point >= 0x202A && point <= 0x202E)
+                || (point >= 0x2060 && point <= 0x206F)
+                || point == 0x3164
+                || (point >= 0xFE00 && point <= 0xFE0F)
+                || point == 0xFEFF
+                || point == 0xFFA0
+                || (point >= 0xFFF0 && point <= 0xFFF8)
+                || (point >= 0x1BCA0 && point <= 0x1BCA3)
+                || (point >= 0x1D173 && point <= 0x1D17A)
+                || (point >= 0xE0000 && point <= 0xE0FFF);
     }
 
     private static boolean isSpace(int point) {

@@ -69,6 +69,14 @@ class ReportReviewFilesUnitTest {
             Files.writeString(file, "before" + control + "after");
             assertThrows(IOException.class, () -> ReportReviewFiles.readText(file));
         }
+        // Tag characters are invisible but can spell out hidden text, such as a secret.
+        for (int tag : new int[] {0xE0001, 0xE0020, 0xE0073, 0xE007F}) {
+            Files.writeString(file, "before" + Character.toString(tag) + "after");
+            assertThrows(IOException.class, () -> ReportReviewFiles.readText(file));
+        }
+        // Other invisible characters hide no text and stay, for the text export's sake.
+        Files.writeString(file, "a\u200Bb\u00ADc\u2060d");
+        assertEquals("a\u200Bb\u00ADc\u2060d", ReportReviewFiles.readText(file));
         Files.write(file, new byte[] {(byte) 0xC0, (byte) 0xAF});
         assertThrows(IOException.class, () -> ReportReviewFiles.readText(file));
         Files.write(file, new byte[ReportReviewFiles.MAX_TEXT_BYTES + 1]);

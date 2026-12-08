@@ -168,6 +168,17 @@ class ReportTextFormsUnitTest {
     }
 
     @Test
+    void findsValuesBrokenUpByInvisibleCharacters() {
+        // A zero-width space, soft hyphen and word joiner are invisible on screen.
+        assertEquals(
+                List.of("s\u200Bec\u00ADre\u2060t"),
+                forms("key s\u200Bec\u00ADre\u2060t end", "secret"));
+        // A variation selector or joiner inside an emoji sequence does not change the value.
+        assertEquals(List.of("🔒\uFE0F key"), forms("x 🔒\uFE0F key", "🔒 key"));
+        assertEquals(List.of("ab"), forms("ab", "a\u200Bb"));
+    }
+
+    @Test
     void findsFormsThatALaterDecodingPassWouldHide() {
         // %4&#49;bc decodes to %41bc and then to Abc. The value 1bc is visible in between.
         assertEquals(List.of("&#49;bc"), forms("id=%4&#49;bc", "1bc"));

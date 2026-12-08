@@ -98,6 +98,17 @@ class ReportTextRedactionUnitTest {
     }
 
     @Test
+    void countsAndRemovesAValueBrokenUpByInvisibleCharacters() {
+        String source = "token secret, again s\u200Bec\u00ADret.";
+        var found = ReportTextRedaction.occurrences(source, 6, 12);
+        assertEquals(1, found.exactCount());
+        assertEquals(1, found.similarCount());
+        assertEquals(
+                "token [REDACTED], again [REDACTED].",
+                ReportTextRedaction.redact(source, found.allForms()));
+    }
+
+    @Test
     void ignoresFormsThatAnExactMatchAlreadyCovers() {
         // The form "aa" at the selection is the exact match itself. "Aa" shares only one character
         // with it, so its "A" would stay visible and it counts as another form.
