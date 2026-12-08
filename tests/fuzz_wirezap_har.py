@@ -126,7 +126,7 @@ def must_verify(entry):
     status = response.get("status")
     if (response.keys() - {"status", "statusText", "content", "cookies", "redirectURL", "comment"}
             or response.get("redirectURL", "") != ""
-            or type(status) is not int or not 200 <= status <= 299 or status in (204, 205, 206, 226)
+            or type(status) is not int or not 200 <= status <= 299 or status in (203, 204, 205, 206, 226)
             or not isinstance(content, dict)
             or content.keys() - {"text", "mimeType", "size", "comment", "encoding"}
             or content.get("encoding", "") != "" or content.get("text") != BODY.decode()):
@@ -200,7 +200,7 @@ def check_raw_result(entries, observations, diagnostics):
         assert diagnostic["status"] == "verified" and not reasons
         result, = observations
         status = result["response_status"]
-        assert type(status) is int and 200 <= status <= 299 and status not in (204, 205, 206, 226)
+        assert type(status) is int and 200 <= status <= 299 and status not in (203, 204, 205, 206, 226)
         assert result == {
             "route_id": ROUTE,
             "response_status": status,
@@ -335,6 +335,7 @@ def fuzz_structured_har(data):
             ({**created, "headers": created["headers"] * 2}, "redirect_present"),
             ({**created, "status": 200}, "redirect_present"),
             ({**created, "status": 302}, "status_unsuccessful"),
+            ({"status": 203, "content": {"text": BODY.decode()}}, "status_transformed"),
             ({"status": 206, "content": {"text": BODY.decode()}}, "status_partial"),
             ({"status": 226, "content": {"text": BODY.decode()}}, "status_delta"),
             ({"status": 200, "bodySize": 0, "content": {"size": 0}}, "body_missing"),
@@ -407,7 +408,7 @@ def fuzz_structured_har(data):
                 continue
             qualified.add(route)
             if (route == "page" and page_status is not None and response["status"] != page_status
-                    and reason not in ("status_partial", "status_delta", "status_unsuccessful")):
+                    and reason not in ("status_transformed", "status_partial", "status_delta", "status_unsuccessful")):
                 reason = "status_mismatch"
             if reason is None:
                 first_verified.setdefault(route, response["status"])

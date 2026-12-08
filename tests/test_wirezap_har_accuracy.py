@@ -70,7 +70,7 @@ def labeled_captures():
                 body = expected_body if correct_body else "different-body-canary"
                 row = captured(status, body, headers)
                 qualifies = (
-                    status in (200, 201, 202, 203, 204, 205)
+                    status in (200, 201, 202, 204, 205)
                     and rule in (None, status)
                     and acceptable
                     and correct_body
@@ -109,7 +109,7 @@ class HarAccuracyMatrix(unittest.TestCase):
                 self.assertNotIn("fixture.invalid", document)
             cases += 1
             positives += int(verified)
-        self.assertEqual((cases, positives, cases - positives), (5760, 964, 4796))
+        self.assertEqual((cases, positives, cases - positives), (5760, 952, 4808))
 
 
 if __name__ == "__main__":

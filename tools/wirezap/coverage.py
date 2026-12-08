@@ -62,7 +62,8 @@ def _verified_routes(observations: list) -> set[str]:
             and response_verified
             and response_status is not None
             and 200 <= response_status < 300
-            and response_status not in (206, 226)
+            # 203 content was transformed by a proxy; 206 and 226 carry only part of a response.
+            and response_status not in (203, 206, 226)
         ):
             reached.add(route)
     return reached

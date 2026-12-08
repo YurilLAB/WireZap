@@ -29,6 +29,9 @@ def verify_finding(data: dict) -> dict:
     status = data.get("response_status")
     if type(status) is not int or not 200 <= status <= 299:
         reasons.append("successful_response_not_confirmed")
+    elif status == 203:
+        # A transforming proxy modified the origin server's response (RFC 9110, section 15.3.4).
+        reasons.append("origin_response_not_confirmed")
     elif status in (206, 226):
         reasons.append("complete_response_not_confirmed")
 

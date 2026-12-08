@@ -108,6 +108,16 @@ class FindingVerificationTest(unittest.TestCase):
             },
         )
 
+    def test_transformed_response_leaves_both_outcomes_inconclusive(self):
+        # RFC 9110 section 15.3.4: a transforming proxy modified the origin server's 200 response.
+        for observed in (True, False):
+            with self.subTest(observed=observed):
+                data = dict(self.valid, response_status=203, evidence_observed=observed)
+                self.assertEqual(
+                    verify_finding(data),
+                    {"result": "inconclusive", "reasons": ["origin_response_not_confirmed"]},
+                )
+
     def test_partial_or_delta_response_leaves_both_outcomes_inconclusive(self):
         for status in (206, 226):
             for observed in (True, False):

@@ -71,7 +71,7 @@ class ComparisonCommandTest(unittest.TestCase):
         self.assertIsNone(report["findings"][0]["after"])
 
     def test_partial_and_delta_findings_require_review(self):
-        for status in (206, 226):
+        for status in (203, 206, 226):
             with self.subTest(status=status):
                 self.after["findings"][0]["evidence_checks"].update(
                     response_status=status, evidence_observed=False,

@@ -79,7 +79,7 @@ def _expected_requests(routes, expected_routes, *, allow_status_constraint, allo
         if "expected_status" in rule:
             if not allow_status_constraint:
                 raise ValueError("An expected HAR status requires assessment schema version 2")
-            if type(status) is not int or not 200 <= status <= 299 or status in (206, 226):
+            if type(status) is not int or not 200 <= status <= 299 or status in (203, 206, 226):
                 raise ValueError("Expected HAR status must be a full-response success status")
         document = rule.get("require_document_request", False)
         if "require_document_request" in rule and not allow_document_constraint:
@@ -368,6 +368,9 @@ def _response_failure(method, response, body_sha256, expected_status, native_fir
         return "status_invalid"
     if not 200 <= status <= 299:
         return "status_unsuccessful"
+    if status == 203:
+        # A transforming proxy modified the origin server's response (RFC 9110, section 15.3.4).
+        return "status_transformed"
     if status == 206:
         return "status_partial"
     if status == 226:

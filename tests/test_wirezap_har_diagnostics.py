@@ -32,6 +32,7 @@ def failed_responses():
         "response_missing": (None, "private-nondictionary-response"),
         "status_invalid": ({}, {"status": True}, {"status": 200.0}, {"status": 600}),
         "status_unsuccessful": ({"status": 103}, {"status": 302}, {"status": 503}),
+        "status_transformed": ({"status": 203, "content": valid_body},),
         "status_partial": ({"status": 206, "content": valid_body},),
         "status_delta": ({"status": 226, "content": valid_body},),
         "redirect_invalid": ({"status": 200, "redirectURL": None, "content": valid_body},),
@@ -431,7 +432,7 @@ class HarDiagnosticsTest(unittest.TestCase):
 
     def test_invalid_expected_status_is_rejected_without_echoing_its_value(self):
         raw = archive(entry())
-        for status in (None, True, 199, 206, 226, 300, 404, 200.0, "private-status", [], {}):
+        for status in (None, True, 199, 203, 206, 226, 300, 404, 200.0, "private-status", [], {}):
             spec = specification(raw)
             spec["routes"][0]["expected_status"] = status
             with self.subTest(status=status), self.assertRaisesRegex(ValueError, "^Expected HAR status"):

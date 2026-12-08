@@ -29,7 +29,8 @@ PREREQUISITES = {
     "rule_executed": "rule_execution_not_confirmed", "processing_complete": "processing_not_confirmed",
     "response_verified": "response_not_confirmed",
 }
-ORDER = [*PREREQUISITES.values(), "successful_response_not_confirmed", "complete_response_not_confirmed",
+ORDER = [*PREREQUISITES.values(), "successful_response_not_confirmed", "origin_response_not_confirmed",
+         "complete_response_not_confirmed",
          "evidence_observation_not_confirmed"]
 CHECK_VALUES = [True, True, True, True, False, None, 1, 0, "true", 1.0, [], {}]
 STATUSES = [200, 200, 204, 299, 203, 206, 226, 199, 300, 404, -1, 2**63, True, 200.0, "200", None]
@@ -47,6 +48,8 @@ def documented_verdict(data):
     status = data.get("response_status")
     if isinstance(status, bool) or not isinstance(status, int) or not 200 <= status < 300:
         reasons.add("successful_response_not_confirmed")
+    elif status == 203:
+        reasons.add("origin_response_not_confirmed")
     elif status in (206, 226):
         reasons.add("complete_response_not_confirmed")
     if not isinstance(data.get("evidence_observed"), bool):

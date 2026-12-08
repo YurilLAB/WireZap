@@ -64,6 +64,7 @@ class CoverageTest(unittest.TestCase):
             observation(response_status=503),
             observation(response_status=403),
             observation(response_status=302),
+            observation(response_status=203),
             observation(response_status=206),
             observation(response_status=226),
             observation(response_verified=False),
