@@ -127,6 +127,7 @@
 // ZAP: 2024/04/25 Add new autoTagScanner regex patterns when upgrading from 2.14 or earlier.
 // ZAP: 2024/11/06 Add branding related constants.
 // ZAP: 2025/11/10 Updated VERSION_TAG.
+// WireZap: 2026/12/08 Add the desktop product name for window and dialog titles.
 package org.parosproxy.paros;
 
 import java.io.File;
@@ -188,6 +189,10 @@ public final class Constant {
     public static final String PROGRAM_NAME_SHORT = "ZAP";
     public static final String PROGRAM_NAME_CX = "ZAP by Checkmarx";
     public static final String CX_BRAND_SUBHEAD = "by Checkmarx";
+
+    private static final String PRODUCT_NAME_KEY = "wirezap.desktop.name";
+
+    private static final String DEFAULT_PRODUCT_NAME = "WireZap";
 
     /**
      * @deprecated (2.9.0) Do not use, it will be removed.
@@ -344,6 +349,26 @@ public final class Constant {
 
     // ZAP: Added i18n
     public static I18N messages = null;
+
+    /**
+     * Returns the product name for window and dialog titles: the {@code wirezap.desktop.name}
+     * message, or WireZap before the messages are loaded.
+     *
+     * <p>{@link #PROGRAM_NAME} stays ZAP for add-ons that rely on it.
+     *
+     * @return the product name, never {@code null}.
+     * @since 2.18.0
+     */
+    public static String getProductName() {
+        I18N current = messages;
+        if (current != null && current.containsKey(PRODUCT_NAME_KEY)) {
+            String name = current.getString(PRODUCT_NAME_KEY);
+            if (name != null && !name.isBlank()) {
+                return name;
+            }
+        }
+        return DEFAULT_PRODUCT_NAME;
+    }
 
     /**
      * The system's locale (as determined by the JVM at startup, {@code Locale#getDefault()}).

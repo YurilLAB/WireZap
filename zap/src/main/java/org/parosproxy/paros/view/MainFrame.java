@@ -40,6 +40,7 @@
 // ZAP: 2022/08/05 Address warns with Java 18 (Issue 7389).
 // ZAP: 2024/10/07 Add stats to main toolbar buttons (Issue 8375).
 // WireZap: 2026/12/08 Focus a control when the frame gains focus without a focus owner.
+// WireZap: 2026/12/08 Title the frame with the product name and version before a session exists.
 package org.parosproxy.paros.view;
 
 import java.awt.BorderLayout;
@@ -252,6 +253,8 @@ public class MainFrame extends AbstractFrame {
 
     /** This method initializes this */
     private void initialize() {
+        // The base class title would read "WireZap - WireZap <version>" through setTitle(String).
+        setTitle((Session) null);
         this.setJMenuBar(getMainMenuBar());
         this.setContentPane(getPaneContent());
         this.setPreferredSize(new Dimension(1000, 800));

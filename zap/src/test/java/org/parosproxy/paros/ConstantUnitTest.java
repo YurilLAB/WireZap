@@ -24,9 +24,12 @@ import static org.hamcrest.Matchers.emptyString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.mock;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -38,6 +41,7 @@ import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.Stream;
 import org.apache.commons.configuration.ConfigurationException;
 import org.apache.commons.io.IOUtils;
@@ -47,6 +51,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.zaproxy.zap.utils.I18N;
 import org.zaproxy.zap.utils.ZapXmlConfiguration;
 
 /** Unit test for {@link Constant}. */
@@ -438,5 +443,28 @@ class ConstantUnitTest {
                 configuration.getString(autoTagScannersKey + "(0).name"),
                 is(equalTo("response_xml")));
         assertThat(configuration.getBoolean(autoTagScannersKey + "(0).enabled"), is(equalTo(true)));
+    }
+
+    @Test
+    void shouldNameTheProductFromTheMessagesOrWireZapBeforeTheyLoad() {
+        I18N original = Constant.messages;
+        try {
+            Constant.messages = null;
+            assertEquals("WireZap", Constant.getProductName());
+            Constant.messages = new I18N(Locale.ENGLISH);
+            assertEquals("WireZap", Constant.getProductName());
+            I18N renamed = mock(I18N.class);
+            given(renamed.containsKey("wirezap.desktop.name")).willReturn(true);
+            given(renamed.getString("wirezap.desktop.name")).willReturn("Renamed");
+            Constant.messages = renamed;
+            assertEquals("Renamed", Constant.getProductName());
+            given(renamed.getString("wirezap.desktop.name")).willReturn(" ");
+            assertEquals("WireZap", Constant.getProductName());
+            Constant.messages = mock(I18N.class);
+            assertEquals("WireZap", Constant.getProductName());
+            assertEquals("ZAP", Constant.PROGRAM_NAME);
+        } finally {
+            Constant.messages = original;
+        }
     }
 }

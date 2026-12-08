@@ -117,6 +117,19 @@ class WireZapBrandingGuiTest extends AbstractGuiTest {
     }
 
     @Test
+    void sessionPromptAtStartupNamesWireZap() {
+        var prompt = executeInEdt(() -> new PersistSessionDialog(null));
+        try {
+            assertEquals("WireZap", executeInEdt(prompt::getTitle));
+            String shown = executeInEdt(() -> text(prompt));
+            assertTrue(shown.contains("Do you want to persist the WireZap session?"), shown);
+            assertFalse(shown.matches("(?s).*\\bZAP\\b.*"), shown);
+        } finally {
+            executeInEdt(prompt::dispose);
+        }
+    }
+
+    @Test
     void aboutHomepageIsAKeyboardLinkToTheWireZapProject() {
         var opened = new ArrayList<String>();
         var window =

@@ -97,6 +97,7 @@
 // ZAP: 2023/01/10 Tidy up logger.
 // ZAP: 2024/08/20 Wrap string dialog messages in ZapLabel so that they can be copied.
 // ZAP: 2024/12/30 Support swapping the output panel implementation.
+// WireZap: 2026/12/08 Title message dialogs with the WireZap product name.
 package org.parosproxy.paros.view;
 
 import java.awt.Component;
@@ -453,7 +454,7 @@ public class View implements ViewDelegate {
 
     public int showConfirmDialog(JPanel parent, String msg) {
         return JOptionPane.showConfirmDialog(
-                parent, msg, Constant.PROGRAM_NAME, JOptionPane.OK_CANCEL_OPTION);
+                parent, msg, Constant.getProductName(), JOptionPane.OK_CANCEL_OPTION);
     }
 
     /**
@@ -461,12 +462,12 @@ public class View implements ViewDelegate {
      */
     public int showConfirmDialog(JPanel parent, ZapHtmlLabel label) {
         return JOptionPane.showConfirmDialog(
-                parent, label, Constant.PROGRAM_NAME, JOptionPane.OK_CANCEL_OPTION);
+                parent, label, Constant.getProductName(), JOptionPane.OK_CANCEL_OPTION);
     }
 
     public int showConfirmDialog(Window parent, String msg) {
         return JOptionPane.showConfirmDialog(
-                parent, msg, Constant.PROGRAM_NAME, JOptionPane.OK_CANCEL_OPTION);
+                parent, msg, Constant.getProductName(), JOptionPane.OK_CANCEL_OPTION);
     }
 
     /**
@@ -474,7 +475,7 @@ public class View implements ViewDelegate {
      */
     public int showConfirmDialog(Window parent, ZapHtmlLabel label) {
         return JOptionPane.showConfirmDialog(
-                parent, label, Constant.PROGRAM_NAME, JOptionPane.OK_CANCEL_OPTION);
+                parent, label, Constant.getProductName(), JOptionPane.OK_CANCEL_OPTION);
     }
 
     @Override
@@ -491,7 +492,7 @@ public class View implements ViewDelegate {
 
     public int showYesNoCancelDialog(JPanel parent, String msg) {
         return JOptionPane.showConfirmDialog(
-                parent, msg, Constant.PROGRAM_NAME, JOptionPane.YES_NO_CANCEL_OPTION);
+                parent, msg, Constant.getProductName(), JOptionPane.YES_NO_CANCEL_OPTION);
     }
 
     /**
@@ -499,12 +500,12 @@ public class View implements ViewDelegate {
      */
     public int showYesNoCancelDialog(JPanel parent, ZapHtmlLabel label) {
         return JOptionPane.showConfirmDialog(
-                parent, label, Constant.PROGRAM_NAME, JOptionPane.YES_NO_CANCEL_OPTION);
+                parent, label, Constant.getProductName(), JOptionPane.YES_NO_CANCEL_OPTION);
     }
 
     public int showYesNoCancelDialog(Window parent, String msg) {
         return JOptionPane.showConfirmDialog(
-                parent, msg, Constant.PROGRAM_NAME, JOptionPane.YES_NO_CANCEL_OPTION);
+                parent, msg, Constant.getProductName(), JOptionPane.YES_NO_CANCEL_OPTION);
     }
 
     /**
@@ -512,7 +513,7 @@ public class View implements ViewDelegate {
      */
     public int showYesNoCancelDialog(Window parent, ZapHtmlLabel label) {
         return JOptionPane.showConfirmDialog(
-                parent, label, Constant.PROGRAM_NAME, JOptionPane.YES_NO_CANCEL_OPTION);
+                parent, label, Constant.getProductName(), JOptionPane.YES_NO_CANCEL_OPTION);
     }
 
     @Override
@@ -529,7 +530,7 @@ public class View implements ViewDelegate {
 
     public void showWarningDialog(JPanel parent, String msg) {
         JOptionPane.showMessageDialog(
-                parent, new ZapLabel(msg), Constant.PROGRAM_NAME, JOptionPane.WARNING_MESSAGE);
+                parent, new ZapLabel(msg), Constant.getProductName(), JOptionPane.WARNING_MESSAGE);
     }
 
     /**
@@ -537,12 +538,12 @@ public class View implements ViewDelegate {
      */
     public void showWarningDialog(JPanel parent, ZapHtmlLabel label) {
         JOptionPane.showMessageDialog(
-                parent, label, Constant.PROGRAM_NAME, JOptionPane.WARNING_MESSAGE);
+                parent, label, Constant.getProductName(), JOptionPane.WARNING_MESSAGE);
     }
 
     public void showWarningDialog(Window parent, String msg) {
         JOptionPane.showMessageDialog(
-                parent, new ZapLabel(msg), Constant.PROGRAM_NAME, JOptionPane.WARNING_MESSAGE);
+                parent, new ZapLabel(msg), Constant.getProductName(), JOptionPane.WARNING_MESSAGE);
     }
 
     /**
@@ -550,7 +551,7 @@ public class View implements ViewDelegate {
      */
     public void showWarningDialog(Window parent, ZapHtmlLabel label) {
         JOptionPane.showMessageDialog(
-                parent, label, Constant.PROGRAM_NAME, JOptionPane.WARNING_MESSAGE);
+                parent, label, Constant.getProductName(), JOptionPane.WARNING_MESSAGE);
     }
 
     @Override
@@ -567,7 +568,10 @@ public class View implements ViewDelegate {
 
     public void showMessageDialog(JPanel parent, String msg) {
         JOptionPane.showMessageDialog(
-                parent, new ZapLabel(msg), Constant.PROGRAM_NAME, JOptionPane.INFORMATION_MESSAGE);
+                parent,
+                new ZapLabel(msg),
+                Constant.getProductName(),
+                JOptionPane.INFORMATION_MESSAGE);
     }
 
     /**
@@ -575,12 +579,15 @@ public class View implements ViewDelegate {
      */
     public void showMessageDialog(JPanel parent, ZapHtmlLabel label) {
         JOptionPane.showMessageDialog(
-                parent, label, Constant.PROGRAM_NAME, JOptionPane.INFORMATION_MESSAGE);
+                parent, label, Constant.getProductName(), JOptionPane.INFORMATION_MESSAGE);
     }
 
     public void showMessageDialog(Window parent, String msg) {
         JOptionPane.showMessageDialog(
-                parent, new ZapLabel(msg), Constant.PROGRAM_NAME, JOptionPane.INFORMATION_MESSAGE);
+                parent,
+                new ZapLabel(msg),
+                Constant.getProductName(),
+                JOptionPane.INFORMATION_MESSAGE);
     }
 
     /**
@@ -588,7 +595,7 @@ public class View implements ViewDelegate {
      */
     public void showMessageDialog(Window parent, ZapHtmlLabel label) {
         JOptionPane.showMessageDialog(
-                parent, label, Constant.PROGRAM_NAME, JOptionPane.INFORMATION_MESSAGE);
+                parent, label, Constant.getProductName(), JOptionPane.INFORMATION_MESSAGE);
     }
 
     private JCheckBox getRememberCheckbox() {
@@ -608,13 +615,13 @@ public class View implements ViewDelegate {
         return JOptionPane.showConfirmDialog(
                 parent,
                 new Object[] {msg + "\n", this.getRememberCheckbox()},
-                Constant.PROGRAM_NAME,
+                Constant.getProductName(),
                 JOptionPane.YES_NO_OPTION);
     }
 
     public int showYesNoDialog(Window parent, Object[] objs) {
         return JOptionPane.showConfirmDialog(
-                parent, objs, Constant.PROGRAM_NAME, JOptionPane.YES_NO_OPTION);
+                parent, objs, Constant.getProductName(), JOptionPane.YES_NO_OPTION);
     }
 
     private JCheckBox getDontPromptCheckbox() {
@@ -635,7 +642,7 @@ public class View implements ViewDelegate {
         return JOptionPane.showConfirmDialog(
                 parent,
                 new Object[] {msg + "\n", this.getDontPromptCheckbox()},
-                Constant.PROGRAM_NAME,
+                Constant.getProductName(),
                 JOptionPane.OK_CANCEL_OPTION);
     }
 
@@ -645,7 +652,7 @@ public class View implements ViewDelegate {
         JOptionPane.showMessageDialog(
                 parent,
                 new Object[] {msg + "\n", this.getDontPromptCheckbox()},
-                Constant.PROGRAM_NAME,
+                Constant.getProductName(),
                 JOptionPane.WARNING_MESSAGE);
     }
 

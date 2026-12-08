@@ -28,6 +28,7 @@
 // ZAP: 2017/07/13 Centre the dialogue on parent window.
 // ZAP: 2019/06/01 Normalise line endings.
 // ZAP: 2019/06/05 Normalise format/style.
+// WireZap: 2026/12/08 Use the WireZap product name as the default title.
 package org.parosproxy.paros.extension;
 
 import java.awt.Component;
@@ -102,7 +103,7 @@ public abstract class AbstractDialog extends JDialog {
         if (Model.getSingleton().getOptionsParam().getViewParam().getWmUiHandlingOption() == 0) {
             this.setSize(300, 200);
         }
-        this.setTitle(Constant.PROGRAM_NAME);
+        this.setTitle(Constant.getProductName());
 
         //  Handle escape key to close the dialog
         KeyStroke escape = KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0, false);

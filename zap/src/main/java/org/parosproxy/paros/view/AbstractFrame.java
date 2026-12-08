@@ -32,6 +32,7 @@
 // ZAP: 2022/09/08 Use format specifiers instead of concatenation when logging.
 // ZAP: 2023/01/10 Tidy up logger.
 // ZAP: 2025/03/07 Save window size regardless of state.
+// WireZap: 2026/12/08 Use the WireZap product name as the default title.
 package org.parosproxy.paros.view;
 
 import java.awt.Dimension;
@@ -106,7 +107,7 @@ public class AbstractFrame extends JFrame {
         this.setIconImages(DisplayUtils.getZapIconImages());
 
         this.setVisible(false);
-        this.setTitle(Constant.PROGRAM_NAME);
+        this.setTitle(Constant.getProductName());
 
         final Dimension dim = restoreWindowSize();
         if (dim == null) {
