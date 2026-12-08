@@ -54,7 +54,6 @@
 	  ":addOns:sse",
       ":addOns:tips",
       ":addOns:webdrivers:webdriverlinux",
-      ":addOns:webdrivers:webdrivermacos",
       ":addOns:webdrivers:webdriverwindows",
       ":addOns:websocket",
       ":addOns:zest"

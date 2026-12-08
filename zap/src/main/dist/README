@@ -1,8 +1,8 @@
 WireZap desktop
 ===============
 
-Start the desktop with zap.sh on Linux or zap.bat on Windows. On macOS open
-the packaged application. Use -help to list launcher options. A desktop
+Start the desktop with zap.sh on Linux or zap.bat on Windows. WireZap does
+not support macOS. Use -help to list launcher options. A desktop
 session requires a display. The command-line and daemon modes use -cmd
 and -daemon respectively.
 

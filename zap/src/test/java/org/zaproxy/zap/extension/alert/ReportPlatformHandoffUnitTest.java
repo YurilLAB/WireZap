@@ -55,24 +55,16 @@ class ReportPlatformHandoffUnitTest {
     // Use the native interfaces independently of the Java attribute view used by the product.
     private static final String NATIVE_METADATA =
             """
-            import os, pathlib, plistlib, subprocess, sys
+            import os, pathlib, sys
             path, kind, action = sys.argv[1:]
             value = b'WireZap synthetic attribute marker'
-            if kind == 'Finder tag':
-                name = 'com.apple.metadata:_kMDItemUserTags'
-                value = plistlib.dumps([value.decode('ascii')], fmt=plistlib.FMT_BINARY)
-                if action == 'write':
-                    subprocess.run(['/usr/bin/xattr', '-wx', name, value.hex(), path], check=True)
-                hex_value = subprocess.check_output(['/usr/bin/xattr', '-px', name, path], text=True)
-                actual = bytes.fromhex(hex_value)
-            elif kind == 'Linux attribute':
+            if kind == 'Linux attribute':
                 name = 'user.wirezap-test'
                 if action == 'write':
                     os.setxattr(path, name, value)
                 actual = os.getxattr(path, name)
             else:
-                suffix = '/..namedfork/rsrc' if kind == 'resource fork' else ':WireZapTest'
-                stream = pathlib.Path(path + suffix)
+                stream = pathlib.Path(path + ':WireZapTest')
                 if action == 'write':
                     stream.write_bytes(value)
                 actual = stream.read_bytes()
@@ -104,21 +96,14 @@ class ReportPlatformHandoffUnitTest {
     }
 
     private static Stream<Arguments> metadataCases() {
-        List<String> kinds;
-        if (OS.current() == OS.MAC) {
-            kinds = List.of("Finder tag", "resource fork");
-        } else if (OS.current() == OS.WINDOWS) {
-            kinds = List.of("alternate data stream");
-        } else {
-            kinds = List.of("Linux attribute");
-        }
-        return kinds.stream()
+        String metadata = OS.current() == OS.WINDOWS ? "alternate data stream" : "Linux attribute";
+        return Stream.of(metadata)
                 .flatMap(kind -> Stream.of(Arguments.of(kind, false), Arguments.of(kind, true)));
     }
 
     @ParameterizedTest(name = "{0}, email draft = {1}")
     @MethodSource("metadataCases")
-    @EnabledOnOs({OS.MAC, OS.WINDOWS, OS.LINUX})
+    @EnabledOnOs({OS.WINDOWS, OS.LINUX})
     void shouldPreserveAnnotatedFileAndRefuseHandoff(
             String kind, boolean draft, @TempDir Path folder) throws Exception {
         String reviewed = "Public reviewed fixture";
@@ -186,19 +171,7 @@ class ReportPlatformHandoffUnitTest {
 
     private static void writeNativeControl(Path controlFile) throws Exception {
         List<String> command;
-        if (OS.current() == OS.MAC) {
-            command =
-                    List.of(
-                            "/usr/bin/swift",
-                            "-e",
-                            """
-                            import AppKit
-                            let path = ProcessInfo.processInfo.environment["WIREZAP_CLIPBOARD_CONTROL_FILE"]!
-                            NSPasteboard.general.clearContents()
-                            guard NSPasteboard.general.writeObjects([NSURL(fileURLWithPath: path)])
-                                else { exit(20) }
-                            """);
-        } else if (OS.current() == OS.WINDOWS) {
+        if (OS.current() == OS.WINDOWS) {
             command =
                     windowsClipboardCommand(
                             "$files = [Collections.Specialized.StringCollection]::new(); "
@@ -246,16 +219,6 @@ class ReportPlatformHandoffUnitTest {
                                     + " ($items.Count -ne 1) { exit 22 }; [Console]::Write($items[0])"
                             : "[Console]::Write([Windows.Forms.Clipboard]::GetText())";
             command = windowsClipboardCommand(read);
-        } else if (OS.current() == OS.MAC) {
-            String read =
-                    file
-                            ? "guard let files = NSPasteboard.general.readObjects(forClasses:"
-                                    + " [NSURL.self], options: [.urlReadingFileURLsOnly: true]) else"
-                                    + " { exit(21) }; guard files.count == 1 else { exit(22) }; guard"
-                                    + " let url = files[0] as? NSURL, url.isFileURL, let path ="
-                                    + " url.path else { exit(23) }; print(path)"
-                            : "print(NSPasteboard.general.string(forType: .string) ?? String())";
-            command = List.of("/usr/bin/swift", "-e", "import AppKit\n" + read);
         } else {
             // The fixture is opt-in. An unsupported interactive OS must not count as a pass.
             throw new IOException("No native clipboard reader for this operating system.");
@@ -278,10 +241,7 @@ class ReportPlatformHandoffUnitTest {
             assertEquals(
                     0,
                     process.exitValue(),
-                    "Native clipboard failed to "
-                            + phase
-                            + " (20: write rejected, 21: file URL unavailable, 22: unexpected file"
-                            + " count, 23: invalid file URL).");
+                    "Native clipboard failed to " + phase + " (22: unexpected file count).");
         } finally {
             if (process.isAlive()) {
                 process.destroyForcibly();

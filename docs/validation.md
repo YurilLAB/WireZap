@@ -115,6 +115,7 @@ the detailed component/source mapping is in the [distribution notices](../zap/sr
 ## Limits of this local validation
 
 GUI tests require Xvfb, which was unavailable in the local runner. The Java CI workflow runs them separately on Java 17 and 21.
-Native Windows/macOS packaging, installer signing, browser-driven crawling, authenticated target scans, upgrade behavior with existing user homes,
+Native Windows packaging, installer signing, browser-driven crawling, authenticated target scans, upgrade behavior with existing user homes,
 and comparative detection/performance benchmarks require their own validation.
 The macOS JRE version and both archive digests were matched to upstream's 2.17.1 security release; no macOS disk image was built locally.
+WireZap removed macOS packaging and the macOS WebDriver pin in December 2026.

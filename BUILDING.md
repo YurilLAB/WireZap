@@ -46,11 +46,11 @@ With `-n`, a standalone wrapper opens the selected local context, copies up to 6
 
 ## Distributions
 The distributions bundle WireZap and its dependencies. Standard snapshot and release distributions use the same
-[pinned default add-ons], downloaded and verified at build time. This applies to daily, cross-platform, Linux, macOS,
+[pinned default add-ons], downloaded and verified at build time. This applies to daily, cross-platform, Linux
 and installer inputs. `-PuseLocalAddOns=true` selects locally built add-ons instead.
 The explicit weekly source-build channel is described separately below.
 
-The distributions are built into `zap/build/distributions/`.
+The distributions are built into `zap/build/distributions/`. WireZap supports Linux and Windows. It does not build a macOS package.
 
 ### Daily
 A ZIP package with a date-stamped version, which does not target a specific OS. It includes the pinned default bundle
@@ -81,16 +81,9 @@ Same as cross platform distribution but with just the essential add-ons, making 
 To build it run the task `:zap:distCore`.
 
 ### Linux
-A tar.gz package, the macOS/Windows specific add-ons are excluded from this distribution.
+A tar.gz package. The Windows-specific add-ons are excluded from this distribution.
 
 To build it run the task `:zap:distLinux`.
-
-### macOS
-A dmg bundling ZAP, its dependencies, and a JRE. The Linux/Windows specific add-ons are excluded from this distribution.
-
-To build the macOS distributions run the tasks `:zap:distMac` and `:zap:distMacArm64`, for the architectures `x64` and `aarch64` respectively.
-
-**NOTE:** Needs to be executed on macOS, it requires `hdiutil`.
 
 ## Installers
 The installers for Linux and Windows are built with [install4j]. The Windows executable is built with the [launch4j], invoked with Gradle plugin [gradle-launch4j].

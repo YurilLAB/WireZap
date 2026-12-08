@@ -46,7 +46,6 @@ import java.util.Base64;
 import java.util.EnumSet;
 import java.util.Locale;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -365,25 +364,9 @@ final class ReportReviewFiles {
             return false;
         }
         if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("mac")) {
-            // The JDK's user view can omit Finder attributes and the resource fork. List names
-            // through the system tool without reading their values or modifying the existing file.
-            var command =
-                    new ProcessBuilder("/usr/bin/xattr", "-s", target.toAbsolutePath().toString());
-            command.environment().clear();
-            command.environment().put("PATH", "/usr/bin:/bin");
-            Process process = command.redirectError(ProcessBuilder.Redirect.DISCARD).start();
-            try (var names = process.getInputStream()) {
-                return process.waitFor(5, TimeUnit.SECONDS)
-                        && process.exitValue() == 0
-                        && names.read() == -1;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IOException("Interrupted while checking file attributes.", e);
-            } finally {
-                if (process.isAlive()) {
-                    process.destroyForcibly();
-                }
-            }
+            // macOS is unsupported. The JDK's user view can omit Finder attributes and the
+            // resource fork, so an existing file there is never treated as free of metadata.
+            return false;
         }
         var view =
                 Files.getFileAttributeView(

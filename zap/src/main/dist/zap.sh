@@ -19,16 +19,7 @@ cd "$BASEDIR"
 # Get Operating System
 OS=$(uname -s)
 
-# If we're on OS X, try to use the bundled Java; if it's not there, then the system Java
-# Life would be much easier if OS X had readlink -f
-if [ "$OS" = "Darwin" ]; then
-  if [ -e ../PlugIns/jre*/Contents/Home/bin/java ]; then
-    pushd ../PlugIns/jre*/Contents/Home/bin > /dev/null
-    JAVA_PATH=`pwd -P`
-    PATH="$JAVA_PATH:$PATH"
-    popd > /dev/null
-  fi
-elif [ "$OS" = "Linux" ] && [ -n "$JAVA_HOME" ]; then
+if [ "$OS" = "Linux" ] && [ -n "$JAVA_HOME" ]; then
   # On Linux, respect JAVA_HOME if it exists in the environment
   PATH="$JAVA_HOME/bin:$PATH"
 fi
@@ -57,11 +48,7 @@ else
   exit 1
 fi
 
-if [ "$OS" = "Darwin" ]; then
-  JVMPROPS="$HOME/Library/Application Support/ZAP/.ZAP_JVM.properties"
-else
-  JVMPROPS="$HOME/.ZAP/.ZAP_JVM.properties"
-fi
+JVMPROPS="$HOME/.ZAP/.ZAP_JVM.properties"
 
 # Work out best memory options
 if [ -f "$JVMPROPS" ]; then
@@ -86,13 +73,6 @@ elif [ "$OS" = "Linux" ]; then
     else
         MEM=$HOSTMEM
     fi
-elif [ "$OS" = "Darwin" ]; then
-  MEM=$(system_profiler SPMemoryDataType | sed -n -e 's/.*Size: \([0-9]\{1,\}\) GB/\1/p' | awk '{s+=$0} END {print s*1024}')
-  if [ "$MEM" = "0" ]; then
-    # Not sure why macOS uses both "Size" and "Memory" on different systems we have tested..
-    MEM=$(system_profiler SPMemoryDataType | sed -n -e 's/.*Memory: \([0-9]\{1,\}\) GB/\1/p' | awk '{s+=$0} END {print s*1024}')
-  fi
-  
 elif [ "$OS" = "SunOS" ]; then
   MEM=$(/usr/sbin/prtconf | awk '/Memory/{print $3}')
 elif [ "$OS" = "FreeBSD" ]; then
@@ -143,10 +123,5 @@ then
   echo "Setting debug: $JAVADEBUG"
 fi
 
-# Start ZAP; it's likely that -Xdock:icon would be ignored on other platforms, but this is known to work
-if [ "$OS" = "Darwin" ]; then
-  # It's likely that -Xdock:icon would be ignored on other platforms, but this is known to work
-  exec java ${JMEM} ${JAVAGC} ${JAVADEBUG} -Xdock:icon="../Resources/ZAP.icns" -jar "${BASEDIR}/@zapJar@" "${ARGS[@]}"
-else
-  exec java ${JMEM} ${JAVAGC} ${JAVADEBUG} -jar "${BASEDIR}/@zapJar@" "${ARGS[@]}"
-fi
+# Start ZAP
+exec java ${JMEM} ${JAVAGC} ${JAVADEBUG} -jar "${BASEDIR}/@zapJar@" "${ARGS[@]}"

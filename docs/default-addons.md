@@ -6,8 +6,8 @@ It is intended as a general-purpose web and API security testing platform.
 ## What is bundled
 
 The complete source of truth is [`zap/src/main/main-add-ons.yml`](../zap/src/main/main-add-ons.yml).
-The initial selection contains **55 add-ons**, including required libraries, platform drivers, and supporting components.
-These are not 55 independent vulnerability detectors. The minimal `distCore` package selects the **22** entries marked `core: true`.
+The selection contains **54 add-ons**, including required libraries, the Linux and Windows WebDrivers, and supporting components.
+These are not 54 independent vulnerability detectors. The minimal `distCore` package selects the **22** entries marked `core: true`.
 
 Many useful features already existed in upstream's release selection. The fork retains and updates those components,
 then adds the following defaults:
@@ -128,7 +128,7 @@ are preserved when preparing the installation again.
 
 The existing `runAddOnTests` task continues to use the local add-on development layout.
 The explicit `distWeekly` task continues to build the separate source-based selection in `weekly-add-ons.json`.
-Use daily, cross-platform, Linux, macOS, or installer tasks when the locked default bundle is required.
+Use daily, cross-platform, Linux or installer tasks when the locked default bundle is required.
 
 ## Bundled component licenses
 

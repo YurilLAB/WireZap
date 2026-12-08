@@ -1,14 +1,8 @@
 package org.zaproxy.zap
 
-import java.nio.file.Files
-import java.nio.file.Paths
-import de.undercouch.gradle.tasks.download.Download
-import de.undercouch.gradle.tasks.download.Verify
 import org.apache.tools.ant.filters.ReplaceTokens
-import org.apache.tools.ant.taskdefs.condition.Os
 import org.cyclonedx.gradle.CycloneDxTask
 import org.zaproxy.zap.tasks.internal.Utils
-import org.zaproxy.zap.tasks.CreateDmg
 import org.zaproxy.zap.tasks.DownloadMainAddOns
 import org.zaproxy.zap.tasks.GradleBuildWithGitRepos
 import org.zaproxy.zap.tasks.UpdateMainAddOns
@@ -304,112 +298,6 @@ tasks.register("verifyLinuxPackage") {
     }
 }
 
-listOf(
-    MacArch("", "", "", "x64", "x86_64", "false", "5b92ba9954ca63470e896cb50acd17c94dc95d03208803617d04dc53ea2c845b"),
-    MacArch("Arm64", "_aarch64", " (ARM64)", "aarch64", "arm64", "true", "398046289ca1acef2d3800d74c55a31f08b2fee32a17ee7c1c4e4ad7489f8311")
-).forEach { it ->
-
-    val volumeName = "ZAP"
-    val appName = "$volumeName.app"
-    val macOsJreDir = layout.buildDirectory.dir("macOsJre${it.suffix}").get().asFile
-    val macOsJreUnpackDir = File(macOsJreDir, "unpacked")
-    val macOsJreVersion = "17.0.21.1+2"
-    val macOsJreFile = File(macOsJreDir, "jdk$macOsJreVersion-jre.tar.gz")
-
-    val downloadMacOsJre = tasks.register<Download>("downloadMacOsJre${it.suffix}") {
-        src("https://api.adoptium.net/v3/binary/version/jdk-$macOsJreVersion/mac/${it.arch}/jre/hotspot/normal/eclipse?project=jdk")
-        dest(macOsJreFile)
-        connectTimeout(60_000)
-        readTimeout(60_000)
-        onlyIfModified(true)
-        doFirst {
-            require(Os.isFamily(Os.FAMILY_MAC)) {
-                "To build the macOS distribution the OS must be macOS."
-            }
-        }
-    }
-
-    val verifyMacOsJre = tasks.register<Verify>("verifyMacOsJre${it.suffix}") {
-        dependsOn(downloadMacOsJre)
-        src(macOsJreFile)
-        algorithm("SHA-256")
-        checksum(it.checksum)
-    }
-
-    val unpackMacOSJre = tasks.register<Copy>("unpackMacOSJre${it.suffix}") {
-        dependsOn(verifyMacOsJre)
-        from(tarTree(macOsJreFile))
-        into(macOsJreUnpackDir)
-        doFirst {
-            delete(macOsJreUnpackDir)
-        }
-        doLast {
-            // Rename top level dir to start with "jre" to match the
-            // expectations of zap.sh script.
-            val dirName = macOsJreUnpackDir.listFiles()[0].name
-            ant.withGroovyBuilder {
-                "move"(mapOf("file" to "$macOsJreUnpackDir/$dirName", "tofile" to "$macOsJreUnpackDir/jre-$dirName"))
-            }
-        }
-    }
-
-    val macOsDistDataDir = layout.buildDirectory.dir("macOsDistData${it.suffix}").get().asFile
-    val prepareDistMac = tasks.register<Copy>("prepareDistMac${it.suffix}") {
-        destinationDir = macOsDistDataDir
-        from(unpackMacOSJre) {
-            into("$appName/Contents/PlugIns/")
-        }
-        from("src/main/macOS/") {
-            filesMatching("**/Info.plist") {
-                filter<ReplaceTokens>(
-                    "tokens" to mapOf(
-                        "JREDIR" to macOsJreUnpackDir.listFiles()[0].name,
-                        "SHORT_VERSION_STRING" to "$version",
-                        "VERSION_STRING" to "2",
-                        "ZAPJAR" to jarWithBom.get().archiveFileName.get(),
-                        "LS_ARCHITECTURE" to it.lsArchitecture,
-                        "LS_REQUIRES_NATIVE_EXECUTION" to it.lsRequiresNativeExecution
-                    )
-                )
-            }
-        }
-        from("src/main/resources/resource/ZAP.icns") {
-            into("$appName/Contents/Resources/")
-        }
-        val zapDir = "$appName/Contents/Java/"
-        from(distFiles) {
-            into(zapDir)
-            exclude(listOf("zap.bat", "zap.ico"))
-        }
-        from(bundledAddOns) {
-            into("$zapDir/plugin")
-            exclude(listOf("Readme.txt", "*linux*.zap", "*windows*.zap"))
-        }
-
-        doFirst {
-            delete(macOsDistDataDir)
-        }
-    }
-
-    tasks.register<CreateDmg>("distMac${it.suffix}") {
-        group = "Distribution"
-        description = "Bundles the macOS${it.taskDesc} distribution."
-
-        dependsOn(prepareDistMac)
-
-        volname.set(volumeName)
-        workingDir.set(macOsDistDataDir)
-        dmg.set(layout.buildDirectory.file("distributions/${volumeName}_$version${it.fileNameSuffix}.dmg"))
-
-        doFirst {
-            val symlink = Paths.get("$macOsDistDataDir/Applications")
-            if (Files.notExists(symlink)) {
-                Files.createSymbolicLink(symlink, Paths.get("/Applications"))
-            }
-        }
-    }
-}
-
 val jarDaily by tasks.registering(Jar::class) {
     archiveVersion.set(dailyVersion)
 
@@ -524,13 +412,3 @@ tasks.register<Zip>("distWeekly") {
         into("ZAP_${dailyVersion.get()}")
     }
 }
-
-data class MacArch(
-    val suffix: String,
-    val fileNameSuffix: String,
-    val taskDesc: String,
-    val arch: String,
-    val lsArchitecture: String,
-    val lsRequiresNativeExecution: String,
-    val checksum: String
-)

@@ -98,7 +98,7 @@ Error Prone's current configuration enables only a small set of rules; it should
 The starting macOS packaging source pinned JRE `17.0.17+10`, while the 2.17.1 security release pins `17.0.21.1+2` with new SHA-256 values.
 The fork's packaging change carries forward those patched runtime pins and verification hashes from the release.
 The [official announcement](https://www.zaproxy.org/blog/2026-11-29-zap-2-17-1/) describes the security reason and affected runtime/hardware conditions.
-Native macOS packaging and signing still require their own platform validation.
+WireZap removed macOS packaging in December 2026, so it no longer builds these runtime pins.
 
 Several inherited workflows use upstream container images, bot secrets, registry destinations, or service project identifiers.
 For example, `docker/Dockerfile-tests` uses the upstream nightly image. Future integration CI must contain the actual fork-built core and selected add-ons,

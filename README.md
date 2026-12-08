@@ -30,7 +30,7 @@ The fork ships a pinned set of add-ons, tools for checking recorded crawl eviden
 
 ### Run the desktop
 
-From the root of this checkout, use JDK 17 or 21 (both run in CI). On Linux or macOS, run the Gradle wrapper.
+WireZap supports Linux and Windows. macOS is not supported. From the root of this checkout, use JDK 17 or 21 (both run in CI). On Linux, run the Gradle wrapper.
 
 ```sh
 ./gradlew :zap:run

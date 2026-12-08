@@ -30,24 +30,3 @@ jobs:
         ZAP_RELEASE: 1
         ZAP_JAVA_VERSION: 17
       run: ./gradlew -Dorg.gradle.jvmargs=-Xmx4g :zap:createMainRelease
-
-  upload-macos:
-    if: github.repository == 'zaproxy/zaproxy'
-    needs: release
-    name: Build and Upload macOS Dist
-    runs-on: macos-latest
-    steps:
-    - uses: actions/checkout@v7
-      with:
-        fetch-depth: 0
-        persist-credentials: false
-    - uses: actions/setup-java@v6
-      with:
-        distribution: 'temurin'
-        java-version: 17
-    - name: Build and Upload
-      env:
-        ZAPBOT_TOKEN: ${{ secrets.ZAPBOT_TOKEN }}
-        ZAP_RELEASE: 1
-        ZAP_JAVA_VERSION: 17
-      run: ./gradlew -Dorg.gradle.jvmargs=-Xmx4g :zap:uploadMacDist

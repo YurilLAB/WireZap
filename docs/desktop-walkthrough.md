@@ -47,7 +47,7 @@ Choose **Close** or press **Escape** to leave at any point. At the last step, **
 
 ## Find the bundled add-ons
 
-On the main toolbar, open **Manage Add-ons** and select **Installed** to inspect the add-ons present in your profile. To check a specific component, compare its name and version with the pinned manifest. The manifest contains 55 entries across platforms, including 22 marked for the minimal core build. A fresh standard Linux package in the recorded test loaded 53 add-ons because packaging selects the platform's WebDriver. A customized profile can show a different set. [Default add-ons](default-addons.md), [Pinned manifest](../zap/src/main/main-add-ons.yml), [Package validation](roadmap-status.md#local-validation)
+On the main toolbar, open **Manage Add-ons** and select **Installed** to inspect the add-ons present in your profile. To check a specific component, compare its name and version with the pinned manifest. The manifest contains 54 entries for Linux and Windows, including 22 marked for the minimal core build. A fresh standard Linux package in the recorded test loaded 53 add-ons because packaging selects the platform's WebDriver. A customized profile can show a different set. [Default add-ons](default-addons.md), [Pinned manifest](../zap/src/main/main-add-ons.yml), [Package validation](roadmap-status.md#local-validation)
 
 ## Work with recorded evidence from the command line
 
