@@ -40,6 +40,7 @@ import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JPanel;
+import javax.swing.JRootPane;
 import javax.swing.KeyStroke;
 import org.parosproxy.paros.Constant;
 import org.zaproxy.zap.extension.help.ExtensionHelp;
@@ -57,6 +58,15 @@ public abstract class AbstractFormDialog extends JDialog {
 
     private boolean firstTime;
     private String helpTarget;
+
+    /**
+     * Creates a root pane whose layered pane screen readers skip, so they do not say "layered pane"
+     * when focus enters the dialog.
+     */
+    @Override
+    protected JRootPane createRootPane() {
+        return new QuietRootPane();
+    }
 
     public AbstractFormDialog(Dialog owner, String title) {
         this(owner, title, true);

@@ -33,6 +33,7 @@
 // ZAP: 2023/01/10 Tidy up logger.
 // ZAP: 2025/03/07 Save window size regardless of state.
 // WireZap: 2026/12/08 Use the WireZap product name as the default title.
+// WireZap: 2026/12/08 Use a root pane whose layered pane screen readers skip.
 package org.parosproxy.paros.view;
 
 import java.awt.Dimension;
@@ -46,11 +47,13 @@ import java.awt.event.WindowStateListener;
 import java.util.prefs.BackingStoreException;
 import java.util.prefs.Preferences;
 import javax.swing.JFrame;
+import javax.swing.JRootPane;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.parosproxy.paros.Constant;
 import org.zaproxy.zap.utils.DisplayUtils;
+import org.zaproxy.zap.view.QuietRootPane;
 
 /**
  * Generic Frame, which handles some basic properties.
@@ -99,6 +102,15 @@ public class AbstractFrame extends JFrame {
                         ? this.getClass().getSimpleName() + "."
                         : StringUtils.left(prefnzPrefix, Preferences.MAX_KEY_LENGTH);
         initialize();
+    }
+
+    /**
+     * Creates a root pane whose layered pane screen readers skip, so they do not say "layered pane"
+     * when focus enters the window.
+     */
+    @Override
+    protected JRootPane createRootPane() {
+        return new QuietRootPane();
     }
 
     /** This method initializes this */

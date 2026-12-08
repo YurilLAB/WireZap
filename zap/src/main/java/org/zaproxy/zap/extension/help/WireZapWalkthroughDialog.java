@@ -43,6 +43,7 @@ import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JRootPane;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
@@ -54,6 +55,7 @@ import org.jdesktop.swingx.JXPanel;
 import org.jdesktop.swingx.ScrollableSizeHint;
 import org.jdesktop.swingx.WrapLayout;
 import org.parosproxy.paros.Constant;
+import org.zaproxy.zap.view.QuietRootPane;
 
 /** An offline practice window. Its controls operate only on the current example. */
 @SuppressWarnings("serial")
@@ -74,6 +76,15 @@ final class WireZapWalkthroughDialog extends JDialog {
     private final JButton restart = button("restart");
     private final JScrollPane scroll;
     private int index;
+
+    /**
+     * Creates a root pane whose layered pane screen readers skip, so they do not say "layered pane"
+     * when focus enters the dialog.
+     */
+    @Override
+    protected JRootPane createRootPane() {
+        return new QuietRootPane();
+    }
 
     WireZapWalkthroughDialog(Window owner) {
         super(owner, msg("title"), ModalityType.DOCUMENT_MODAL);

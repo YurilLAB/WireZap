@@ -28,7 +28,9 @@ import java.awt.Component;
 import java.awt.Container;
 import java.awt.event.KeyEvent;
 import java.util.Locale;
+import javax.accessibility.AccessibleRole;
 import javax.swing.JButton;
+import javax.swing.JDialog;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
@@ -76,6 +78,19 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
         } finally {
             Constant.messages = previous;
         }
+    }
+
+    @Test
+    void layeredPaneIsReportedAsAPlainPanel() {
+        assertEquals(
+                AccessibleRole.PANEL,
+                executeInEdt(
+                        () ->
+                                ((JDialog) guide.target())
+                                        .getRootPane()
+                                        .getLayeredPane()
+                                        .getAccessibleContext()
+                                        .getAccessibleRole()));
     }
 
     private JButton button(String key) {

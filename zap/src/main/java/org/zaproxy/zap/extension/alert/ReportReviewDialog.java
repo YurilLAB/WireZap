@@ -62,6 +62,7 @@ import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
+import javax.swing.JRootPane;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
@@ -75,6 +76,7 @@ import javax.swing.text.DefaultEditorKit;
 import javax.swing.text.PlainDocument;
 import org.jdesktop.swingx.WrapLayout;
 import org.parosproxy.paros.Constant;
+import org.zaproxy.zap.view.QuietRootPane;
 
 /** Review a frozen report as plain text. The share writer can see only the current document. */
 @SuppressWarnings("serial")
@@ -268,6 +270,15 @@ final class ReportReviewDialog extends JDialog {
             load(snapshot, "snapshot");
         }
         packForScreen(this, owner);
+    }
+
+    /**
+     * Creates a root pane whose layered pane screen readers skip, so they do not say "layered pane"
+     * when focus enters the dialog.
+     */
+    @Override
+    protected JRootPane createRootPane() {
+        return new QuietRootPane();
     }
 
     private void timeFocus(Container container) {

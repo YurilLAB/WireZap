@@ -29,6 +29,7 @@
 // ZAP: 2019/06/01 Normalise line endings.
 // ZAP: 2019/06/05 Normalise format/style.
 // WireZap: 2026/12/08 Use the WireZap product name as the default title.
+// WireZap: 2026/12/08 Use a root pane whose layered pane screen readers skip.
 package org.parosproxy.paros.extension;
 
 import java.awt.Component;
@@ -44,11 +45,13 @@ import javax.swing.AbstractAction;
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
+import javax.swing.JRootPane;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
 import org.parosproxy.paros.Constant;
 import org.parosproxy.paros.model.Model;
 import org.zaproxy.zap.utils.DisplayUtils;
+import org.zaproxy.zap.view.QuietRootPane;
 
 /** Abstract base class for all dialog box. */
 public abstract class AbstractDialog extends JDialog {
@@ -58,6 +61,15 @@ public abstract class AbstractDialog extends JDialog {
     protected AbstractDialog thisDialog = null;
 
     private JButton defaultButton;
+
+    /**
+     * Creates a root pane whose layered pane screen readers skip, so they do not say "layered pane"
+     * when focus enters the window.
+     */
+    @Override
+    protected JRootPane createRootPane() {
+        return new QuietRootPane();
+    }
 
     /**
      * Constructs an {@code AbstractDialog} with no owner and not modal.

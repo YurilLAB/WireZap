@@ -41,6 +41,7 @@ import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
+import javax.swing.JRootPane;
 import javax.swing.JScrollBar;
 import javax.swing.JScrollPane;
 import javax.swing.border.Border;
@@ -83,6 +84,15 @@ public class SplashScreen extends JFrame {
     private boolean tipsLoaded = false;
     private double currentPerc;
     private SplashScreenAppender splashScreenAppender;
+
+    /**
+     * Creates a root pane whose layered pane screen readers skip, so they do not say "layered pane"
+     * when focus enters the window.
+     */
+    @Override
+    protected JRootPane createRootPane() {
+        return new QuietRootPane();
+    }
 
     public SplashScreen() {
         super();

@@ -46,6 +46,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import javax.accessibility.AccessibleContext;
+import javax.accessibility.AccessibleRole;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JPasswordField;
@@ -926,6 +927,19 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                         "Redaction undone. The restored text is selected.",
                         "Redaction applied again. Review the visible text before saving."),
                 spoken);
+    }
+
+    @Test
+    void layeredPaneIsReportedAsAPlainPanel() {
+        assertEquals(
+                AccessibleRole.PANEL,
+                executeInEdt(
+                        () ->
+                                ((JDialog) review.target())
+                                        .getRootPane()
+                                        .getLayeredPane()
+                                        .getAccessibleContext()
+                                        .getAccessibleRole()));
     }
 
     private void pressBinding(KeyStroke keys) {
