@@ -38,6 +38,7 @@ import javax.swing.LookAndFeel;
 import javax.swing.UIManager;
 import org.parosproxy.paros.model.Model;
 import org.zaproxy.zap.view.OverlayIcon;
+import org.zaproxy.zap.view.WireZapLogoIcon;
 
 public class DisplayUtils {
 
@@ -90,7 +91,15 @@ public class DisplayUtils {
     }
 
     public static ImageIcon getScaledIcon(ImageIcon icon) {
-        if (icon == null || icon.getIconHeight() > STD_HEIGHT) {
+        if (icon == null) {
+            return icon;
+        }
+        // Bundled add-ons load the upstream "ZAP by Checkmarx" logo through here.
+        ImageIcon logo = WireZapLogoIcon.replacing(icon);
+        if (logo != null) {
+            return logo;
+        }
+        if (icon.getIconHeight() > STD_HEIGHT) {
             return icon;
         }
         if (icon instanceof OverlayIcon) {

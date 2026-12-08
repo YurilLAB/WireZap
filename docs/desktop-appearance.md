@@ -7,6 +7,7 @@ New profiles open in WireZap Light. To change themes, open **Tools > Options > D
 - [Light and dark themes](#light-and-dark-themes)
 - [Using a smaller window](#using-a-smaller-window)
 - [Reading History](#reading-history)
+- [Quick Start](#quick-start)
 
 ## Light and dark themes
 
@@ -23,3 +24,7 @@ The main toolbar scrolls horizontally when its controls exceed the window width.
 ## Reading History
 
 History shows “No requests in this view” in the middle of the table, below the column headings, when there are no visible rows. If you expected to see traffic, check the History filter and confirm your browser is using the proxy. The hint clears when a row becomes visible. Screen readers announce the table as History and read the same hint while it has no visible rows.
+
+## Quick Start
+
+The **Quick Start** tab comes from ZAP's bundled Quick Start add-on. WireZap shows its own logo where the add-on shows the ZAP by Checkmarx logo, in the colours of the current theme. The logo is not a link. The add-on's text and pictures still describe ZAP.
