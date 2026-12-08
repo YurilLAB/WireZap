@@ -38,7 +38,8 @@ VALID_REASONS = ["Reviewed", "Recheck after the role change", "x" * 4096, "\U000
                  "e\N{COMBINING ACUTE ACCENT}", "\N{ZERO WIDTH SPACE}"]
 REASONS = [*VALID_REASONS, chr(0xD800), "r" + chr(0xDFFF), " ", "\t\n", "\N{NO-BREAK SPACE}", "x" * 4097, "\U0001f512" * 4097, 5, None, ["x"]]
 BADLY_TYPED = [True, False, -1, 1.0, "1", None, 10**9, 10**9 - 1, 2**64]
-DAMAGE = ["junk", "foreign", "misfiled", "directory", "symlink"]
+# A rewritten entry is valid on its own; only the link in the entry after it can reveal it.
+DAMAGE = ["junk", "foreign", "misfiled", "rewritten", "directory", "symlink"]
 SCRATCH = "/dev/shm" if os.path.isdir("/dev/shm") else None
 
 
@@ -122,10 +123,10 @@ def valid_edit(edit):
             and type(previous) is int and 0 <= previous < 10**9)
 
 
-def entry_bytes(variant, edit, project="private-project-canary", revision=None):
-    document = {"schema_version": 1, "revision": edit["expected_revision"] + 1 if revision is None else revision,
+def entry_bytes(variant, edit, project="private-project-canary", revision=None, link=None):
+    document = {"schema_version": 2, "revision": edit["expected_revision"] + 1 if revision is None else revision,
                 "project_id": project, "assessment_id": ASSESSMENT_ID, "finding_id": FINDING,
-                "assessment_sha256": sha(variant.raw), **edit}
+                "assessment_sha256": sha(variant.raw), "previous_sha256": link, **edit}
     if variant.har is not None:
         document["har_sha256"] = sha(variant.har)
     return (json.dumps(document, ensure_ascii=True, allow_nan=False, indent=2, sort_keys=True)
@@ -143,6 +144,18 @@ class Model:
     def path(self, revision):
         return self.folder / f"{FINDING}.{revision}.json"
 
+    def link(self, previous):
+        return sha(self.history[previous]) if previous else None
+
+    def intact(self, revision):
+        """Every entry from revision down to 1 is present and has the bytes its successor recorded."""
+        while revision > 1:
+            expected = json.loads(self.history[revision])["previous_sha256"]
+            revision -= 1
+            if revision not in self.history or sha(self.history[revision]) != expected:
+                return False
+        return True
+
     def expect(self, variant, edit, folder_exists=True):
         if variant is VARIANTS[3] or not valid_edit(edit) or not folder_exists:
             return "error", None
@@ -152,8 +165,10 @@ class Model:
                 return "error", None
             if previous not in self.history:
                 return "conflict", None
+            if not self.intact(previous):
+                return "error", None
         target = previous + 1
-        payload = entry_bytes(variant, edit)
+        payload = entry_bytes(variant, edit, link=self.link(previous))
         if target in self.damaged:
             return ("error" if self.damaged[target] in ("directory", "symlink") else "conflict"), None
         if target in self.history:
@@ -162,7 +177,7 @@ class Model:
 
     def apply(self, outcome, variant, edit):
         if outcome[0] == "created":
-            self.history[outcome[1]] = entry_bytes(variant, edit)
+            self.history[outcome[1]] = entry_bytes(variant, edit, link=self.link(edit["expected_revision"]))
         if outcome[0] in ("created", "accepted"):
             self.accepted.append((variant, dict(edit)))
 
@@ -179,6 +194,14 @@ class Model:
             edit = {"author": "mallory", "decision": "dismissed", "reason": "misfiled",
                     "expected_revision": revision}
             path.write_bytes(entry_bytes(VARIANTS[0], edit))
+        elif kind == "rewritten":
+            edit = {"author": "mallory", "decision": "dismissed", "reason": "rewritten",
+                    "expected_revision": revision - 1}
+            link = sha(self.history.get(revision - 1, b"")) if revision > 1 else None
+            path.write_bytes(entry_bytes(VARIANTS[0], edit, link=link))
+            path.chmod(0o600)
+            self.history[revision] = path.read_bytes()
+            return
         elif kind == "directory":
             path.mkdir()
         else:
@@ -224,7 +247,7 @@ def run_cli(inputs, folder, stdin):
 
 def generate_edit(source, model):
     # Most edits are well formed so that the revision rules, not field validation, decide them.
-    malformed = source.ConsumeIntInRange(0, 3) == 0
+    malformed = source.ConsumeIntInRange(0, 3) == 3
     latest = max(model.history, default=0)
     previous = source.PickValueInList([latest, latest, latest - 1 if latest else 0, latest + 1, 0,
                                        source.ConsumeIntInRange(0, 6), *(BADLY_TYPED if malformed else ())])
@@ -243,7 +266,8 @@ def generate_edit(source, model):
 
 
 def attempt(source, model, variant, edit, raw=None):
-    folder_exists = source.ConsumeIntInRange(0, 31) != 0
+    # An exhausted provider returns 0, so short inputs use the real folder.
+    folder_exists = source.ConsumeIntInRange(0, 31) != 31
     folder = model.folder if folder_exists else model.folder.parent / "mistyped"
     expected = model.expect(variant, edit, folder_exists) if raw is None else None
     if raw is not None:
@@ -281,6 +305,13 @@ def fuzz_review(data):
     with tempfile.TemporaryDirectory(dir=SCRATCH) as directory:
         model = Model(Path(directory) / "reviews")
         model.folder.mkdir(mode=0o700)
+        # libFuzzer starts with very short inputs. Begin from a short accepted history so that they
+        # also reach the link checks: an exhausted provider returns 0, which gives two entries.
+        for _ in range(2 - source.ConsumeIntInRange(0, 2)):
+            attempt(source, model, VARIANTS[0], {"author": "alice", "decision": "confirmed",
+                                                 "reason": "Initial review",
+                                                 "expected_revision": max(model.history, default=0)})
+            model.check()
         for _ in range(source.ConsumeIntInRange(1, 8)):
             operation = source.ConsumeIntInRange(0, 9)
             variant = source.PickValueInList(VARIANTS[:3] * 4 + VARIANTS[3:])
@@ -296,7 +327,7 @@ def fuzz_review(data):
                                    "author": "carol"}[field]
                 attempt(source, model, old_variant if source.ConsumeBool() else variant, edit)
             elif operation == 7:
-                kinds = DAMAGE if hasattr(os, "symlink") and os.name == "posix" else DAMAGE[:4]
+                kinds = DAMAGE if hasattr(os, "symlink") and os.name == "posix" else DAMAGE[:5]
                 revision = source.ConsumeIntInRange(1, max(model.history, default=0) + 2)
                 model.damage(revision, source.PickValueInList(kinds), source.ConsumeBytes(32))
             elif operation == 8:
@@ -305,6 +336,15 @@ def fuzz_review(data):
                     model.clear(source.PickValueInList(present))
             else:
                 attempt(source, model, variant, None, raw=source.ConsumeBytes(160))
+            model.check()
+        if len(model.history) > 1:
+            # Finally rewrite an entry below the latest, which only the next entry's link reveals,
+            # and try to extend the history: the model expects a refusal unless the chain holds.
+            model.damage(source.PickValueInList(sorted(model.history)[:-1]), "rewritten", b"")
+            model.check()
+            attempt(source, model, VARIANTS[0], {"author": "alice", "decision": "needs_review",
+                                                 "reason": "Extend the history",
+                                                 "expected_revision": max(model.history)})
             model.check()
 
 

@@ -8,7 +8,7 @@ from .arguments import ReportArgumentParser
 from .assessment import MAX_INPUT_BYTES, read_har, report_from_record
 from .json_input import decode_json, read_bytes
 from .output import write_stdout
-from .review import read_review
+from .review import HISTORY_INTACT, history_status, read_review_entry
 from .sharing import add_share_option, publish_share
 
 
@@ -87,7 +87,8 @@ def main(argv=None):
         report = report_from_record(record, har=har)
         draft, limited = _draft_from_report(report, args.finding, redacted=args.share_to is not None)
         if args.review is not None:
-            review = read_review(args.review)
+            review, review_raw = read_review_entry(args.review)
+            anchor = hashlib.sha256(review_raw).hexdigest()
             expected = {
                 "project_id": record["project_id"],
                 "assessment_id": report["assessment_id"],
@@ -98,7 +99,13 @@ def main(argv=None):
             if any(review.get(key) != value for key, value in expected.items()):
                 print("The selected review does not match this finding and its evidence.", file=sys.stderr)
                 return 1
-            draft += f"\n\nAnalyst decision at revision {review['revision']}: {review['decision']}."
+            if history_status(args.review, review) not in HISTORY_INTACT:
+                print("An earlier entry in the selected review's history has changed or is missing.",
+                      file=sys.stderr)
+                return 1
+            # The digest lets a teammate check later that this entry and its links are unchanged.
+            draft += (f"\n\nAnalyst decision at revision {review['revision']}: {review['decision']}."
+                      f" Review SHA-256: {anchor}.")
     except (OSError, ValueError, RecursionError, OverflowError):
         print(
             "Could not prepare draft. Check the assessment, HAR, finding ID and any selected review.",

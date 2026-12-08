@@ -15,8 +15,8 @@ from test_wirezap_comparison import bind
 from test_wirezap_draft import run_draft
 from test_wirezap_har import archive, entry, record_for
 from tools.wirezap.assessment import MAX_INPUT_BYTES, report_from_record
-from tools.wirezap.review import append_review
-from tools.wirezap.review_evidence import evidence_status, read_review
+from tools.wirezap.review import append_review, read_review
+from tools.wirezap.review_evidence import evidence_status
 
 
 class ReviewEvidenceTest(unittest.TestCase):
@@ -66,7 +66,8 @@ class ReviewEvidenceTest(unittest.TestCase):
                 self.assertEqual(result.stderr, b"")
                 self.assertEqual(json.loads(result.stdout), {
                     "schema_version": 1, "revision": 1, "decision": "dismissed",
-                    "evidence": {"assessment": a, "har": b},
+                    "evidence": {"assessment": a, "har": b}, "history": "linked",
+                    "review_sha256": hashlib.sha256(original).hexdigest(),
                 })
         self.record_path.unlink()
         self.har_path.unlink()
@@ -145,7 +146,9 @@ class ReviewEvidenceTest(unittest.TestCase):
                          ("decision", []), ("decision", "<private-canary>"), ("reason", " "),
                          ("assessment_sha256", [1]), ("har_sha256", None),
                          ("assessment_id", "other"), ("finding_id", "wz1-" + "e" * 64),
-                         ("project_id", {}), ("author", []), ("unknown", None)):
+                         ("project_id", {}), ("author", []), ("unknown", None),
+                         ("schema_version", 1), ("schema_version", 3), ("previous_sha256", "0" * 64),
+                         ("previous_sha256", "A" * 64), ("previous_sha256", 0)):
             with self.subTest(field=key, bad=bad):
                 self.file.write_text(json.dumps({**valid, key: bad}), encoding="utf-8")
                 with self.assertRaises(ValueError):
@@ -168,7 +171,9 @@ class ReviewEvidenceTest(unittest.TestCase):
         baseline = self.draft(self.raw)
         self.assertEqual(baseline.returncode, 0, baseline.stderr)
         self.assertIn(b"checks reproduced the finding", baseline.stdout)
-        self.assertIn(b"Analyst decision at revision 1: dismissed.", baseline.stdout)
+        anchor = hashlib.sha256(self.file.read_bytes()).hexdigest().encode()
+        self.assertIn(b"Analyst decision at revision 1: dismissed. Review SHA-256: " + anchor + b".",
+                      baseline.stdout)
         self.assertNotIn(b"canary", baseline.stdout)
         changed_role = copy.deepcopy(record)
         changed_role["comparison_context"]["role_id"] = "operator"
@@ -221,7 +226,9 @@ class ReviewEvidenceTest(unittest.TestCase):
         self.save(assessment())
         result = self.inspect("--record", self.record_path)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertLess(len(result.stdout), 256)
+        self.assertLess(len(result.stdout), 512)
+        self.assertNotIn("\U0001f512".encode(), result.stdout)
+        self.assertNotIn(b"\\ud83d", result.stdout)
         self.assertEqual(self.draft(self.raw).returncode, 0)
 
     def test_history_saved_with_a_lone_surrogate_still_reads(self):
@@ -239,6 +246,109 @@ class ReviewEvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Lone surrogate"):
             append_review(self.folder, self.raw, self.finding,
                           {**self.edit, "reason": "\udc00", "expected_revision": 2})
+
+    def chain(self, count):
+        """Save revisions 1..count and return their paths."""
+        self.save(assessment())
+        for revision in range(2, count + 1):
+            edit = {**self.edit, "reason": f"private-reason-canary {revision}", "expected_revision": revision - 1}
+            self.assertEqual(append_review(self.folder, self.raw, self.finding, edit), revision)
+        return [self.folder / f"{self.finding}.{revision}.json" for revision in range(1, count + 1)]
+
+    def history(self, path):
+        result = self.inspect("--record", self.record_path) if path == self.file else subprocess.run(
+            [sys.executable, "-m", "tools.wirezap.review_evidence", path, "--record", self.record_path],
+            cwd=ROOT, capture_output=True, timeout=5)
+        self.assertEqual(result.stderr, b"")
+        output = json.loads(result.stdout)
+        self.assertEqual(output["review_sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+        return result.returncode, output["history"]
+
+    def test_each_entry_links_to_the_exact_bytes_of_the_one_before(self):
+        paths = self.chain(3)
+        entries = [json.loads(path.read_bytes()) for path in paths]
+        self.assertEqual([entry["schema_version"] for entry in entries], [2, 2, 2])
+        self.assertEqual([entry["previous_sha256"] for entry in entries],
+                         [None, *(hashlib.sha256(path.read_bytes()).hexdigest() for path in paths[:2])])
+        for path in paths:
+            self.assertEqual(self.history(path), (0, "linked"))
+        anchor = hashlib.sha256(paths[2].read_bytes()).hexdigest()
+        result = run_draft(self.raw, "--finding", self.finding, "--review", paths[2])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"revision 3: dismissed. Review SHA-256: {anchor}.".encode(), result.stdout)
+        # An identical retry still returns its revision: its link is computed from the same bytes.
+        retry = {**self.edit, "reason": "private-reason-canary 3", "expected_revision": 2}
+        self.assertEqual(append_review(self.folder, self.raw, self.finding, retry), 3)
+        self.assertEqual(hashlib.sha256(paths[2].read_bytes()).hexdigest(), anchor)
+
+    def test_a_changed_or_lost_earlier_entry_breaks_every_later_link(self):
+        paths = self.chain(3)
+        first = paths[0].read_bytes()
+        rewritten = json.loads(first)
+        rewritten["decision"] = "confirmed"
+        # A valid rewrite of revision 1 is caught from revisions 2 and 3, not from revision 1 itself.
+        for damaged, status in ((json.dumps(rewritten, indent=2, sort_keys=True).encode() + b"\n", "changed"),
+                                (first + b" ", "changed"), (b"{}", "changed"), (None, "missing")):
+            with self.subTest(status=status, damaged=damaged and damaged[:8]):
+                paths[0].unlink(missing_ok=True)
+                if damaged is not None:
+                    paths[0].write_bytes(damaged)
+                self.assertEqual(self.history(paths[2]), (3, status))
+                self.assertEqual(self.history(paths[1]), (3, status))
+                result = run_draft(self.raw, "--finding", self.finding, "--review", paths[2])
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+                with self.assertRaisesRegex(ValueError, "history has changed"):
+                    append_review(self.folder, self.raw, self.finding, {**self.edit, "expected_revision": 3})
+                self.assertFalse((self.folder / f"{self.finding}.4.json").exists())
+        paths[0].mkdir()
+        self.assertEqual(self.history(paths[2]), (3, "unreadable"))
+        paths[0].rmdir()
+        paths[0].write_bytes(first)
+        self.assertEqual(self.history(paths[2]), (0, "linked"))
+        # Someone who rewrites every entry produces a consistent chain, but a new anchor.
+        anchor = hashlib.sha256(paths[2].read_bytes()).hexdigest()
+        previous = None
+        for path in paths:
+            entry = json.loads(path.read_bytes())
+            entry.update(decision="confirmed", previous_sha256=previous)
+            path.write_bytes(json.dumps(entry, indent=2, sort_keys=True).encode() + b"\n")
+            previous = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(self.history(paths[2]), (0, "linked"))
+        self.assertNotEqual(previous, anchor)
+        # A consistent chain must also stay within one project.
+        previous, project = None, json.loads(self.raw)["project_id"]
+        for path, project in zip(paths, ("other-project", project, project)):
+            entry = json.loads(path.read_bytes())
+            entry.update(project_id=project, previous_sha256=previous)
+            path.write_bytes(json.dumps(entry, indent=2, sort_keys=True).encode() + b"\n")
+            previous = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(self.history(paths[2]), (3, "changed"))
+
+    def test_entries_saved_before_links_stay_readable(self):
+        self.save(assessment())
+        legacy = json.loads(self.file.read_bytes())
+        del legacy["previous_sha256"]
+        legacy["schema_version"] = 1
+        # Compact JSON: the link must cover the stored bytes, not a re-encoding of the entry.
+        self.file.write_bytes(json.dumps(legacy).encode())
+        self.assertEqual(self.history(self.file), (0, "unlinked"))
+        self.assertEqual(append_review(self.folder, self.raw, self.finding, {**self.edit, "expected_revision": 1}), 2)
+        second = self.folder / f"{self.finding}.2.json"
+        self.assertEqual(json.loads(second.read_bytes())["previous_sha256"],
+                         hashlib.sha256(self.file.read_bytes()).hexdigest())
+        self.assertEqual(self.history(second), (0, "unlinked"))
+        self.assertEqual(run_draft(self.raw, "--finding", self.finding, "--review", second).returncode, 0)
+        self.file.write_bytes(self.file.read_bytes().replace(b"dismissed", b"confirmed"))
+        self.assertEqual(self.history(second), (3, "changed"))
+        # A version-1 entry cannot carry a link, and a version-2 entry must carry the right kind.
+        for schema, revision, link in ((1, 1, None), (2, 1, "0" * 64), (2, 2, None)):
+            with self.subTest(schema=schema, revision=revision, link=link):
+                bad = {**legacy, "schema_version": schema, "revision": revision,
+                       "expected_revision": revision - 1, "previous_sha256": link}
+                path = self.folder / f"{self.finding}.{revision}.json"
+                path.write_text(json.dumps(bad), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    read_review(path)
 
     def test_seeded_binary_retention_checks_against_byte_equality(self):
         rng = random.Random(4729)

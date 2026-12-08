@@ -430,7 +430,7 @@ python3 -m tools.wirezap.draft assessment.json --finding "$finding_id" \
     --review "private-reviews/$finding_id.1.json"
 ```
 
-The draft names the selected revision and its decision alongside the automated verdict. Coverage and verification still determine the exit code. WireZap checks the project, assessment, finding and exact bytes of each evidence file. Changing the recorded role, run or even JSON whitespace requires a fresh review for those bytes. A mismatch returns 1 before writing a draft. The author's name and free-text reason stay in the private history. Use `--review` for internal drafts and `--share-to` for recipient archives.
+The draft names the selected revision, its decision and the SHA-256 digest of that entry alongside the automated verdict. WireZap refuses the draft when an earlier entry in the selected history has changed or is missing. Coverage and verification still determine the exit code. WireZap checks the project, assessment, finding and exact bytes of each evidence file. Changing the recorded role, run or even JSON whitespace requires a fresh review for those bytes. A mismatch returns 1 before writing a draft. The author's name and free-text reason stay in the private history. Use `--review` for internal drafts and `--share-to` for recipient archives.
 
 ## Track a manual ticket handoff
 
@@ -527,7 +527,7 @@ PYTHONPATH=. python3 tests/fuzz_wirezap_share.py -runs=100000 -max_len=256 \
 
 ## Optional team workflow fuzz check
 
-Five targets check the review and handoff commands against independent models. The review and handoff targets append, retry, conflict and damage entries through the library and the command line, then compare the directory byte for byte with the model. The evidence target saves a review and supplies matching, altered, oversized, missing and special-file evidence. The verification target checks each verdict and its reasons against the documented rules. The JSON target compares the strict decoder with Python's parser under random structure limits, with surrogate halves that may or may not pair up. Use a writable scratch corpus for each target.
+Five targets check the review and handoff commands against independent models. The review and handoff targets append, retry, conflict and damage entries through the library and the command line, then compare the directory byte for byte with the model. The review target also rewrites an earlier entry so that only the next entry's link reveals it. The evidence target saves a linked history of up to three revisions, sometimes starting with an entry saved before links, damages earlier entries, and supplies matching, altered, oversized, missing and special-file evidence. The verification target checks each verdict and its reasons against the documented rules. The JSON target compares the strict decoder with Python's parser under random structure limits, with surrogate halves that may or may not pair up. Use a writable scratch corpus for each target.
 
 ```sh
 PYTHONPATH=. python3 tests/fuzz_wirezap_review.py -runs=100000 -max_len=512 -seed=7302 /path/to/review-corpus
@@ -549,7 +549,7 @@ JSON
 
 Decisions are `confirmed`, `dismissed`, or `needs_review`. The reason must be Unicode text: a decision with an escaped lone surrogate is refused, but entries saved by earlier versions with one still open. Read the numbered JSON files for that finding in revision order. Use zero for the first edit, then the last accepted revision number. Exit code 2 means a revision conflict. Read the accepted entry before resubmitting. Repeating an identical accepted edit returns its original revision; the retry needs write access to the directory. A missing directory, or a path that is not a directory, exits with code 1. On Linux the command flushes the entry and the directory's record of its name before it reports the revision, so an accepted entry survives a crash or power loss. Windows offers no such directory flush. An interrupted process can leave a private temporary file. Only numbered entries are accepted decisions.
 
-Before appending a decision, WireZap checks the preceding numbered entry’s structure, finding and project. Numbered entries must be regular files in the private history directory. A damaged entry stops the append so the reviewer can inspect the history. Each entry identifies the project, assessment, finding, author and evidence digests. Retain the original assessment and HAR separately to revisit the evidence. The command leaves those inputs and automated verdicts intact. Review reasons may contain sensitive details. Keep the directory out of recipient exports.
+Before appending a decision, WireZap checks the preceding numbered entry’s structure, finding and project. Numbered entries must be regular files in the private history directory. A damaged entry stops the append so the reviewer can inspect the history. Each new entry records `previous_sha256`, the SHA-256 digest of the exact bytes of the entry before it, so the entries form a hash chain. WireZap follows the chain back to revision 1 before it appends, and refuses when an earlier entry is missing or no longer matches its link. Entries saved before December 2026 have no link: a chain that reaches one stops there, and those older entries can still change undetected. Earlier WireZap versions cannot read the new entries. Each entry identifies the project, assessment, finding, author and evidence digests. Retain the original assessment and HAR separately to revisit the evidence. The command leaves those inputs and automated verdicts intact. Review reasons may contain sensitive details. Keep the directory out of recipient exports.
 
 ## Check the evidence for a saved decision
 
@@ -560,7 +560,7 @@ python3 -m tools.wirezap.review_evidence "private-reviews/$finding_id.1.json" \
     --record assessment.json --har capture.har
 ```
 
-The JSON output gives the revision, decision and a separate status for each input.
+The JSON output gives the revision, decision and a separate status for each input. It also reports `review_sha256`, the digest of the selected entry, and a `history` status for the entries before it.
 
 | Status | Meaning |
 | --- | --- |
@@ -571,4 +571,12 @@ The JSON output gives the revision, decision and a separate status for each inpu
 | `not_supplied` | The review records a digest, but the command received no path to check. |
 | `not_recorded` | The review was saved without a HAR. |
 
-Exit 0 means every recorded input matches. Exit 3 preserves the historical decision in the output and identifies an evidence gap. Exit 1 indicates an invalid review, an unexpected capture or a command failure. The check reads the files without modifying the decision. It trusts the saved review and the permissions on its directory. People with write access to that directory can alter the stored decision and its digests.
+| History | Meaning |
+| --- | --- |
+| `linked` | Every earlier entry back to revision 1 has the bytes its successor recorded. |
+| `unlinked` | The links hold back to an entry saved before December 2026; entries before that one cannot be checked. |
+| `changed` | An earlier entry differs from its link, is invalid or belongs to another project. |
+| `missing` | An earlier numbered entry is gone. |
+| `unreadable` | An earlier entry is not a regular file. |
+
+Exit 0 means every recorded input matches and the history is `linked` or `unlinked`. Exit 3 preserves the historical decision in the output and identifies an evidence or history gap. Exit 1 indicates an invalid review, an unexpected capture or a command failure. The check reads the files without modifying the decision. People with write access to the history directory can still change the latest entry, or rewrite every entry and its links. A team draft therefore ends its decision line with the selected entry's SHA-256 digest. Compare that digest with `review_sha256` later: if they match and the history is `linked`, neither that entry nor any before it has changed since the draft.

@@ -19,6 +19,9 @@ class RevisionConflict(ValueError):
 
 
 EDIT_FIELDS = ("author", "decision", "reason", "expected_revision")
+# Schema 2 entries record the SHA-256 of their predecessor's exact bytes in previous_sha256.
+SCHEMA_VERSION = 2
+HISTORY_INTACT = ("linked", "unlinked")
 
 
 def validate_edit(edit):
@@ -51,14 +54,25 @@ def read_regular_file(path, limit, *, numbered=False):
 
 
 def read_review(path):
+    return read_review_entry(path)[0]
+
+
+def read_review_entry(path):
+    """Return a numbered entry and the exact bytes it was read from."""
+    raw = read_regular_file(path, 64 * 1024, numbered=True)
     # Versions before December 2026 stored an escaped lone surrogate from a decision's reason.
-    entry = decode_json(read_regular_file(path, 64 * 1024, numbered=True), allow_lone_surrogates=True)
+    entry = decode_json(raw, allow_lone_surrogates=True)
+    if not isinstance(entry, dict):
+        raise ValueError("Invalid review fields")
+    schema = entry.get("schema_version")
+    if type(schema) is not int or schema not in (1, SCHEMA_VERSION):
+        raise ValueError("Unsupported review schema")
     required = {"schema_version", "revision", "project_id", "assessment_id", "finding_id",
                 "assessment_sha256", *EDIT_FIELDS}
-    if not isinstance(entry, dict) or set(entry) not in (required, required | {"har_sha256"}):
+    if schema == SCHEMA_VERSION:
+        required.add("previous_sha256")
+    if set(entry) not in (required, required | {"har_sha256"}):
         raise ValueError("Invalid review fields")
-    if type(entry["schema_version"]) is not int or entry["schema_version"] != 1:
-        raise ValueError("Unsupported review schema")
     validate_edit({key: entry[key] for key in EDIT_FIELDS})
     validate_selector(entry["project_id"], "project_id")
     for key, prefix in (("finding_id", "wz1-"), ("assessment_id", "wza1-"),
@@ -71,7 +85,38 @@ def read_review(path):
         raise ValueError("Invalid review revision")
     if path.name != f"{entry['finding_id']}.{revision}.json":
         raise ValueError("Review differs from its numbered filename")
-    return entry
+    if schema == SCHEMA_VERSION:
+        link = entry["previous_sha256"]
+        if (link is None) != (revision == 1) or (
+                link is not None and (not isinstance(link, str) or not re.fullmatch("[0-9a-f]{64}", link))):
+            raise ValueError("Invalid review link")
+    return entry, raw
+
+
+def history_status(path, entry=None):
+    """Follow the links from a numbered entry back towards revision 1.
+
+    Return "linked" when every earlier entry still has the bytes its successor recorded, or
+    "unlinked" when the walk reaches an entry saved before links were recorded. Return
+    "changed", "missing" or "unreadable" for the first earlier entry that breaks the chain.
+    """
+    if entry is None:
+        entry = read_review(path)
+    while entry["schema_version"] == SCHEMA_VERSION and entry["previous_sha256"] is not None:
+        expected = entry["previous_sha256"]
+        project = entry["project_id"]
+        path = path.with_name(f"{entry['finding_id']}.{entry['revision'] - 1}.json")
+        try:
+            entry, raw = read_review_entry(path)
+        except FileNotFoundError:
+            return "missing"
+        except OSError:
+            return "unreadable"
+        except ValueError:
+            return "changed"
+        if hashlib.sha256(raw).hexdigest() != expected or entry["project_id"] != project:
+            return "changed"
+    return "linked" if entry["schema_version"] == SCHEMA_VERSION else "unlinked"
 
 
 def append_review(directory, raw, finding_id, edit, har=None):
@@ -85,18 +130,23 @@ def append_review(directory, raw, finding_id, edit, har=None):
     if not stat.S_ISDIR(directory.stat().st_mode):
         raise NotADirectoryError("Review history must be a directory")
     previous = edit["expected_revision"]
+    link = None
     if previous:
         path = directory / f"{finding_id}.{previous}.json"
         try:
-            predecessor = read_review(path)
+            predecessor, predecessor_raw = read_review_entry(path)
         except FileNotFoundError:
             raise RevisionConflict() from None
         if predecessor["project_id"] != record["project_id"]:
             raise ValueError("Review history belongs to a different project")
+        # Refuse to extend a history whose earlier entries no longer match their links.
+        if history_status(path, predecessor) not in HISTORY_INTACT:
+            raise ValueError("Review history has changed")
+        link = hashlib.sha256(predecessor_raw).hexdigest()
     revision = previous + 1
-    entry = {"schema_version": 1, "revision": revision, "project_id": record["project_id"],
+    entry = {"schema_version": SCHEMA_VERSION, "revision": revision, "project_id": record["project_id"],
              "assessment_id": report["assessment_id"], "finding_id": finding_id,
-             "assessment_sha256": hashlib.sha256(raw).hexdigest(), **edit}
+             "assessment_sha256": hashlib.sha256(raw).hexdigest(), "previous_sha256": link, **edit}
     if har is not None:
         entry["har_sha256"] = hashlib.sha256(har).hexdigest()
     payload = (json_text(entry) + "\n").encode("ascii")

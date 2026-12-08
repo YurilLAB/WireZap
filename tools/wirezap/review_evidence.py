@@ -8,7 +8,7 @@ from .arguments import ReportArgumentParser
 from .assessment import MAX_INPUT_BYTES
 from .har import MAX_HAR_BYTES
 from .output import json_text, write_stdout
-from .review import read_regular_file, read_review
+from .review import HISTORY_INTACT, history_status, read_regular_file, read_review_entry
 
 
 def evidence_status(path, expected, limit):
@@ -37,7 +37,9 @@ def main(argv=None):
     parser.add_argument("--har", type=Path, help="original private HTTP capture, if recorded")
     args = parser.parse_args(argv)
     try:
-        entry = read_review(args.review)
+        entry, raw = read_review_entry(args.review)
+        history = history_status(args.review, entry)
+        digest = hashlib.sha256(raw).hexdigest()
         evidence = {
             "assessment": evidence_status(args.record, entry["assessment_sha256"], MAX_INPUT_BYTES),
             "har": evidence_status(args.har, entry.get("har_sha256"), MAX_HAR_BYTES),
@@ -45,11 +47,12 @@ def main(argv=None):
     except (OSError, ValueError, RecursionError, OverflowError):
         print("Could not check evidence. Check the numbered review and supplied inputs.", file=sys.stderr)
         return 1
-    result = {"schema_version": 1, "revision": entry["revision"],
-              "decision": entry["decision"], "evidence": evidence}
+    result = {"schema_version": 1, "revision": entry["revision"], "decision": entry["decision"],
+              "evidence": evidence, "history": history, "review_sha256": digest}
     if not write_stdout(json_text(result)):
         return 1
-    return 0 if all(value in ("matches", "not_recorded") for value in evidence.values()) else 3
+    intact = history in HISTORY_INTACT
+    return 0 if intact and all(value in ("matches", "not_recorded") for value in evidence.values()) else 3
 
 
 if __name__ == "__main__":
