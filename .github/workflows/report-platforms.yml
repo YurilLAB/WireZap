@@ -37,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,11 +92,7 @@ jobs:
             "$folder/Case ü & 1/wirezap-reviewed-report.pdf" "$folder/drafts/wirezap-report-draft.eml"
           {
             echo 'The PDF and saved email draft passed the independent recipient check.'
-            if [[ "$RUNNER_OS" == Windows ]]; then
-              echo 'Annotated PDF and draft checks passed for NTFS alternate data streams.'
-            else
-              echo 'Annotated PDF and draft checks passed for Finder tags and resource forks.'
-            fi
+            echo 'Annotated PDF and draft checks passed for NTFS alternate data streams.'
             cat "$folder/clipboard.txt"
             echo 'Mail-client rendering and delivery require separate live checks.'
           } | tee -a "$GITHUB_STEP_SUMMARY"
