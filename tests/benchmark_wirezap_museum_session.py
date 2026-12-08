@@ -32,11 +32,11 @@ def _capture(path):
     return har["entries"]
 
 
-def _plan_session(site, scope, work):
+def _plan_session(site, scope, work, chrome=False):
     plan = _plan(site, "spider", scope, work / "before.har")
     # The file gate lasts longer than the run's hard deadline. Only a verified first stage releases it.
     plan["jobs"].append({"type": "delay", "parameters": {"time": "10:00", "fileName": str(work / "verified")}})
-    plan["jobs"].extend(_plan(site, "spiderClient", scope, work / "after.har")["jobs"])
+    plan["jobs"].extend(_plan(site, "spiderClient", scope, work / "after.har", chrome)["jobs"])
     return plan
 
 
@@ -161,7 +161,7 @@ def _require_loopback(site):
             raise ValueError("The museum fixture must resolve exclusively to loopback.")
 
 
-def measure_session(installation, firefox, scope="both", omit_link=False):
+def measure_session(installation, browser, scope="both", omit_link=False, chrome=False):
     allowed = SCOPES[scope]
     with museum_site(named_hosts=True, omit_object_link=omit_link) as site, TemporaryDirectory() as tmp:
         _require_loopback(site)
@@ -171,15 +171,16 @@ def measure_session(installation, firefox, scope="both", omit_link=False):
         watcher.start()
         try:
             with (work / "automation.log").open("wb") as log:
-                stop, code = launch_fixture_plan(_plan_session(site, scope, work), installation, firefox,
-                                                 work, TIMEOUT, stdout=log)
+                stop, code = launch_fixture_plan(_plan_session(site, scope, work, chrome), installation, browser,
+                                                 work, TIMEOUT, stdout=log, chrome=chrome)
         except KeyboardInterrupt as interruption:
             stop, code = ("terminated", 143) if interruption.args == (signal.SIGTERM,) else ("cancelled", 130)
         finally:
             stopped.set()
             watcher.join()
         arrivals = site.arrivals()
-        result = {"session": ["spider", "spiderClient"], "scope": scope, "removed_object_link": omit_link,
+        result = {"session": ["spider", "spiderClient"], "browser": "chrome" if chrome else "firefox",
+                  "scope": scope, "removed_object_link": omit_link,
                   "runner_stop": stop, "exit_code": code, "status": "incomplete",
                   **_scope_results(arrivals, allowed, omit_link)}
         if stop in ("terminated", "cancelled"):
@@ -202,11 +203,13 @@ def measure_session(installation, firefox, scope="both", omit_link=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("installation", type=Path)
-    parser.add_argument("firefox", type=Path)
+    parser.add_argument("firefox", type=Path, help="installed Firefox executable, or Chrome with --chrome")
     parser.add_argument("--scope", choices=SCOPES, default="both")
     parser.add_argument("--omit-object-link", action="store_true")
+    parser.add_argument("--chrome", action="store_true", help="drive the Client Spider with Chrome")
     args = parser.parse_args()
-    result = measure_session(args.installation.resolve(), args.firefox.resolve(), args.scope, args.omit_object_link)
+    result = measure_session(args.installation.resolve(), args.firefox.resolve(), args.scope, args.omit_object_link,
+                             args.chrome)
     print(json.dumps(result, sort_keys=True), flush=True)
     if result["runner_stop"] in ("terminated", "cancelled"):
         return result["exit_code"]

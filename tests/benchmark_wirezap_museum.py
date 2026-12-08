@@ -26,13 +26,13 @@ ENGINES = ("spider", "spiderClient", "spiderAjax")
 SCOPES = {"both": ("museum", "collection"), "museum-only": ("museum",)}
 
 
-def _plan(site, engine, scope, output):
+def _plan(site, engine, scope, output, chrome=False):
     # Only the museum entrance is a seed. An allowed catalogue origin is not a starting URL.
     context = {"name": "docs", "urls": [site.base],
                "includePaths": [re.escape(site.origins[o]) + r"(?:/.*)?" for o in SCOPES[scope]]}
     return {
         "env": {"contexts": [context], "parameters": {"failOnError": True}},
-        "jobs": [fixture_spider_job(engine, site.base, native_ajax=engine == "spiderAjax"),
+        "jobs": [fixture_spider_job(engine, site.base, native_ajax=engine == "spiderAjax", chrome=chrome),
                  {"type": "export", "parameters": {"type": "har", "source": "all", "context": "docs",
                                                     "fileName": str(output)}}],
     }
@@ -46,8 +46,34 @@ def _empty_reference(request, response, headers, allowed):
                     (response.get("bodySize"), content.get("size"), content.get("compression", 0))))
 
 
+def _reused_copy(headers):
+    """Tell whether WireZap answered the request with a response it had received.
+
+    The fixture never sends Age, so the field marks a stored response (RFC 9111, section 5.1).
+    """
+    ages = _field(headers, "age")
+    if not ages:
+        return False
+    if len(ages) != 1 or not ages[0].isascii() or not ages[0].isdigit():
+        raise EvidenceError("invalid_age")
+    return True
+
+
+def _check_target(url, site, origin, arrival):
+    base = site.origins[origin]
+    if url == base:
+        url += "/"
+    if not url.startswith(base + "/") or hashlib.sha256(
+            url[len(base):].encode("latin-1")).hexdigest() != arrival.target_sha256:
+        raise EvidenceError("origin_or_target_mismatch")
+
+
 def measure_capture(entries, site, arrivals, allowed_origins):
-    """Require a matching origin receipt for each credited request and report scope escapes."""
+    """Require a matching origin receipt for each credited request and report scope escapes.
+
+    A reused copy carries the receipt of the exchange it repeats. It counts separately, after
+    that exchange is matched, and never as a page GET or a document request at the origin.
+    """
     expected = {}
     references = {site.base, site.base + "/"}
     outside = 0
@@ -66,7 +92,8 @@ def measure_capture(entries, site, arrivals, allowed_origins):
                 references.add(base + parent)
                 parent = parent.rpartition("/")[0]
 
-    gets, documents = Counter(), Counter()
+    gets, documents, reused = Counter(), Counter(), Counter()
+    matched, copies = {}, []
     for entry in entries:
         if not isinstance(entry, dict):
             raise EvidenceError("invalid_har")
@@ -81,16 +108,13 @@ def measure_capture(entries, site, arrivals, allowed_origins):
         if status == 0 and _empty_reference(request, response, headers, references):
             continue
         markers = _field(headers, RECEIPT_HEADER.lower())
+        if len(markers) == 1 and _reused_copy(headers):
+            copies.append((request, response, headers, status, markers[0]))
+            continue
         if len(markers) != 1 or markers[0] not in expected:
             raise EvidenceError("unmatched_receipt")
-        origin, arrival = expected.pop(markers[0])
-        base = site.origins[origin]
-        url = request["url"]
-        if url == base:
-            url += "/"
-        if not url.startswith(base + "/") or hashlib.sha256(
-                url[len(base):].encode("latin-1")).hexdigest() != arrival.target_sha256:
-            raise EvidenceError("origin_or_target_mismatch")
+        origin, arrival = matched[markers[0]] = expected.pop(markers[0])
+        _check_target(request["url"], site, origin, arrival)
         if (request["method"] != arrival.method or status != arrival.status
                 or receipt_fetch_metadata(har_headers(request)) != arrival.fetch_metadata):
             raise EvidenceError("request_or_status_mismatch")
@@ -104,19 +128,33 @@ def measure_capture(entries, site, arrivals, allowed_origins):
                 documents[route] += 1
     if expected:
         raise EvidenceError("missing_exported_exchange")
+    for request, response, headers, status, marker in copies:
+        if marker not in matched:
+            raise EvidenceError("reused_without_origin_exchange")
+        origin, arrival = matched[marker]
+        _check_target(request["url"], site, origin, arrival)
+        # The inventory only answers a GET with a complete 200 response.
+        if request["method"] != "GET" or arrival.method != "GET" or status != 200 or arrival.status != 200:
+            raise EvidenceError("request_or_status_mismatch")
+        body = _match_response(response, headers, arrival)
+        route = ROUTES.get((origin, arrival.path))
+        if route is not None:
+            if body != site.expected_body(origin, arrival.path):
+                raise EvidenceError("edition_mismatch")
+            reused[route] += 1
     return {"http": sorted(gets), "documents": sorted(documents),
             "successful_page_gets": sum(gets.values()), "repeat_page_gets": sum(gets.values()) - len(gets),
-            "out_of_scope_requests": outside}
+            "reused_page_gets": sum(reused.values()), "out_of_scope_requests": outside}
 
 
-def measure(installation, firefox, engine, scope, omit_link):
+def measure(installation, browser, engine, scope, omit_link, chrome=False):
     with museum_site(named_hosts=True, omit_object_link=omit_link) as site, TemporaryDirectory() as tmp:
         work = Path(tmp)
         capture = work / "museum.har"
         with (work / "automation.log").open("wb") as log:
             try:
-                stop, code = launch_fixture_plan(_plan(site, engine, scope, capture), installation, firefox,
-                                                 work, 160, stdout=log)
+                stop, code = launch_fixture_plan(_plan(site, engine, scope, capture, chrome), installation, browser,
+                                                 work, 160, stdout=log, chrome=chrome)
             except KeyboardInterrupt as interruption:
                 stop, code = ("terminated", 143) if interruption.args == (signal.SIGTERM,) else ("cancelled", 130)
         arrivals = site.arrivals()
@@ -124,7 +162,8 @@ def measure(installation, firefox, engine, scope, omit_link):
         # Count boundary crossings and disconnected routes even after an interrupted run or filtered export.
         outside = sum(origin not in SCOPES[scope] for origin, _ in arrivals)
         unexpected = sorted({ROUTES.get((origin, arrival.path)) for origin, arrival in arrivals} & forbidden)
-        row = {"engine": engine, "scope": scope, "removed_object_link": omit_link,
+        row = {"engine": engine, "browser": "chrome" if chrome else "firefox", "scope": scope,
+               "removed_object_link": omit_link,
                "runner_stop": stop, "exit_code": code, "origin_requests": len(arrivals),
                "provider_budget_seconds": 60, "provider_stop_reason": "unobserved",
                "out_of_scope_requests": outside, "control_hits": unexpected, "status": "incomplete"}
@@ -172,6 +211,10 @@ def _consistent_measurement(row, eligible):
     for key in ("origin_requests", "successful_page_gets", "repeat_page_gets", "out_of_scope_requests", "exit_code"):
         if type(row.get(key)) is not int:
             return False
+    # Rows recorded before WireZap reused crawl responses have no reused count.
+    reused = row.get("reused_page_gets", 0)
+    if type(reused) is not int or reused < 0:
+        return False
     return (row.get("status") == "measured" and row.get("runner_stop") == "finished"
             and row["exit_code"] == 0 and row["out_of_scope_requests"] == 0 and row.get("control_hits") == []
             and len(pages) <= row["successful_page_gets"] <= row["origin_requests"]
@@ -207,9 +250,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("installation", type=Path)
     parser.add_argument("native_installation", type=Path)
-    parser.add_argument("firefox", type=Path)
+    parser.add_argument("firefox", type=Path, help="installed Firefox executable, or Chrome with --chrome")
     parser.add_argument("--scope", choices=SCOPES, default="both")
     parser.add_argument("--omit-object-link", action="store_true")
+    parser.add_argument("--chrome", action="store_true", help="drive the browser spiders with Chrome")
     args = parser.parse_args()
     if os.environ.get("WIREZAP_LOOPBACK_NETNS") != os.readlink("/proc/self/ns/net"):
         parser.error("Run through the museum loopback launcher.")
@@ -222,7 +266,8 @@ def main():
     rows = []
     for engine in ENGINES:
         install = args.native_installation if engine == "spiderAjax" else args.installation
-        row = measure(install.resolve(), args.firefox.resolve(), engine, args.scope, args.omit_object_link)
+        row = measure(install.resolve(), args.firefox.resolve(), engine, args.scope, args.omit_object_link,
+                      args.chrome)
         rows.append(row)
         print(json.dumps(row, sort_keys=True), flush=True)
         if row["runner_stop"] in ("terminated", "cancelled"):

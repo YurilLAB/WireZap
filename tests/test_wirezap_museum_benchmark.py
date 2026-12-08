@@ -29,8 +29,12 @@ def visit(site, origin, path, *, method="GET", headers=None):
     return exchange(endpoint, path, method=method, headers={"Host": address.netloc, **(headers or {})})
 
 
-def measure(site, entries, *, engine="spider", scope="both", omitted=False, stop="finished", code=0):
+def measure(site, entries, *, engine="spider", scope="both", omitted=False, stop="finished", code=0, chrome=False):
     def launch(plan, *args, **kwargs):
+        assert kwargs["chrome"] is chrome
+        job = plan["jobs"][0]["parameters"]
+        assert job.get("browserId", "chrome-headless" if chrome else "firefox-headless") == (
+            "chrome-headless" if chrome else "firefox-headless")
         if entries is not None:
             path = Path(plan["jobs"][-1]["parameters"]["fileName"])
             path.write_text(json.dumps({"log": {"version": "1.2", "entries": entries}}), encoding="utf-8")
@@ -38,9 +42,13 @@ def measure(site, entries, *, engine="spider", scope="both", omitted=False, stop
 
     with patch.object(benchmark, "museum_site", return_value=nullcontext(site)) as factory, \
             patch.object(benchmark, "launch_fixture_plan", side_effect=launch):
-        result = benchmark.measure(Path("installation"), Path("firefox"), engine, scope, omitted)
+        result = benchmark.measure(Path("installation"), Path("firefox"), engine, scope, omitted, chrome)
     factory.assert_called_once_with(named_hosts=True, omit_object_link=omitted)
     return result
+
+
+def _field_value(entry, name):
+    return [h["value"] for h in entry["response"]["headers"] if h["name"] == name]
 
 
 class MuseumBenchmarkTest(unittest.TestCase):
@@ -75,7 +83,7 @@ class MuseumBenchmarkTest(unittest.TestCase):
                 seed(site.collection_base + "/objects"), seed(site.base),
             ]
             result = measure(site, list(reversed(rows)))
-            self.assertEqual(result["status"], "measured")
+            self.assertEqual((result["status"], result["browser"]), ("measured", "firefox"))
             self.assertEqual(result["http"], ["collections", "home", "pilot-log"])
             self.assertEqual(result["documents"], ["home"])
             self.assertEqual((result["successful_page_gets"], result["repeat_page_gets"]), (4, 1))
@@ -97,6 +105,57 @@ class MuseumBenchmarkTest(unittest.TestCase):
                     next(h for h in changed["request"]["headers"] if h["name"] == name)["value"] = replacement
                     with self.assertRaisesRegex(EvidenceError, "request_or_status_mismatch"):
                         benchmark.measure_capture([home, changed], site, arrivals, ("museum",))
+
+    def test_reused_copies_count_apart_from_origin_gets_and_need_their_exchange(self):
+        with museum_site(named_hosts=True) as site:
+            home = visit(site, "museum", "/", headers=DOC)
+            page = visit(site, "museum", "/visit")
+            missing = visit(site, "museum", "/no-such-page")
+            arrivals = site.arrivals()
+            self.assertEqual(missing["response"]["status"], 404)
+
+            def copy(entry, age="0", headers=None):
+                row = deepcopy(entry)
+                row["request"]["headers"] = [*({"name": k, "value": v} for k, v in (headers or {}).items())]
+                row["response"]["headers"].append({"name": "Age", "value": age})
+                return row
+
+            # A browser extension's fetch and a reset navigation repeat earlier requests.
+            fetch = copy(home, headers={"Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors"})
+            navigation = copy(page, "12", DOC)
+            reset = copy(home, "3", DOC)
+            for entries in ([home, page, missing, fetch, navigation, reset],
+                            [reset, navigation, fetch, missing, page, home]):
+                with self.subTest(order=entries[0] is home):
+                    evidence = benchmark.measure_capture(entries, site, arrivals, ("museum",))
+                    self.assertEqual((evidence["http"], evidence["documents"]), (["home", "visit"], ["home"]))
+                    self.assertEqual(
+                        (evidence["successful_page_gets"], evidence["repeat_page_gets"], evidence["reused_page_gets"]),
+                        (2, 0, 3))
+            unknown = deepcopy(fetch)
+            next(h for h in unknown["response"]["headers"] if h["name"] == benchmark.RECEIPT_HEADER)["value"] = "0" * 32
+            moved, posted, changed = deepcopy(fetch), deepcopy(fetch), deepcopy(fetch)
+            moved["request"]["url"] = site.base + "/visit"
+            posted["request"]["method"] = "POST"
+            changed["response"]["content"]["text"] = changed["response"]["content"]["text"].replace("Harbour", "Harbor!", 1)
+            two_ages = deepcopy(fetch)
+            two_ages["response"]["headers"].append({"name": "Age", "value": "1"})
+            for extra, reason in (
+                ([unknown], "reused_without_origin_exchange"), ([moved], "origin_or_target_mismatch"),
+                ([posted], "request_or_status_mismatch"), ([changed], "body_mismatch"),
+                ([copy(missing)], "request_or_status_mismatch"), ([two_ages], "invalid_age"),
+                *(([copy(home, age)], "invalid_age") for age in ("", "-1", "1.5", "\u0663", " ")),
+                # Without Age, a second entry for one receipt is a replay.
+                ([deepcopy(home)], "unmatched_receipt"),
+            ):
+                with self.subTest(reason=reason, age=_field_value(extra[0], "Age")):
+                    with self.assertRaisesRegex(EvidenceError, f"^{reason}$"):
+                        benchmark.measure_capture([home, page, missing, *extra], site, arrivals, ("museum",))
+            # A copy never stands in for the exchange it repeats, nor for a document request.
+            with self.assertRaisesRegex(EvidenceError, "^missing_exported_exchange$"):
+                benchmark.measure_capture([fetch, page, missing], site, arrivals, ("museum",))
+            documents = benchmark.measure_capture([home, page, missing, navigation], site, arrivals, ("museum",))
+            self.assertEqual(documents["documents"], ["home"])
 
     def test_exact_origin_target_and_receipt_required_even_for_two_root_pages(self):
         with museum_site(named_hosts=True) as site:
@@ -161,9 +220,11 @@ class MuseumBenchmarkTest(unittest.TestCase):
         with museum_site() as site:
             rows = [visit(site, "museum", "/")]
             for engine in ("spiderClient", "spiderAjax"):
-                result = measure(site, rows, engine=engine)
-                self.assertEqual((result["status"], result["reason"], result["http"], result["documents"]),
-                                 ("incomplete", "missing_browser_document", ["home"], []))
+                for chrome in (False, True):
+                    result = measure(site, rows, engine=engine, chrome=chrome)
+                    self.assertEqual((result["status"], result["reason"], result["http"], result["documents"]),
+                                     ("incomplete", "missing_browser_document", ["home"], []))
+                    self.assertEqual(result["browser"], "chrome" if chrome else "firefox")
 
     def test_missing_routes_follow_the_planned_scope_and_link_edition(self):
         with museum_site(omit_object_link=True) as site:
@@ -220,9 +281,12 @@ class MuseumBenchmarkTest(unittest.TestCase):
                     with museum_site(omit_object_link=omit_object_link) as current_site:
                         yield current_site
 
+                chrome = reason == "terminated"
+
                 def launch(plan, *args, **kwargs):
                     engine = plan["jobs"][0]["type"]
                     started.append(engine)
+                    self.assertIs(kwargs["chrome"], chrome)
                     entrance = visit(current_site, "museum", "/")
                     if engine == stopping_engine:
                         visit(current_site, "collection", "/objects/tide-block", method="HEAD")
@@ -234,7 +298,8 @@ class MuseumBenchmarkTest(unittest.TestCase):
                     path.write_text(json.dumps({"log": {"version": "1.2", "entries": [entrance]}}), encoding="utf-8")
                     return "finished", 0
 
-                argv = ["museum", "stock", "native", "firefox", "--scope", "museum-only", "--omit-object-link"]
+                argv = ["museum", "stock", "native", "firefox", "--scope", "museum-only", "--omit-object-link",
+                        *(["--chrome"] if chrome else [])]
                 output = StringIO()
                 # A missing CLI handler should fail this test without terminating unittest.
                 previous = signal.signal(signal.SIGTERM, lambda *_: self.fail("CLI did not install its handler"))
@@ -251,6 +316,7 @@ class MuseumBenchmarkTest(unittest.TestCase):
                 self.assertEqual(started, ["spider"] if stopping_engine == "spider" else ["spider", "spiderClient"])
                 *rows, summary = map(json.loads, output.getvalue().splitlines())
                 self.assertEqual([row["engine"] for row in rows], started)
+                self.assertEqual({row["browser"] for row in rows}, {"chrome" if chrome else "firefox"})
                 stopped = rows[-1]
                 self.assertEqual((stopped["status"], stopped["runner_stop"], stopped["exit_code"]),
                                  ("incomplete", reason, code))
@@ -260,8 +326,9 @@ class MuseumBenchmarkTest(unittest.TestCase):
                                            "scope": "museum-only", "removed_object_link": True})
 
     def test_team_withholds_contradictory_observations_and_accepts_historical_trials(self):
-        captures = Path(__file__).resolve().parents[1] / "docs/benchmarks/museum-independent-2026-12-07.jsonl"
-        for line in captures.read_text(encoding="utf-8").splitlines():
+        records = sorted((Path(__file__).resolve().parents[1] / "docs/benchmarks").glob("museum-independent-*.jsonl"))
+        self.assertGreaterEqual(len(records), 2)
+        for line in (row for record in records for row in record.read_text(encoding="utf-8").splitlines()):
             trial = json.loads(line)
             rows = trial["engines"]
             with self.subTest(trial=trial["trial"]):
@@ -279,6 +346,11 @@ class MuseumBenchmarkTest(unittest.TestCase):
                 with self.subTest(trial=trial["trial"], change=changes):
                     changed = [rows[0], {**client, **changes}, rows[2]]
                     self.assertEqual(benchmark.summarize_team(changed), {"status": "incomplete"})
+            for reused, accepted in ((0, True), (37, True), (-1, False), (True, False), ("3", False), (None, False)):
+                with self.subTest(trial=trial["trial"], reused=reused):
+                    changed = [rows[0], {**client, "reused_page_gets": reused}, rows[2]]
+                    self.assertEqual(benchmark.summarize_team(changed),
+                                     trial["team"] if accepted else {"status": "incomplete"})
         for malformed in (None, [], [None] * 3):
             self.assertEqual(benchmark.summarize_team(malformed), {"status": "incomplete"})
 

@@ -146,6 +146,24 @@ class MuseumSessionTests(unittest.TestCase):
                         patch("sys.argv", ["museum", ".", "firefox"]), patch("builtins.print"):
                     self.assertEqual(session.main(), code)
 
+    def test_chrome_drives_only_the_client_stage_and_reaches_the_launcher(self):
+        with museum_site() as site, TemporaryDirectory() as tmp:
+            for chrome, browser in ((False, "firefox-headless"), (True, "chrome-headless")):
+                jobs = _plan_session(site, "both", Path(tmp), chrome)["jobs"]
+                self.assertNotIn("browserId", jobs[0]["parameters"])
+                self.assertEqual(jobs[3]["parameters"]["browserId"], browser)
+        for chrome in (False, True):
+            with self.subTest(chrome=chrome), patch.object(session, "_require_loopback"), \
+                    patch.object(session, "launch_fixture_plan", side_effect=KeyboardInterrupt()) as launch:
+                result = session.measure_session(Path("."), Path("browser"), chrome=chrome)
+                self.assertIs(launch.call_args.kwargs["chrome"], chrome)
+                self.assertEqual(result["browser"], "chrome" if chrome else "firefox")
+                with patch.object(session, "measure_session", return_value=result) as measured, \
+                        patch("sys.argv", ["museum", ".", "browser", *(["--chrome"] if chrome else [])]), \
+                        patch("builtins.print"):
+                    session.main()
+                self.assertIs(measured.call_args.args[4], chrome)
+
     def test_shared_plan_has_one_seed_and_a_file_gate_between_fixed_jobs(self):
         with museum_site() as site, TemporaryDirectory() as tmp:
             plan = _plan_session(site, "both", Path(tmp))

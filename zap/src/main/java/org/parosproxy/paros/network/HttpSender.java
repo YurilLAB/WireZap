@@ -111,6 +111,7 @@
 // ZAP: 2022/06/13 Added param digger initiator.
 // ZAP: 2022/12/09 Allow to restore HttpSenderImpl state.
 // ZAP: 2023/03/31 Deprecate CFU initiator and add file download with configs.
+// WireZap: 2026/12/08 Answer repeated crawl requests from the shared crawl response inventory.
 package org.parosproxy.paros.network;
 
 import java.io.IOException;
@@ -118,6 +119,7 @@ import java.nio.file.Path;
 import org.apache.commons.httpclient.HttpClient;
 import org.apache.commons.httpclient.HttpMethod;
 import org.apache.commons.httpclient.HttpState;
+import org.zaproxy.zap.network.CrawlResponseReuse;
 import org.zaproxy.zap.network.HttpRedirectionValidator;
 import org.zaproxy.zap.network.HttpRequestConfig;
 import org.zaproxy.zap.network.HttpSenderContext;
@@ -532,10 +534,21 @@ public class HttpSender {
     @SuppressWarnings("unchecked")
     private void sendImpl(HttpRequestConfig requestConfig, HttpMessage message, Path file)
             throws IOException {
+        CrawlResponseReuse reuse = CrawlResponseReuse.getInstance();
+        // Cookies or credentials the sender adds itself are not visible here, so skip those.
+        CrawlResponseReuse.Request crawlRequest =
+                reuse.beforeSend(
+                        initiator,
+                        message,
+                        () -> file == null && getUser(message) == null && !isGlobalStateEnabled());
+        if (reuse.serve(crawlRequest, message)) {
+            return;
+        }
         if (ctx == null) {
             impl.sendAndReceive(this, requestConfig, message, file);
         } else {
             impl.sendAndReceive(ctx, requestConfig, message, file);
         }
+        reuse.afterSend(crawlRequest, message);
     }
 }

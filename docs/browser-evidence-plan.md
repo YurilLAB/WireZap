@@ -9,6 +9,7 @@ WireZap can now summarize a private recording of which screens a particular brow
 - [Good and bad site benchmark](#good-and-bad-site-benchmark)
 - [Live handoff on a shared reading list](#live-handoff-on-a-shared-reading-list)
 - [Museum coverage and shared-session history](#museum-coverage-and-shared-session-history)
+- [Repeat crawl requests](#repeat-crawl-requests)
 - [Crawler measurement research and checks](#crawler-measurement-research-and-checks)
 - [Repeat a paired package comparison](#repeat-a-paired-package-comparison)
 - [Review a recorded browser map](#review-a-recorded-browser-map)
@@ -94,7 +95,7 @@ To reproduce it, add `--reading-output "$PWD/reading.json"` to the packaged fixt
 
 The museum has 11 public pages on `museum.localhost` and five on its collection subdomain. Both names resolve to loopback inside the launcher. Visitors can follow links through exhibitions and object records, open a disclosure or activate a button that inserts a trail link. Removing one editorial link leaves its object record directly accessible. An unlinked exhibition brochure is a second control. A Firefox visitor following the controls reached 16/16 pages with the link and 15/16 without it. Neither visit requested the brochure. [Fixture and inventory](../tests/fixture_wirezap_museum.py), [Firefox navigation check](../tests/check_wirezap_museum_browser.py)
 
-Every spider receives the museum entrance as its only starting URL. Each engine has a one-minute provider budget. The independent runs compare the URLs in the origin receipts with the packaged HTTP archive, including the host, port, request target, method, response and browser fetch metadata. The output counts successful page GETs, repeated page GETs and distinct routes with a browser document request. A measured row describes the observed interval. The provider's own reason for ending can be unavailable. A scope escape, a disconnected-page request, a failed process or a missing exchange prevents a team coverage verdict. [Measurement runner](../tests/benchmark_wirezap_museum.py)
+Every spider receives the museum entrance as its only starting URL. Each engine has a one-minute provider budget. The independent runs compare the URLs in the origin receipts with the packaged HTTP archive, including the host, port, request target, method, response and browser fetch metadata. The output counts successful page GETs, repeated page GETs, responses WireZap reused instead of asking the site again, and distinct routes with a browser document request. A measured row describes the observed interval. The provider's own reason for ending can be unavailable. A scope escape, a disconnected-page request, a failed process or a missing exchange prevents a team coverage verdict. [Measurement runner](../tests/benchmark_wirezap_museum.py)
 
 The packaged baseline runs the Traditional Spider and, when requested, one browser provider. They share a ZAP session and a Sites tree. Each starts with the target and its own provider interface. The next spider receives no list of confirmed page visits from its predecessor. Browser document requests can contribute evidence about a page that the Traditional Spider already fetched. Client integration also listens for native AJAX completion and can issue direct HTTP requests for in-scope DOM references. These requests appear in the same history. A native URL statistic counts processed messages and can include repeats. [Packaged baseline](../docker/zap-baseline.py), [Client integration](https://www.zaproxy.org/docs/desktop/addons/client-side-integration/ajax-scan/), [pinned native AJAX statistic](https://github.com/zaproxy/zap-extensions/blob/06c3ade40fcc51a85d1227734c64451b95794ba2/addOns/spiderAjax/src/main/java/org/zaproxy/zap/extension/spiderAjax/automation/AjaxSpiderJob.java#L478-L494)
 
@@ -144,6 +145,46 @@ PYTHONPATH=. python3 tests/fuzz_wirezap_museum_session.py -runs=25000 -seed=2612
 ```
 
 A further run used the consolidated Linux archive (SHA-256 `d53cfcd2785f68cef6da27ca0ae6277740ad8f570a8a6c316c178d98d58d4707`). Traditional, Client and native AJAX independently reached 15, 15 and 13 pages. All three missed the button-generated river trail, so the combined result was 15/16. They made 2, 36 and 23 repeat page GETs respectively. In a shared session restricted to the primary museum host, HTTP coverage was 11/11. All 40 Client page GETs revisited pages Traditional had already fetched, and nine pages gained their first browser-document evidence. All 65 origin receipts were corroborated. The excluded subdomain and unlinked brochure received zero requests. With both origins allowed in a fresh shared session, Client reached the river trail after Traditional, giving 16/16 combined HTTP coverage. Of 54 successful Client page GETs, 52 revisited previously fetched pages. Twelve of those pages supplied their first browser-document evidence. All 83 receipts matched.
+
+### Repeat crawl requests
+
+Almost every repeat page GET on the museum fixture asked again for a response the same spider had received a few seconds earlier, with the same cookies. Origin receipts and a Chromium network log traced the repeats to three causes:
+
+- The Client Spider replays each click path from the starting page, so it loads the entrance again before each action. The native AJAX Spider reloads pages the same way.
+- The bundled PTK add-on runs its browser-side static analysis during Client Spider runs. Its browser extension fetched each page again after the page loaded, with `Sec-Fetch-Mode: cors` and `Sec-Fetch-Dest: empty`.
+- The Traditional Spider job requests its starting URL before the spider starts, and the spider then fetches both `http://host` and `http://host/`.
+
+WireZap now keeps a short-lived inventory of the responses each spider receives. When the Traditional, AJAX or Client Spider sends a `GET` that matches one it sent in the last 60 seconds, WireZap answers it with the recorded response instead of asking the site again. A match has the same URL, cookies, `Authorization` field and the request fields the response names in `Vary`. The scheme and host compare case-insensitively, a default port matches no port, and an empty path matches `/`, as in RFC 9110, section 4.2.3. [Crawl response inventory](../zap/src/main/java/org/zaproxy/zap/network/CrawlResponseReuse.java)
+
+- Each spider is answered only with responses it received itself, so a response the server built for the Traditional Spider is never shown to a browser.
+- A browser's document request (`Sec-Fetch-Dest: document`) is answered only with the response to an earlier document request. The first navigation to each page still reaches the site and counts as browser evidence. Later reloads and extension fetches of that page are answered from it. A shared-session run without this rule showed why it matters: the Client stage sent another kind of request for most pages first, the later navigation was answered from that response, and browser document receipts fell from 14 routes to 6.
+- A request with any method other than `GET`, `HEAD`, `OPTIONS` or `TRACE`, from any part of WireZap, removes the entries for its host before it is sent and again after it completes. A response that sets a cookie removes the entries for its host and cookie domain. Opening or creating a session clears the inventory.
+- The inventory keeps only complete `200` responses of up to 2 MiB, and at most 2,048 entries or 64 MiB in total. It skips event streams, `Vary: *`, truncated bodies and requests with conditional, `Range`, `Upgrade` or `no-store` fields.
+- A browser request that asks to revalidate, such as a reload with `Cache-Control: max-age=0`, still goes to the site, and its response replaces the recorded one. The Traditional Spider's requests carry `Pragma: no-cache` and `Cache-Control: no-cache` because ZAP adds them to every request it builds. Those two defaults alone do not count as a request to revalidate.
+- A spider that sends requests as a user, with the global HTTP state or to a download file always asks the site.
+- The inventory keeps responses marked `no-store` or `no-cache` for the 60 seconds. They are already recorded in the session, and a spider that reloads a page to reset it needs that document, not a newer copy.
+- A reused exchange has an `Age` field, as RFC 9111, section 5.1, requires of a stored response. Its history note gives the time of the original response. It is not marked as received from the target, so passive scan rules check its request but not its response, which they checked when it first arrived.
+
+Start WireZap with `-config wirezap.crawl.reuse.maxAge=0` to turn the inventory off, or give another number of seconds. The statistics `stats.wirezap.crawl.reuse.served`, `stats.wirezap.crawl.reuse.stored` and `stats.wirezap.crawl.reuse.invalidated` count its work.
+
+Both museum graders count a reused exchange separately from origin GETs. Its single `Age` value must be a whole number, and it must repeat the receipt of an exchange in the same capture that reached the origin, with the same URL and body, a `GET` and status `200`. It never counts as a page GET or as a document request. A second entry for one receipt without `Age` is still rejected as a replay. Pass `--chrome` to either museum runner to drive the browser spiders with Chrome instead of Firefox. [Independent grader](../tests/benchmark_wirezap_museum.py), [shared-session grader](../tests/benchmark_wirezap_museum_session.py)
+
+On 8 December 2026 one machine ran the earlier build (`6998b64`) and this change (Linux archive SHA-256 `b48ce53b5adccf142ffd7c3dcd1026a938e70c3745e1df49bd3747f1da512349`) with Chrome for Testing 158, both origins in scope and the budgets above. Each run is a fresh independent session. The two runs after the change are listed together. [Recorded independent results](benchmarks/museum-independent-2026-12-08.jsonl)
+
+| Provider | Build | Routes with verified GETs | Routes with a browser document request | Page GETs at the site | Repeat page GETs | Reused page responses |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Traditional | Before | 15 | 0 | 17 | 2 | 0 |
+| Traditional | After | 15, 15 | 0, 0 | 15, 15 | 0, 0 | 2, 2 |
+| Client | Before | 15 | 15 | 49 | 34 | 0 |
+| Client | After | 14, 16 | 14, 16 | 14, 16 | 0, 0 | 36, 34 |
+| Native AJAX | Before | 13 | 13 | 36 | 23 | 0 |
+| Native AJAX | After | 13, 13 | 13, 13 | 13, 13 | 0, 0 | 23, 23 |
+
+After the change, each spider sent one GET to the site for each page it reached. Coverage stayed within the spread of earlier trials. In the first run after the change, the Client Spider missed the button-generated river trail, as it did in the second trial on 7 December. In the second run it reached all 16 pages, including the teachers' pack. Together the three spiders reached 16 pages before the change and 15 and 16 after, with document requests for 15, 14 and 16. Every origin receipt matched, and no run left the declared scope or requested a disconnected control.
+
+In the shared session, the Client stage made 60 page GETs before the change, 58 of them to pages Traditional had already fetched, and 23 in each of two runs after it. Its repeat page GETs fell from 44 to 7, and it reused 31 page responses. Each remaining repeat is a page the browser first fetched with `Sec-Fetch-Mode: cors` and then opened as a document. Browser document requests covered 14 routes before the change and 13 in both runs after. Two further runs of each build, counted from the origin receipts, gave 13 document routes each, with 54 Client page GETs before the change and 23 after. In those two earlier-build runs the Client Spider did not open the print workshop either, the route the recorded runs after the change also missed. The whole session made 89 origin requests before the change and 50 after. [Recorded shared-session results](benchmarks/museum-shared-session-2026-12-08.jsonl)
+
+The spiders still share only their responses and the Sites tree. A list of verified routes or browser states cannot yet pass from one spider to the next: the Client Spider job takes one starting URL and rebuilds its own state graph, and the native AJAX Spider does the same. Both are pinned upstream add-ons.
 
 ### Five-page discovery check
 
