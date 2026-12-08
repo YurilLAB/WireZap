@@ -37,8 +37,11 @@ class HistoryTable extends HistoryReferencesTable {
     public HistoryTable() {
         super(new HistoryTableModel());
 
-        emptyMessage.setLabelFor(this);
         emptyMessage.setToolTipText(Constant.messages.getString("history.view.empty.help"));
+        // A labelling component would keep naming the table after rows appear.
+        getAccessibleContext()
+                .setAccessibleName(Constant.messages.getString("history.panel.title"));
+        updateEmptyMessage();
         setAutoCreateColumnsFromModel(false);
 
         setName("History Table");
@@ -83,7 +86,14 @@ class HistoryTable extends HistoryReferencesTable {
     private void updateEmptyMessage() {
         // JTable can notify listeners while its superclass constructor is running.
         if (emptyMessage != null) {
-            emptyMessage.setVisible(getRowCount() == 0);
+            boolean empty = getRowCount() == 0;
+            emptyMessage.setVisible(empty);
+            // Assistive technology reads the hint only while the table has no visible rows.
+            getAccessibleContext()
+                    .setAccessibleDescription(
+                            empty
+                                    ? Constant.messages.getString("history.view.empty.description")
+                                    : null);
         }
     }
 

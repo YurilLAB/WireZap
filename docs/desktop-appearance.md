@@ -22,4 +22,4 @@ The main toolbar scrolls horizontally when its controls exceed the window width.
 
 ## Reading History
 
-History shows “No requests in this view” when there are no visible rows. If you expected to see traffic, check the History filter and confirm your browser is using the proxy. The hint clears when a row becomes visible.
+History shows “No requests in this view” when there are no visible rows. If you expected to see traffic, check the History filter and confirm your browser is using the proxy. The hint clears when a row becomes visible. Screen readers announce the table as History and read the same hint while it has no visible rows.

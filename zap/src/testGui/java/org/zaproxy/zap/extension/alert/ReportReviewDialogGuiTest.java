@@ -25,12 +25,15 @@ import static org.assertj.swing.finder.JOptionPaneFinder.findOptionPane;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.awt.Toolkit;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
@@ -38,10 +41,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+import javax.accessibility.AccessibleContext;
+import javax.swing.JDialog;
+import javax.swing.JPasswordField;
 import javax.swing.JTextArea;
+import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.assertj.swing.core.GenericTypeMatcher;
+import org.assertj.swing.finder.WindowFinder;
 import org.assertj.swing.fixture.DialogFixture;
 import org.assertj.swing.fixture.JButtonFixture;
 import org.assertj.swing.fixture.JTextComponentFixture;
@@ -258,7 +267,7 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
     }
 
     private void awaitStatus(String expected) {
-        var status = review.label("wirezap.reportreview.status").target();
+        var status = review.textBox("wirezap.reportreview.status").target();
         Pause.pause(
                 new Condition("the review displays the expected export status") {
                     @Override
@@ -319,7 +328,7 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
         Path pdf = directory.resolve("wirezap-reviewed-report.pdf");
         awaitFile(pdf);
         exportTo("Email PDF...", directory);
-        var status = review.label("wirezap.reportreview.status").target();
+        var status = review.textBox("wirezap.reportreview.status").target();
         Pause.pause(
                 new Condition("the operator sees the saved draft after the mail handoff fails") {
                     @Override
@@ -351,5 +360,191 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
             String value = (String) selection.getData(DataFlavor.stringFlavor);
             assertFalse(value.contains(MARKER));
         }
+    }
+
+    @Test
+    void escapeClosesACleanReviewAndAsksBeforeDiscardingRedactions() {
+        review.pressAndReleaseKeys(KeyEvent.VK_ESCAPE);
+        robot().waitForIdle();
+        assertFalse(executeInEdt(() -> review.target().isDisplayable()));
+
+        showReport(SOURCE);
+        int start = SOURCE.indexOf(MARKER);
+        executeInEdt(() -> text.target().select(start, start + MARKER.length()));
+        confirmRedactAllMatches();
+        String redacted = "First [REDACTED]\nSecond [REDACTED]\n";
+        awaitReviewedText(redacted);
+        // Xvfb has no window manager to return focus after the confirmation closes.
+        pressEscapeBinding();
+        findOptionPane()
+                .using(robot())
+                .requireMessage("Discard the unsaved redactions in this review?")
+                .noButton()
+                .click();
+        assertTrue(executeInEdt(() -> review.target().isDisplayable()));
+        text.requireText(redacted);
+
+        pressEscapeBinding();
+        findOptionPane().using(robot()).yesButton().click();
+        robot().waitForIdle();
+        assertFalse(executeInEdt(() -> review.target().isDisplayable()));
+    }
+
+    private void pressEscapeBinding() {
+        var escape = KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0);
+        var dialog = review.target();
+        // Queue the action so the test can operate the confirmation it opens.
+        SwingUtilities.invokeLater(
+                () ->
+                        ((JDialog) dialog)
+                                .getRootPane()
+                                .getActionForKeyStroke(escape)
+                                .actionPerformed(
+                                        new ActionEvent(dialog, ActionEvent.ACTION_PERFORMED, "")));
+    }
+
+    @Test
+    void escapeClosesTheRecoveredOriginalAndReturnsToTheReviewedCopy(@TempDir Path directory)
+            throws Exception {
+        String original = "Owner: " + MARKER + "\n";
+        ReportReviewFiles.writeRecovery(directory, original, "recovery-passphrase".toCharArray());
+        activate(review.button(withText("Open Recovery...")));
+        var chooser = findFileChooser().using(robot()).target();
+        executeInEdt(
+                () -> {
+                    chooser.setSelectedFile(
+                            directory.resolve(ReportReviewFiles.RECOVERY_NAME).toFile());
+                    chooser.approveSelection();
+                });
+        var prompt = findOptionPane().using(robot());
+        var secret = (JPasswordField) prompt.textBox().target();
+        executeInEdt(() -> secret.setText("recovery-passphrase"));
+        prompt.okButton().click();
+
+        var recovered =
+                WindowFinder.findDialog(
+                                new GenericTypeMatcher<JDialog>(JDialog.class) {
+                                    @Override
+                                    protected boolean isMatching(JDialog dialog) {
+                                        return "Recovered Original".equals(dialog.getTitle())
+                                                && dialog.isShowing();
+                                    }
+                                })
+                        .withTimeout(30000)
+                        .using(robot());
+        recovered.textBox("wirezap.reportreview.recovered").requireText(original);
+        recovered.pressAndReleaseKeys(KeyEvent.VK_ESCAPE);
+        robot().waitForIdle();
+        assertFalse(executeInEdt(() -> recovered.target().isDisplayable()));
+        assertTrue(executeInEdt(() -> review.target().isDisplayable()));
+        text.requireText(SOURCE);
+    }
+
+    @Test
+    void passwordPromptStartsInTheFieldAndAsksAgainAfterAMismatch(@TempDir Path directory)
+            throws Exception {
+        activate(review.button(withText("Protect Original...")));
+        var chooser = findFileChooser().using(robot()).target();
+        executeInEdt(
+                () -> {
+                    chooser.setSelectedFile(directory.toFile());
+                    chooser.approveSelection();
+                });
+        var prompt = findOptionPane().using(robot());
+        prompt.textBox("wirezap.reportreview.password").requireFocused();
+        robot().enterText("recovery-passphrase");
+        prompt.textBox("wirezap.reportreview.confirm").focus();
+        robot().enterText("recovery-passphrasf");
+        robot().pressAndReleaseKeys(KeyEvent.VK_ENTER);
+
+        prompt = findOptionPane().using(robot());
+        prompt.label("wirezap.reportreview.passwordfailed")
+                .requireText("Enter matching passwords of the required length.");
+        prompt.textBox("wirezap.reportreview.password").requireFocused().requireText("");
+        prompt.textBox("wirezap.reportreview.confirm").requireText("");
+        robot().enterText("recovery-passphrase");
+        prompt.textBox("wirezap.reportreview.confirm").focus();
+        robot().enterText("recovery-passphrase");
+        robot().pressAndReleaseKeys(KeyEvent.VK_ENTER);
+
+        awaitStatus(
+                "Encrypted original saved. Keep the recovery file and password separate from"
+                        + " the shareable copy.");
+        assertEquals(
+                SOURCE,
+                ReportReviewFiles.readRecovery(
+                        directory.resolve(ReportReviewFiles.RECOVERY_NAME),
+                        "recovery-passphrase".toCharArray()));
+        review.button(withText("Protect Original...")).requireDisabled();
+    }
+
+    @Test
+    void longStatusWrapsInsteadOfHidingItsAdviceInANarrowWindow(@TempDir Path directory)
+            throws Exception {
+        executeInEdt(
+                () -> {
+                    review.target().setSize(420, 460);
+                    review.target().validate();
+                });
+        robot().waitForIdle();
+        Files.writeString(directory.resolve(".wirezap-review.pending"), "in use");
+        exportTo("Save PDF...", directory);
+        String pending =
+                "Another export may be in progress or may have been interrupted."
+                        + " Try again later or choose a different folder.";
+        awaitStatus(pending);
+        var status = (JTextArea) review.textBox("wirezap.reportreview.status").target();
+        Pause.pause(
+                new Condition("the whole status is visible on several lines") {
+                    @Override
+                    public boolean test() {
+                        return executeInEdt(
+                                () -> {
+                                    var first = status.modelToView2D(0);
+                                    var last =
+                                            status.modelToView2D(status.getDocument().getLength());
+                                    return last.getMinY() > first.getMinY()
+                                            && last.getMaxY() <= status.getHeight() + 1
+                                            && status.getWidth() <= status.getParent().getWidth();
+                                });
+                    }
+                },
+                5000);
+    }
+
+    @Test
+    void assistiveTechnologyReadsTheSelectionWithoutPublishingIt() {
+        var events = new java.util.ArrayList<Object>();
+        int start = SOURCE.lastIndexOf(MARKER);
+        executeInEdt(
+                () -> {
+                    var context = text.target().getAccessibleContext();
+                    context.addPropertyChangeListener(
+                            event -> {
+                                if (AccessibleContext.ACCESSIBLE_SELECTION_PROPERTY.equals(
+                                        event.getPropertyName())) {
+                                    events.add(event.getNewValue());
+                                }
+                            });
+                    text.target().select(start, start + MARKER.length());
+                });
+        assertEquals(
+                MARKER,
+                executeInEdt(
+                        () ->
+                                text.target()
+                                        .getAccessibleContext()
+                                        .getAccessibleText()
+                                        .getSelectedText()));
+        assertTrue(executeInEdt(() -> events.contains(MARKER)));
+        assertEquals("", executeInEdt(() -> text.target().getSelectedText()));
+        executeInEdt(() -> text.target().select(start, start));
+        assertNull(
+                executeInEdt(
+                        () ->
+                                text.target()
+                                        .getAccessibleContext()
+                                        .getAccessibleText()
+                                        .getSelectedText()));
     }
 }

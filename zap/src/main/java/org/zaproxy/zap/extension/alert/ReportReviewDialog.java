@@ -19,6 +19,7 @@
  */
 package org.zaproxy.zap.extension.alert;
 
+import com.formdev.flatlaf.FlatClientProperties;
 import java.awt.BorderLayout;
 import java.awt.FlowLayout;
 import java.awt.GridLayout;
@@ -27,6 +28,7 @@ import java.awt.Window;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
+import java.awt.event.KeyEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
@@ -42,8 +44,10 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import javax.accessibility.AccessibleContext;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JFileChooser;
 import javax.swing.JLabel;
@@ -52,7 +56,9 @@ import javax.swing.JPanel;
 import javax.swing.JPasswordField;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
+import javax.swing.KeyStroke;
 import javax.swing.SwingWorker;
+import javax.swing.UIManager;
 import javax.swing.text.BadLocationException;
 import javax.swing.text.DefaultEditorKit;
 import javax.swing.text.PlainDocument;
@@ -65,7 +71,7 @@ final class ReportReviewDialog extends JDialog {
 
     private final JTextArea text = new ReviewArea();
     private final JLabel source = new JLabel();
-    private final JLabel status = new JLabel();
+    private final JTextArea status = new StatusArea();
     private final JButton open = button("open", () -> openReport(false));
     private final JButton recover = button("recover", () -> openReport(true));
     private final JButton protect = button("protect", this::protectOriginal);
@@ -135,7 +141,11 @@ final class ReportReviewDialog extends JDialog {
         bottom.add(editActions, BorderLayout.CENTER);
         bottom.add(footer, BorderLayout.PAGE_END);
         status.setName("wirezap.reportreview.status");
-        status.addPropertyChangeListener("text", event -> status.setToolTipText(status.getText()));
+        getRootPane()
+                .registerKeyboardAction(
+                        event -> closeReview(),
+                        KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+                        JComponent.WHEN_IN_FOCUSED_WINDOW);
 
         var content = new JPanel(new BorderLayout(0, 8));
         content.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
@@ -312,6 +322,11 @@ final class ReportReviewDialog extends JDialog {
         content.add(actions, BorderLayout.PAGE_END);
         dialog.setContentPane(content);
         dialog.setDefaultCloseOperation(DISPOSE_ON_CLOSE);
+        dialog.getRootPane()
+                .registerKeyboardAction(
+                        event -> dialog.dispose(),
+                        KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+                        JComponent.WHEN_IN_FOCUSED_WINDOW);
         packForScreen(dialog, this);
         try {
             dialog.setVisible(true);
@@ -459,45 +474,69 @@ final class ReportReviewDialog extends JDialog {
     }
 
     private char[] password(boolean creating) {
-        var first = new JPasswordField(24);
-        var second = new JPasswordField(24);
-        var fields = new JPanel(new GridLayout(0, 1, 0, 4));
-        var label = new JLabel(msg(creating ? "newpassword" : "password"));
-        label.setLabelFor(first);
-        fields.add(label);
-        fields.add(first);
-        if (creating) {
-            label = new JLabel(msg("confirm"));
-            label.setLabelFor(second);
-            fields.add(label);
-            fields.add(second);
-        }
-        try {
-            if (JOptionPane.showConfirmDialog(
-                            this,
-                            fields,
-                            msg(creating ? "protect" : "openrecovery"),
-                            JOptionPane.OK_CANCEL_OPTION,
-                            JOptionPane.PLAIN_MESSAGE)
-                    != JOptionPane.OK_OPTION) {
-                return null;
+        String problem = null;
+        while (true) {
+            var first = new JPasswordField(24);
+            var second = new JPasswordField(24);
+            first.setName("wirezap.reportreview.password");
+            second.setName("wirezap.reportreview.confirm");
+            var fields = new JPanel(new GridLayout(0, 1, 0, 4));
+            if (problem != null) {
+                var error = new JLabel(problem);
+                error.setName("wirezap.reportreview.passwordfailed");
+                fields.add(error);
+                first.getAccessibleContext().setAccessibleDescription(problem);
+                first.putClientProperty(
+                        FlatClientProperties.OUTLINE, FlatClientProperties.OUTLINE_ERROR);
+                second.putClientProperty(
+                        FlatClientProperties.OUTLINE, FlatClientProperties.OUTLINE_ERROR);
             }
-            char[] secret = first.getPassword();
+            var label = new JLabel(msg(creating ? "newpassword" : "password"));
+            label.setLabelFor(first);
+            fields.add(label);
+            fields.add(first);
             if (creating) {
-                char[] repeated = second.getPassword();
-                boolean valid =
-                        ReportRecovery.validPassword(secret) && Arrays.equals(secret, repeated);
-                Arrays.fill(repeated, '\0');
-                if (!valid) {
-                    Arrays.fill(secret, '\0');
-                    status.setText(msg("passwordfailed"));
+                label = new JLabel(msg("confirm"));
+                label.setLabelFor(second);
+                fields.add(label);
+                fields.add(second);
+            }
+            var prompt =
+                    new JOptionPane(
+                            fields, JOptionPane.PLAIN_MESSAGE, JOptionPane.OK_CANCEL_OPTION) {
+                        @Override
+                        public void selectInitialValue() {
+                            // Keep OK as the Enter button, but start typing in the password.
+                            super.selectInitialValue();
+                            first.requestFocusInWindow();
+                        }
+                    };
+            prompt.setComponentOrientation(getComponentOrientation());
+            try {
+                var dialog = prompt.createDialog(this, msg(creating ? "protect" : "openrecovery"));
+                dialog.setVisible(true);
+                dialog.dispose();
+                if (!Integer.valueOf(JOptionPane.OK_OPTION).equals(prompt.getValue())) {
                     return null;
                 }
+                char[] secret = first.getPassword();
+                if (creating) {
+                    char[] repeated = second.getPassword();
+                    boolean valid =
+                            ReportRecovery.validPassword(secret) && Arrays.equals(secret, repeated);
+                    Arrays.fill(repeated, '\0');
+                    if (!valid) {
+                        // Ask again here so the chosen folder and the review stay as they are.
+                        Arrays.fill(secret, '\0');
+                        problem = msg("passwordfailed");
+                        continue;
+                    }
+                }
+                return secret;
+            } finally {
+                first.setText("");
+                second.setText("");
             }
-            return secret;
-        } finally {
-            first.setText("");
-            second.setText("");
         }
     }
 
@@ -559,6 +598,31 @@ final class ReportReviewDialog extends JDialog {
         }
 
         @Override
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) {
+                accessibleContext = new AccessibleReviewArea();
+            }
+            return accessibleContext;
+        }
+
+        /** Screen readers announce the passage a redaction will remove. */
+        private final class AccessibleReviewArea extends AccessibleJTextArea {
+            @Override
+            public String getSelectedText() {
+                int start = ReviewArea.this.getSelectionStart();
+                int end = ReviewArea.this.getSelectionEnd();
+                if (start >= end) {
+                    return null;
+                }
+                try {
+                    return ReviewArea.this.getText(start, end - start);
+                } catch (BadLocationException e) {
+                    return null;
+                }
+            }
+        }
+
+        @Override
         public void copy() {
             if (getSelectionEnd() <= getSelectionStart()) {
                 return;
@@ -572,6 +636,33 @@ final class ReportReviewDialog extends JDialog {
             } catch (BadLocationException | IllegalStateException e) {
                 Toolkit.getDefaultToolkit().beep();
             }
+        }
+    }
+
+    /** Outcome text that wraps in a narrow window instead of hiding its advice. */
+    private static final class StatusArea extends JTextArea {
+        StatusArea() {
+            setEditable(false);
+            setFocusable(false);
+            setLineWrap(true);
+            setWrapStyleWord(true);
+            setOpaque(false);
+            setBorder(BorderFactory.createEmptyBorder());
+            addComponentListener(
+                    new ComponentAdapter() {
+                        @Override
+                        public void componentResized(ComponentEvent event) {
+                            // The wrapped height depends on the width the layout just assigned.
+                            revalidate();
+                        }
+                    });
+        }
+
+        @Override
+        public void updateUI() {
+            super.updateUI();
+            setFont(UIManager.getFont("Label.font"));
+            setForeground(UIManager.getColor("Label.foreground"));
         }
     }
 }
