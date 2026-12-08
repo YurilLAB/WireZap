@@ -1,0 +1,184 @@
+name: Windows screen reader check
+
+# Runs the report review and walkthrough GUI tests on Windows while NVDA listens through the Java
+# Access Bridge, then reports what NVDA said. The tests provide real keyboard and mouse input. NVDA
+# uses its silent synthesizer and writes every utterance to its log.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NVDA_VERSION: '2026.3.2'
+  # Published with the NVDA 2026.3.2 release notes.
+  NVDA_SHA256: daf2abfe6f94ba4cb842d39f1a65224a6c6954ad1cb965332d554b70169bd13e
+
+jobs:
+  nvda:
+    name: NVDA reads report review on Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Compile the GUI tests before the screen reader starts
+        shell: bash
+        run: ./gradlew.bat :zap:testGuiClasses
+      - name: Enable the Java Access Bridge
+        shell: pwsh
+        run: |
+          & "$env:JAVA_HOME\bin\jabswitch.exe" -enable
+          Get-Content "$env:USERPROFILE\.accessibility.properties"
+      - name: Create a portable NVDA
+        shell: pwsh
+        run: |
+          $work = "$env:RUNNER_TEMP\nvda-check"
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $installer = "$work\nvda_$env:NVDA_VERSION.exe"
+          Invoke-WebRequest -Uri "https://download.nvaccess.org/releases/$env:NVDA_VERSION/nvda_$env:NVDA_VERSION.exe" -OutFile $installer
+          $hash = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
+          if ($hash -ne $env:NVDA_SHA256) {
+            throw "NVDA installer SHA-256 $hash does not match the published $env:NVDA_SHA256."
+          }
+          $portable = "$work\portable"
+          Start-Process -FilePath $installer -ArgumentList '--create-portable-silent', "--portable-path=$portable" -Wait
+          $deadline = (Get-Date).AddMinutes(5)
+          while (-not (Test-Path "$portable\nvda.exe") -or (Get-Process -Name nvda* -ErrorAction SilentlyContinue)) {
+            if ((Get-Date) -gt $deadline) { throw 'The portable NVDA was not created in time.' }
+            Start-Sleep -Seconds 2
+          }
+          Get-ChildItem $portable | Select-Object -First 10 Name
+      - name: Start NVDA with silent speech and speech logging
+        shell: pwsh
+        run: |
+          $work = "$env:RUNNER_TEMP\nvda-check"
+          $config = "$work\config"
+          New-Item -ItemType Directory -Force -Path $config | Out-Null
+          @(
+            '[general]'
+            '	showWelcomeDialogAtStartup = False'
+            '	askToExit = False'
+            '[speech]'
+            '	synth = silence'
+            '[update]'
+            '	autoCheck = False'
+            '	askedAllowUsageStats = True'
+            '	allowUsageStats = False'
+          ) | Set-Content -Encoding utf8 "$config\nvda.ini"
+          $log = "$work\nvda.log"
+          Start-Process -FilePath "$work\portable\nvda.exe" -ArgumentList '-r', '-m', '--disable-addons', '--log-level=12', "--log-file=$log", "--config-path=$config"
+          $deadline = (Get-Date).AddMinutes(3)
+          while (-not ((Test-Path $log) -and (Select-String -Path $log -Pattern 'NVDA initialized' -Quiet))) {
+            if ((Get-Date) -gt $deadline) {
+              if (Test-Path $log) { Get-Content $log -Tail 40 }
+              throw 'NVDA did not finish starting.'
+            }
+            Start-Sleep -Seconds 2
+          }
+          Start-Sleep -Seconds 5
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $image.Save("$work\screen-after-nvda-start.png")
+          "NVDA started on a $($bounds.Width)x$($bounds.Height) screen."
+      - name: Run the report review and walkthrough GUI tests
+        id: gui
+        continue-on-error: true
+        shell: bash
+        run: |
+          ./gradlew.bat :zap:testGui --rerun --continue \
+            --tests org.zaproxy.zap.extension.alert.ReportReviewDialogGuiTest \
+            --tests org.zaproxy.zap.extension.help.WireZapWalkthroughDialogGuiTest \
+            --tests org.zaproxy.zap.view.QuietRootPaneGuiTest
+      - name: Stop NVDA
+        if: always()
+        shell: pwsh
+        run: |
+          $nvda = "$env:RUNNER_TEMP\nvda-check\portable\nvda.exe"
+          if (Test-Path $nvda) { Start-Process -FilePath $nvda -ArgumentList '-q' -Wait }
+          Start-Sleep -Seconds 3
+      - name: Report what NVDA said
+        if: always()
+        shell: bash
+        env:
+          GUI_OUTCOME: ${{ steps.gui.outcome }}
+        run: |
+          python - <<'PYREPORT'
+          import ast
+          import glob
+          import os
+          import pathlib
+          import xml.etree.ElementTree as ET
+
+          work = pathlib.Path(os.environ["RUNNER_TEMP"]) / "nvda-check"
+          log_path = work / "nvda.log"
+          log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+          speech = []
+          for line in log.splitlines():
+              if line.startswith("Speaking "):
+                  try:
+                      parts = ast.literal_eval(line[len("Speaking "):])
+                      speech.append(" ".join(p for p in parts if isinstance(p, str)))
+                  except (ValueError, SyntaxError):
+                      speech.append(line[len("Speaking "):])
+          (work / "speech.txt").write_text("\n".join(speech), encoding="utf-8")
+
+          tests = failures = 0
+          for result in glob.glob("zap/build/test-results/gui/TEST-*.xml"):
+              suite = ET.parse(result).getroot()
+              tests += int(suite.get("tests"))
+              failures += int(suite.get("failures")) + int(suite.get("errors"))
+
+          def count(text):
+              return sum(text in line for line in speech)
+
+          checks = {
+              "NVDA initialized": "NVDA initialized" in log,
+              "NVDA read a Java dialog title": count("Review and Redact Report") > 0,
+          }
+          outcomes = [line for line in speech if "Redaction applied" in line or "Redaction undone" in line]
+          repeated = sum(1 for a, b in zip(speech, speech[1:]) if a == b and ("Redaction" in a or "Saved" in a))
+          lines = [
+              f"GUI tests under NVDA: {tests} run, {failures} failed (step outcome: {os.environ['GUI_OUTCOME']}).",
+              f"NVDA utterances: {len(speech)}.",
+              f"Report review outcomes spoken: {len(outcomes)}; immediately repeated outcomes: {repeated}.",
+              f"Utterances naming a layered pane: {count('layered pane')}.",
+              f"Walkthrough steps spoken: {count('Step ')}.",
+          ]
+          lines += [f"{name}: {'yes' if ok else 'no'}" for name, ok in checks.items()]
+          lines.append("")
+          lines.append("First outcomes NVDA spoke:")
+          lines += [f"- {line[:200]}" for line in outcomes[:12]]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print("\n".join(lines), file=summary)
+          print("\n".join(lines))
+          if not all(checks.values()):
+              raise SystemExit("NVDA did not start or did not read the Java windows.")
+          PYREPORT
+      - name: Keep the NVDA log, transcript and test reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nvda-report-review
+          path: |
+            ${{ runner.temp }}/nvda-check/nvda.log
+            ${{ runner.temp }}/nvda-check/speech.txt
+            ${{ runner.temp }}/nvda-check/*.png
+            zap/build/test-results/gui/
+            zap/build/reports/tests/gui/
+          if-no-files-found: warn
