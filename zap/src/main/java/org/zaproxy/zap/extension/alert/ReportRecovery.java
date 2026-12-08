@@ -25,6 +25,7 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
+import java.text.Normalizer;
 import java.util.Arrays;
 import javax.crypto.Cipher;
 import javax.crypto.SecretKeyFactory;
@@ -93,9 +94,16 @@ final class ReportRecovery {
                 RANDOM.nextBytes(iv);
                 byte[] envelope = new byte[HEADER_BYTES + padded.length + TAG_BYTES];
                 ByteBuffer.wrap(envelope).put(FORMAT).put(salt).put(iv);
-                Cipher cipher = cipher(Cipher.ENCRYPT_MODE, password, salt, iv);
-                cipher.updateAAD(envelope, 0, HEADER_BYTES);
-                cipher.doFinal(padded, 0, padded.length, envelope, HEADER_BYTES);
+                char[] normalized = nfc(password);
+                try {
+                    Cipher cipher = cipher(Cipher.ENCRYPT_MODE, normalized, salt, iv);
+                    cipher.updateAAD(envelope, 0, HEADER_BYTES);
+                    cipher.doFinal(padded, 0, padded.length, envelope, HEADER_BYTES);
+                } finally {
+                    if (normalized != password) {
+                        Arrays.fill(normalized, (char) 0);
+                    }
+                }
                 return envelope;
             } finally {
                 Arrays.fill(padded, (byte) 0);
@@ -116,12 +124,20 @@ final class ReportRecovery {
         }
         byte[] salt = Arrays.copyOfRange(envelope, FORMAT.length, FORMAT.length + SALT_BYTES);
         byte[] iv = Arrays.copyOfRange(envelope, FORMAT.length + SALT_BYTES, HEADER_BYTES);
-        byte[] padded;
-        try {
-            Cipher cipher = cipher(Cipher.DECRYPT_MODE, password, salt, iv);
-            cipher.updateAAD(envelope, 0, HEADER_BYTES);
-            padded = cipher.doFinal(envelope, HEADER_BYTES, envelope.length - HEADER_BYTES);
-        } catch (GeneralSecurityException e) {
+        // New files use the password's NFC form. Earlier files used the characters as typed, so
+        // try those first; a password already in NFC needs only one attempt.
+        byte[] padded = decrypt(envelope, password, salt, iv);
+        if (padded == null) {
+            char[] normalized = nfc(password);
+            if (normalized != password) {
+                try {
+                    padded = decrypt(envelope, normalized, salt, iv);
+                } finally {
+                    Arrays.fill(normalized, (char) 0);
+                }
+            }
+        }
+        if (padded == null) {
             throw unlockFailure();
         }
         try {
@@ -150,6 +166,30 @@ final class ReportRecovery {
         } finally {
             Arrays.fill(padded, (byte) 0);
         }
+    }
+
+    private static byte[] decrypt(byte[] envelope, char[] password, byte[] salt, byte[] iv) {
+        try {
+            Cipher cipher = cipher(Cipher.DECRYPT_MODE, password, salt, iv);
+            cipher.updateAAD(envelope, 0, HEADER_BYTES);
+            return cipher.doFinal(envelope, HEADER_BYTES, envelope.length - HEADER_BYTES);
+        } catch (GeneralSecurityException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Returns the password in Unicode Normalization Form C, as RFC 8265 compares passwords, so that
+     * accented letters typed precomposed or with combining marks unlock the same file. A password
+     * already in NFC is returned itself. Java's normalizer returns a String, which cannot be
+     * erased, so only a password that NFC changes is copied.
+     */
+    private static char[] nfc(char[] password) {
+        CharBuffer typed = CharBuffer.wrap(password);
+        if (Normalizer.isNormalized(typed, Normalizer.Form.NFC)) {
+            return password;
+        }
+        return Normalizer.normalize(typed, Normalizer.Form.NFC).toCharArray();
     }
 
     private static GeneralSecurityException unlockFailure() {

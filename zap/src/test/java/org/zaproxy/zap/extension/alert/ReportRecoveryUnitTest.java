@@ -29,10 +29,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.text.Normalizer;
 import java.util.Arrays;
 import java.util.HexFormat;
 import javax.crypto.Cipher;
+import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.PBEKeySpec;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
 
@@ -59,6 +62,59 @@ class ReportRecoveryUnitTest {
         byte[] file =
                 ByteBuffer.allocate(header.length + body.length).put(header).put(body).array();
         assertEquals(expected, ReportRecovery.open(file, "Offline 雪🌙 reference".toCharArray()));
+    }
+
+    @Test
+    void opensWithEitherUnicodeNormalizationOfThePassword() throws Exception {
+        // The same letters, precomposed (NFC) or as base letters with combining marks (NFD).
+        String composed = "Crème brûlée à Montréal 12";
+        String decomposed = Normalizer.normalize(composed, Normalizer.Form.NFD);
+        assertFalse(composed.equals(decomposed));
+        String original = "Private recovery text";
+        for (String sealedWith : new String[] {composed, decomposed}) {
+            char[] password = sealedWith.toCharArray();
+            byte[] file = ReportRecovery.seal(original, password);
+            assertArrayEquals(sealedWith.toCharArray(), password);
+            for (String typed : new String[] {composed, decomposed}) {
+                char[] attempt = typed.toCharArray();
+                assertEquals(original, ReportRecovery.open(file, attempt));
+                assertArrayEquals(typed.toCharArray(), attempt);
+            }
+            assertEquals(
+                    "Could not unlock the recovery file.",
+                    rejection(file, PASSPHRASE.toCharArray()));
+        }
+    }
+
+    @Test
+    void opensAnEarlierFileWhoseKeyCameFromThePasswordAsTyped() throws Exception {
+        // Earlier versions derived the key from the typed characters without normalizing them.
+        String typed = Normalizer.normalize("Crème brûlée à Montréal 12", Normalizer.Form.NFD);
+        byte[] salt = new byte[16];
+        Arrays.fill(salt, (byte) 7);
+        byte[] iv = new byte[12];
+        Arrays.fill(iv, (byte) 9);
+        byte[] key =
+                SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                        .generateSecret(new PBEKeySpec(typed.toCharArray(), salt, 600_000, 256))
+                        .getEncoded();
+        byte[] header =
+                ByteBuffer.allocate(33)
+                        .put(new byte[] {'W', 'Z', 'R', 'V', 1})
+                        .put(salt)
+                        .put(iv)
+                        .array();
+        String expected = "earlier private reference";
+        byte[] utf8 = expected.getBytes(StandardCharsets.UTF_8);
+        byte[] padded = ByteBuffer.allocate(4096).putInt(utf8.length).put(utf8).array();
+        Cipher earlier = Cipher.getInstance("AES/GCM/NoPadding");
+        earlier.init(
+                Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, iv));
+        earlier.updateAAD(header);
+        byte[] body = earlier.doFinal(padded);
+        byte[] file =
+                ByteBuffer.allocate(header.length + body.length).put(header).put(body).array();
+        assertEquals(expected, ReportRecovery.open(file, typed.toCharArray()));
     }
 
     @Test
