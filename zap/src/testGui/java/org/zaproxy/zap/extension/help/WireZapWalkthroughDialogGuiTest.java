@@ -187,7 +187,7 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
         }
         var step = WalkthroughStep.steps().get(0);
         assertEquals(
-                "Step 1 of 16. "
+                "Step 1 of 19. "
                         + step.location()
                         + ". "
                         + step.instruction()
@@ -241,9 +241,9 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
         picker.focus().pressAndReleaseKeys(KeyEvent.VK_2);
         robot().waitForIdle();
         picker.requireFocused();
-        guide.label(ID + "progress").requireText("Step 2 of 16");
+        guide.label(ID + "progress").requireText("Step 2 of 19");
         picker.selectItem(9);
-        guide.label(ID + "progress").requireText("Step 10 of 16");
+        guide.label(ID + "progress").requireText("Step 10 of 19");
         guide.textBox(ID + "preview").requireText(steps.get(9).preview());
         click("action");
         executeInEdt(() -> picker.target().setSelectedIndex(9));

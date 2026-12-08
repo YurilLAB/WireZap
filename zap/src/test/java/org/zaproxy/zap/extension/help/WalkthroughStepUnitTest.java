@@ -65,8 +65,11 @@ class WalkthroughStepUnitTest {
                         "Review and Redact Report...",
                         "Open Report...",
                         "Protect Original...",
+                        "Find Sensitive Text",
                         "Redact Selection",
                         "Redact All Matches",
+                        "Undo Redaction",
+                        "Redo Redaction",
                         "Save Shareable Copy...",
                         "Save PDF...",
                         "Copy PDF...",
@@ -86,15 +89,26 @@ class WalkthroughStepUnitTest {
     void demonstratesExactSelectionAndPreservesTheRedactedRecipientPreview() {
         var examples = WalkthroughStep.steps();
         var open = examples.get(7);
-        var one = examples.get(9);
-        var all = examples.get(10);
-        var save = examples.get(11);
+        var find = examples.get(9);
+        var one = examples.get(10);
+        var all = examples.get(11);
+        var undo = examples.get(12);
+        var redo = examples.get(13);
+        var save = examples.get(14);
+        // Names are not likely secrets, so the practice search leaves Rowan for the user to select.
+        assertEquals(open.result(), find.preview());
+        assertTrue(find.result().contains("Rowan is a name"), find.result());
         assertEquals(open.result(), one.preview());
         assertEquals("Rowan", one.selection());
         assertEquals(one.preview().replaceFirst("Rowan", "[REDACTED]"), one.result());
         assertEquals(one.result(), all.preview());
         assertEquals("Rowan", all.selection());
         assertEquals(all.preview().replace("Rowan", "[REDACTED]"), all.result());
+        // Undo returns to the text before Redact All Matches, and Redo applies it again.
+        assertEquals(all.result(), undo.preview());
+        assertEquals(all.preview(), undo.result());
+        assertEquals(undo.result(), redo.preview());
+        assertEquals(all.result(), redo.result());
         assertEquals(
                 List.of("Owner: [REDACTED]", "Reviewer: [REDACTED]", "Backup: [REDACTED]"),
                 save.preview().lines().toList());
@@ -102,7 +116,7 @@ class WalkthroughStepUnitTest {
         assertEquals(
                 List.of(one, all),
                 examples.stream().filter(s -> !s.selection().isEmpty()).toList());
-        for (var sharing : examples.subList(11, 15)) {
+        for (var sharing : examples.subList(14, 18)) {
             assertFalse(sharing.result().contains("Rowan"), sharing.control());
         }
     }
@@ -121,8 +135,11 @@ class WalkthroughStepUnitTest {
                         "review",
                         "open",
                         "protect",
+                        "find",
                         "redact",
                         "redactall",
+                        "undo",
+                        "redo",
                         "save",
                         "savepdf",
                         "copypdf",
