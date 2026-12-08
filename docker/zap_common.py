@@ -25,7 +25,6 @@ import ipaddress
 import json
 import logging
 import os
-import posixpath
 import re
 import secrets
 import shlex
@@ -47,6 +46,7 @@ from zap_control_profile import protect_profile_config
 from zap_errors import (BrowserError, EngineError, EngineValueError, OutputError, StartError, TargetError,
                         TimeLimitError)
 from zap_scope import MAX_PATTERN_CHARS, MAX_RULE_REFERENCES, ScopeMatcher, af_scope_pattern_supported
+from zap_report_scope import in_report_subtree as _in_report_subtree
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
@@ -55,7 +55,7 @@ from http.client import HTTPException
 from importlib.machinery import SourceFileLoader
 from random import randint
 from urllib.error import HTTPError
-from urllib.parse import unquote_to_bytes, urlsplit
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 from six.moves.urllib.request import urlopen
 from six import binary_type
@@ -256,6 +256,9 @@ def load_config(config, config_dict, config_msg, out_of_scope_dict):
     """
     scope_references = None
     for number, line in enumerate(config, 1):
+        if number == 1:
+            # Editors such as Windows Notepad can save one. It used to become part of the first rule ID.
+            line = line.removeprefix('\ufeff')
         if line.startswith('#') or not line.strip():
             continue
         fields = line.rstrip().split('\t', 2)
@@ -285,6 +288,12 @@ def load_config(config, config_dict, config_msg, out_of_scope_dict):
     logging.debug('Loaded %d rule overrides', len(config_dict))
 
 
+def load_config_file(path, config_dict, config_msg, out_of_scope_dict):
+    """Load a -c rule file. Like remote rule files it is UTF-8 on every platform."""
+    with open(path, encoding='utf-8') as f:
+        load_config(f, config_dict, config_msg, out_of_scope_dict)
+
+
 def is_in_scope(plugin_id, url, out_of_scope_dict):
     """ Returns True if the url is in scope for the specified plugin_id """
     with ScopeMatcher(out_of_scope_dict) as matcher:
@@ -304,7 +313,7 @@ def print_rule(zap, action, alert_list, detailed_output, user_msg, in_progress_i
     id = alert_list[0].get('pluginId')
     if id in in_progress_issues:
         print (action + '-IN_PROGRESS: ' + alert_list[0].get('alert') + ' [' + id + '] x ' + str(len(alert_list)) + ' ' + user_msg)
-        if in_progress_issues[id]["link"]:
+        if in_progress_issues[id].get("link"):
             print ('\tProgress link: ' + in_progress_issues[id]["link"])
     else:
         print (action + '-NEW: ' + alert_list[0].get('alert') + ' [' + id + '] x ' + str(len(alert_list)) + ' ' + user_msg)
@@ -1273,57 +1282,6 @@ def zap_wait_for_passive_scan(zap, timeout_in_secs=0):
         time.sleep(delay)
 
 
-def _path_in_report_subtree(path, base_path):
-    # Percent escapes represent octets. Only the ASCII routing delimiters matter
-    # here, even when a recorded path has no corresponding UTF-8 text.
-    path = path.encode('utf-8')
-    base_path = base_path.encode('utf-8')
-    malformed_escape = any(re.search(br'%(?![0-9a-fA-F]{2})', value) for value in (path, base_path))
-
-    # Require containment at each interpretation until the paths stabilize.
-    # A percent produced by decoding %25 can itself be ordinary path data.
-    for _ in range(4):
-        for value in (path, base_path):
-            if re.search(br'\\|%(?:2f|5c)', value, re.IGNORECASE):
-                return False
-            if b'//' in value and b'..' in value.split(b'/'):
-                return False
-        normalized = posixpath.normpath(path)
-        subtree = posixpath.normpath(base_path)
-        if normalized != subtree and not normalized.startswith(subtree.rstrip(b'/') + b'/'):
-            return False
-        decoded = unquote_to_bytes(path)
-        decoded_base = unquote_to_bytes(base_path)
-        if (decoded, decoded_base) == (path, base_path):
-            return None if malformed_escape else True
-        path, base_path = decoded, decoded_base
-    return False
-
-
-def _in_report_subtree(url, baseurl):
-    """Classify a recorded URL. None means that its target membership is unknown."""
-    if not isinstance(url, str):
-        return None
-    # The Core API matches plain string prefixes, including lookalike hosts and sibling paths.
-    if not baseurl or not url.startswith(baseurl):
-        return False
-    if url != baseurl and not baseurl.endswith('/') and url[len(baseurl)] not in '/?#':
-        return False
-    try:
-        base = urlsplit(baseurl)
-        candidate = urlsplit(url)
-        if base.scheme not in ('http', 'https') or not base.hostname or candidate.netloc != base.netloc:
-            return False
-        if base.path in ('', '/'):
-            return True
-        # urlsplit silently strips these characters before returning its components.
-        if re.search(r'[\r\n\t]', url.partition('#')[0].partition('?')[0]):
-            return None
-        return _path_in_report_subtree(candidate.path, base.path)
-    except ValueError:
-        return None
-
-
 def zap_target_url_count(zap, baseurl):
     return sum(1 for url in zap.core.urls(baseurl=baseurl) if _in_report_subtree(url, baseurl))
 
@@ -1430,21 +1388,34 @@ def check_zap_client_version():
         logging.warning(OLD_ZAP_CLIENT_WARNING)
 
 
-def int_option(option, value):
-    try:
-        return int(value)
-    except ValueError:
-        zap_errors.fail(zap_errors.USAGE, 'Option %s needs a whole number, not %r.', option, value)
+# A time option longer than the longest owned job lifetime could never take effect.
+MAX_OPTION_SECONDS = _MAX_JOB_SECONDS
+MAX_OPTION_MINUTES = _MAX_JOB_SECONDS // 60
+MAX_PORT = 65535
+
+
+def int_option(option, value, maximum):
+    if not re.fullmatch(r'[0-9]{1,10}', value) or int(value) > maximum:
+        zap_errors.fail(zap_errors.USAGE, 'Option %s needs a whole number from 0 to %d, not %r.', option, maximum, value)
+    return int(value)
 
 
 def load_progress_file(path, in_progress_issues):
     """Read the -p progress file into in_progress_issues, keyed by rule ID."""
     try:
-        with open(path) as f:
+        with open(path, encoding='utf-8-sig') as f:
             progress = json.load(f)
         for issue in progress["issues"]:
             if issue["state"] == "inprogress":
-                in_progress_issues[issue["id"]] = issue
+                rule = issue["id"]
+                # Rule IDs are strings, as ZAP reports them. A whole number used to be kept as a
+                # number and never matched, and an issue without a link failed after the scan.
+                if type(rule) is int and rule >= 0:
+                    rule = str(rule)
+                link = issue.get("link") or ''
+                if not isinstance(rule, str) or not isinstance(link, str):
+                    raise ValueError('An in-progress issue needs a rule ID and, optionally, a link as text.')
+                in_progress_issues[rule] = dict(issue, id=rule, link=link)
     except (OSError, ValueError, KeyError, TypeError) as error:
         zap_errors.fail(zap_errors.CONFIG, 'Failed to load progress file %s: %s', path, error)
 

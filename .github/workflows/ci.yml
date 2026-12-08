@@ -142,6 +142,6 @@ jobs:
           mkdir "$corpus"
           python tests/fuzz_wirezap_har.py -seed=6021 -runs=3000 -max_len=4096 "$corpus" tests/fixtures/har-fuzz
           python tests/fuzz_wirezap_har.py --structured -seed=6022 -runs=3000 -max_len=256
-          for target in comparison draft share browser_map museum_session package_sboms wrapper_scope; do
+          for target in comparison draft share browser_map museum_session package_sboms wrapper_scope report_subtree; do
             python "tests/fuzz_wirezap_${target}.py" -seed=261207 -runs=3000 -max_len=256
           done

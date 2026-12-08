@@ -46,7 +46,7 @@ In legacy mode, the HTML, JSON, Markdown and XML files requested with `-r`, `-J`
 
 ### Rule configuration and exclusions
 
-Use `-c rules.conf` for a trusted local file. For `-u`, supply the final HTTPS URL and a certificate trusted by the wrapper. Redirects are rejected. Teams migrating an internal HTTP service can use a local copy until HTTPS is available.
+Use `-c rules.conf` for a trusted local file. For `-u`, supply the final HTTPS URL and a certificate trusted by the wrapper. Redirects are rejected. Teams migrating an internal HTTP service can use a local copy until HTTPS is available. Both forms are read as UTF-8 on every platform. A byte order mark at the start is ignored.
 
 An `OUTOFSCOPE` rule has different effects across scan modes. In legacy wrappers it filters findings for the console summary. Python evaluates the applicable rules within a time budget for each URL. A timeout retains the current and remaining findings and writes a warning. Raw session reports still contain the original alert data.
 

@@ -234,6 +234,20 @@ class TestErrorCodes(unittest.TestCase):
             return zap
         return connect
 
+    def test_whole_number_options_accept_only_their_range(self):
+        limits = ((zap_common.MAX_PORT, 65535), (zap_common.MAX_OPTION_MINUTES, 71582),
+                  (zap_common.MAX_OPTION_SECONDS, 4294942))
+        for maximum, expected in limits:
+            self.assertEqual(expected, maximum)
+            for value in ('0', '05', str(maximum)):
+                self.assertEqual(int(value), zap_common.int_option('-X', value, maximum))
+            for value in (str(maximum + 1), '-1', '+5', ' 5', '5 ', '1_0', '٥', '1.5', '', '9' * 11):
+                with self.subTest(maximum=maximum, value=value), self.assertLogs(level='ERROR') as logs, \
+                        self.assertRaises(SystemExit) as stopped:
+                    zap_common.int_option('-X', value, maximum)
+                self.assertEqual(3, stopped.exception.code)
+                self.assertIn(f'[WZ-USAGE] Option -X needs a whole number from 0 to {maximum}', logs.output[0])
+
     def test_option_and_input_errors_exit_before_starting_zap(self):
         with tempfile.TemporaryDirectory() as directory:
             missing = str(Path(directory) / 'missing.conf')
@@ -247,6 +261,14 @@ class TestErrorCodes(unittest.TestCase):
                 ('zap-baseline', ['-t', 'http://fixture.invalid/', '-c', missing], zap_errors.CONFIG),
                 ('zap-full-scan', ['-t', 'http://fixture.invalid/', '-p', str(broken)], zap_errors.CONFIG),
                 ('zap-full-scan', ['-t', 'http://fixture.invalid/', '-T', '1.5'], zap_errors.USAGE),
+                # Negative values used to fail later as engine or start errors, and huge ones overflowed a timer.
+                ('zap-baseline', ['-t', 'http://fixture.invalid/', '-m', '-1'], zap_errors.USAGE),
+                ('zap-baseline', ['-t', 'http://fixture.invalid/', '-T', '-1'], zap_errors.USAGE),
+                ('zap-baseline', ['-t', 'http://fixture.invalid/', '-T', '200000000000'], zap_errors.USAGE),
+                ('zap-full-scan', ['-t', 'http://fixture.invalid/', '-m', '71583'], zap_errors.USAGE),
+                ('zap-full-scan', ['-t', 'http://fixture.invalid/', '-D', '-5'], zap_errors.USAGE),
+                ('zap-api-scan', ['-t', 'http://fixture.invalid/', '-f', 'openapi', '-P', '65536'], zap_errors.USAGE),
+                ('zap-api-scan', ['-t', 'http://fixture.invalid/', '-f', 'openapi', '-P', '-1'], zap_errors.USAGE),
                 ('zap-api-scan', ['-t', 'http://fixture.invalid/', '-f', 'wsdl'], zap_errors.USAGE),
                 ('zap-api-scan', ['-t', missing, '-f', 'openapi'], zap_errors.CONFIG),
             )

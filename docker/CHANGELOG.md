@@ -1,6 +1,13 @@
 # Changelog
 All notable changes to the docker containers will be documented in this file.
 
+### 2026-12-08
+
+- Console summaries leave out alert URLs that leave the target once a server drops `;parameters` from each path segment. Under `/app`, this covers `/app/..;/admin` and its encoded forms such as `..%3B`, `%2e%2e;` and `..%253b`. Servlet containers such as Tomcat and Jetty resolve these paths outside the target.
+- `-m`, `-P`, `-D` and `-T` take a whole number from 0. `-P` goes up to 65535. `-m` and `-T` go up to 71582 minutes and `-D` up to 4294942 seconds, the longest job lifetime. Other values exit with code 3 (`WZ-USAGE`) before a daemon starts. Before, a negative `-T` failed at once as `WZ-START`, a negative `-m` with the Client Spider as `WZ-CRASH`, and a port above 65535 as `WZ-START` after a ten-minute wait.
+- Local `-c` rule files are read as UTF-8 on every platform, like `-u` files, and a byte order mark at the start is ignored. Before, the mark became part of the first rule ID, so that rule kept its default level, and Windows read local files in its code page.
+- In a `-p` progress file, an in-progress issue may leave out `link` and may give its rule ID as a whole number. Before, an issue without a link made the scan fail while printing its results, and a numeric ID never matched. Other ID or link values exit with code 3 (`WZ-CONFIG`) before a daemon starts. A byte order mark is ignored.
+
 ### 2026-12-07
 
 - The three packaged scans require HTTPS with a trusted certificate for remote UTF-8 `-u` rule files, including files on internal hosts. Migrate HTTP-only sources to HTTPS or supply a trusted local copy with `-c`. Downloads have a 1 MiB limit and a 30-second total deadline. Supply the final URL directly. The downloader rejects all redirects. Rule-file errors identify the failing line without logging its contents or the remote URL.

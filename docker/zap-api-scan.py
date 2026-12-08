@@ -217,9 +217,9 @@ def _run_authenticated(argv, resources, deadlines, api_key):
         elif opt == '-d':
             logging.getLogger().setLevel(logging.DEBUG)
         elif opt == '-P':
-            port = int_option(opt, arg)
+            port = int_option(opt, arg, MAX_PORT)
         elif opt == '-D':
-            delay = int_option(opt, arg)
+            delay = int_option(opt, arg, MAX_OPTION_SECONDS)
         elif opt == '-n':
             context_file = arg
         elif opt == '-p':
@@ -252,7 +252,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
         elif opt == '-S':
             baseline = True
         elif opt == '-T':
-            timeout = int_option(opt, arg)
+            timeout = int_option(opt, arg, MAX_OPTION_MINUTES)
         elif opt == '-O':
             host_override = arg
         elif opt == '-U':
@@ -335,8 +335,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
         # load config file from filestore
         config_file = os.path.join(base_dir, config_file)
         try:
-            with open(config_file) as f:
-                load_config(f, config_dict, config_msg, out_of_scope_dict)
+            load_config_file(config_file, config_dict, config_msg, out_of_scope_dict)
         except (OSError, ValueError) as e:
             fail(zap_errors.CONFIG, 'Failed to load config file %s: %s', config_file, e)
     elif config_url:

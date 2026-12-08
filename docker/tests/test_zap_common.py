@@ -1,4 +1,10 @@
+import json
+import os
+from pathlib import Path
 import signal
+import subprocess
+import sys
+import tempfile
 import threading
 import unittest
 from datetime import datetime
@@ -22,7 +28,70 @@ class TestZapCommon(unittest.TestCase):
         zap_common.scan_user = None
 
     def test_load_config(self):
-        pass
+        config, messages, scope = {}, {}, {}
+        lines = ['\ufeff10010\tFAIL\t(Cookie No HttpOnly Flag)\tFix by Friday',
+                 '# 10011\tIGNORE\t(comment)', '', '10011\tIGNORE\t(Cookie Without Secure Flag)\r',
+                 '10020,10021\tOUTOFSCOPE\thttps://app\\.example/static/.*']
+        zap_common.load_config(lines, config, messages, scope)
+        # A byte order mark used to become part of the first rule ID, so its level was ignored.
+        self.assertEqual({'10010': 'FAIL', '10011': 'IGNORE'}, config)
+        self.assertEqual({'10010': 'Fix by Friday', '10011': ''}, messages)
+        self.assertEqual(['10020', '10021'], sorted(scope))
+        for line in ('10010\tWARN', '10010\tSEVERE\t(x)', '10010\tWARN\t(x)\ty\tz', 'x\tOUTOFSCOPE\t('):
+            with self.subTest(line=line), self.assertRaises(zap_common.RuleConfigError):
+                zap_common.load_config([line], {}, {}, {})
+
+    def test_rule_and_progress_files_are_utf8_whatever_the_locale(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rules = Path(directory) / 'rules.conf'
+            rules.write_bytes('\ufeff10010\tFAIL\t(Cookie)\tPrüfen bis Freitag\n'.encode('utf-8'))
+            progress = Path(directory) / 'progress.json'
+            progress.write_bytes('\ufeff{"issues": [{"id": "10010", "state": "inprogress", "link": "https://tracker.example/Ä"}]}'
+                                 .encode('utf-8'))
+            script = ('import json, sys, zap_common\n'
+                      'config, messages, issues = {}, {}, {}\n'
+                      'zap_common.load_config_file(sys.argv[1], config, messages, {})\n'
+                      'zap_common.load_progress_file(sys.argv[2], issues)\n'
+                      'print(json.dumps([config, messages, issues["10010"]["link"]]))\n')
+            # An ASCII locale without UTF-8 mode stands in for a Windows code page.
+            environment = dict(os.environ, LC_ALL='C', PYTHONCOERCECLOCALE='0', PYTHONUTF8='0',
+                               PYTHONPATH=str(Path(zap_common.__file__).parent))
+            result = subprocess.run([sys.executable, '-X', 'utf8=0', '-c', script, str(rules), str(progress)],
+                                    capture_output=True, env=environment, check=False)
+            self.assertEqual(0, result.returncode, result.stderr.decode('utf-8', 'replace'))
+            self.assertEqual([{'10010': 'FAIL'}, {'10010': 'Prüfen bis Freitag'}, 'https://tracker.example/Ä'],
+                             json.loads(result.stdout))
+
+    def test_progress_file_issues_need_a_rule_id_and_may_omit_their_link(self):
+        cases = (
+            ({'id': '10010', 'state': 'inprogress'}, {'10010': ''}),
+            ({'id': 10010, 'state': 'inprogress', 'link': None}, {'10010': ''}),
+            ({'id': '10010', 'state': 'inprogress', 'link': 'https://tracker.example/1'},
+             {'10010': 'https://tracker.example/1'}),
+            ({'id': '10010', 'state': 'fixed'}, {}),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'progress.json'
+            for issue, expected in cases:
+                with self.subTest(issue=issue):
+                    path.write_text(json.dumps({'issues': [issue]}), encoding='utf-8')
+                    issues = {}
+                    zap_common.load_progress_file(str(path), issues)
+                    self.assertEqual(expected, {rule: entry['link'] for rule, entry in issues.items()})
+            for issue in ({'id': True, 'state': 'inprogress'}, {'id': -1, 'state': 'inprogress'},
+                          {'id': ['10010'], 'state': 'inprogress'}, {'id': '10010', 'state': 'inprogress', 'link': 7},
+                          {'state': 'inprogress'}, 'inprogress'):
+                with self.subTest(issue=issue), self.assertLogs(level='ERROR') as logs, \
+                        self.assertRaises(SystemExit):
+                    path.write_text(json.dumps({'issues': [issue]}), encoding='utf-8')
+                    zap_common.load_progress_file(str(path), {})
+                self.assertIn('[WZ-CONFIG] Failed to load progress file', logs.output[0])
+
+    def test_in_progress_rule_without_a_link_prints_without_a_link_line(self):
+        alerts = [{'pluginId': '10010', 'alert': 'Cookie No HttpOnly Flag', 'url': 'https://app.example/'}]
+        with patch('builtins.print') as printed:
+            zap_common.print_rule(Mock(), 'FAIL', alerts, False, '', {'10010': {'id': '10010', 'state': 'inprogress'}})
+        self.assertEqual([call('FAIL-IN_PROGRESS: Cookie No HttpOnly Flag [10010] x 1 ')], printed.call_args_list)
 
 
     def test_is_in_scope(self):
@@ -61,6 +130,8 @@ class TestZapCommon(unittest.TestCase):
         accepted = [
             base, base + '/maps/floor%2Eplan', base + '/maps/../tickets',
             base + '/hall%20A', base + '?q=../other%2Fpage', base + '#/../other',
+            # Path parameters on ordinary segments, and a dot segment that stays inside.
+            base + '/maps;v=1/floor', base + '/maps/..;jsessionid=1',
         ]
         excluded = [
             base + '/../other', base + '/.%2e/other', base + '/%2E%2e/other',
@@ -68,6 +139,10 @@ class TestZapCommon(unittest.TestCase):
             base + '/gallery%255citem', base + '/gallery\\item', base + '/../other//../museum/item',
             base + '/%25252525252e%25252525252e/other',
             base + '/../other/%252e%252e/museum/item',
+            # Servlet containers such as Tomcat and Jetty drop ;parameters before resolving
+            # dot segments, so these reach /other.
+            base + '/..;/other', base + '/..;jsessionid=1/other', base + '/..%3B/other',
+            base + '/maps/..;/..;x/other', base + '/%2e%2e;/other', base + '/..%253b/other',
         ]
         zap = Mock()
         urls = accepted + excluded
