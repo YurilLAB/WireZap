@@ -984,8 +984,23 @@ def _spider_status_timeout(deadline, label):
     return min(_SPIDER_CONTROL_SECONDS, remaining)
 
 
+def _stop_spider_run(spider, scan_id, label):
+    try:
+        with _spider_control_timeout(min(5, _SPIDER_CONTROL_SECONDS)):
+            if spider.stop(scan_id) != 'OK':
+                logging.warning('%s did not confirm the stop request', label)
+    except Exception:
+        logging.warning('Could not confirm that %s stopped', label)
+
+
 def _wait_for_spider(spider, scan_id, label, max_minutes=None):
-    # Both add-ons report a percentage for one scan ID. Poll it once per sample.
+    """Wait for one run and return True when its time budget ended it.
+
+    Both add-ons report a percentage for one scan ID. Poll it once per sample.
+    The add-ons time their own limits from their own start, and the traditional
+    Spider counts whole minutes, so a run still in progress at the budget is
+    stopped here and reported as a time limit, not as a failure.
+    """
     started = time.monotonic()
     deadline = None
     duration_known = False
@@ -1002,7 +1017,7 @@ def _wait_for_spider(spider, scan_id, label, max_minutes=None):
                 # Check elapsed time even when an embedding application owns the timer.
                 _spider_status_timeout(deadline, label)
                 logging.debug('%s reported its terminal status', label)
-                return
+                return False
             logging.debug('%s progress: %s%%', label, progress)
             if not duration_known:
                 with _spider_control_timeout(_SPIDER_CONTROL_SECONDS):
@@ -1017,13 +1032,14 @@ def _wait_for_spider(spider, scan_id, label, max_minutes=None):
                 if remaining <= 0:
                     raise TimeoutError(label + ' did not finish within its configured duration.')
                 delay = min(5, remaining)
+    except TimeoutError:
+        _stop_spider_run(spider, scan_id, label)
+        if deadline is None or time.monotonic() < deadline:
+            # The control API stalled before the budget ran out.
+            raise
+        return True
     except (Exception, KeyboardInterrupt, SystemExit):
-        try:
-            with _spider_control_timeout(min(5, _SPIDER_CONTROL_SECONDS)):
-                if spider.stop(scan_id) != 'OK':
-                    logging.warning('%s did not confirm the stop request', label)
-        except Exception:
-            logging.warning('Could not confirm that %s stopped', label)
+        _stop_spider_run(spider, scan_id, label)
         raise
 
 
@@ -1039,7 +1055,8 @@ def zap_spider(zap, target):
 
     if not str(spider_scan_id).isdigit():
         raise_scan_not_started()
-    _wait_for_spider(zap.spider, spider_scan_id, 'Spider')
+    if _wait_for_spider(zap.spider, spider_scan_id, 'Spider'):
+        logging.warning('Spider stopped at its time limit before finishing. Crawl coverage is incomplete.')
 
 
 @hook(wrap=True)
@@ -1096,8 +1113,53 @@ def _zap_ajax_spider(zap, target, max_time, *, report_result_count):
             raise TimeoutError('Ajax Spider did not finish within its configured duration.')
 
 
+# Client Spider 0.35.0 reports progress 100 for a normal end, its own time limit
+# and a stop request alike. Its global counters tell those outcomes apart.
+_CLIENT_SPIDER_COUNTERS = {
+    'started': 'stats.client.spider.started',
+    'finished': 'stats.client.spider.task.finished',
+    'time_limit': 'stats.client.spider.event.max.time',
+}
+# A local statistics read is brief. Keep it close to the run budget like a stop request.
+_CLIENT_SPIDER_STATS_SECONDS = 5
+
+
+def _client_spider_counters(zap):
+    try:
+        with _spider_control_timeout(_CLIENT_SPIDER_STATS_SECONDS):
+            raw = zap.stats.stats(keyprefix='stats.client.spider')
+    except Exception as err:
+        logging.debug('Could not read the Client Spider statistics: %s', err)
+        return None
+    if isinstance(raw, dict) and list(raw) == ['stats'] and isinstance(raw['stats'], dict):
+        raw = raw['stats']
+    if not isinstance(raw, dict):
+        return None
+    counters = {}
+    for name, key in _CLIENT_SPIDER_COUNTERS.items():
+        value = str(raw.get(key, 0))
+        if not re.fullmatch(r'[0-9]{1,18}', value):
+            return None
+        counters[name] = int(value)
+    return counters
+
+
+def _client_spider_outcome(before, after):
+    if before is None or after is None:
+        return 'unknown'
+    delta = {name: after[name] - before[name] for name in _CLIENT_SPIDER_COUNTERS}
+    if delta['started'] < 1:
+        return 'unknown'
+    if delta['finished'] < 1:
+        return 'browser_failed'
+    if delta['time_limit'] > 0:
+        return 'time_limit'
+    return 'completed'
+
+
 @hook(wrap=True)
 def zap_client_spider(zap, target, max_time):
+    before = _client_spider_counters(zap)
     if max_time:
         with _spider_control_timeout(_SPIDER_CONTROL_SECONDS):
             result = zap.clientSpider.set_option_max_duration(str(max_time))
@@ -1112,7 +1174,17 @@ def zap_client_spider(zap, target, max_time):
             spider_scan_id = zap.clientSpider.scan(url=target, contextname=context_name)
     if not str(spider_scan_id).isdigit():
         raise_scan_not_started()
-    _wait_for_spider(zap.clientSpider, spider_scan_id, 'Client Spider', max_time or None)
+    at_budget = _wait_for_spider(zap.clientSpider, spider_scan_id, 'Client Spider', max_time or None)
+    outcome = _client_spider_outcome(before, _client_spider_counters(zap))
+    if outcome == 'browser_failed':
+        raise IOError('Client Spider did not complete a browser task. Check that its browser can start.')
+    if at_budget and outcome == 'completed':
+        outcome = 'time_limit'
+    if outcome == 'time_limit' or at_budget:
+        logging.warning('Client Spider stopped at its time limit before finishing. Browser coverage is incomplete.')
+    if outcome == 'unknown':
+        logging.warning('Client Spider run health is unknown because its statistics are unavailable.')
+    return outcome
 
 
 @hook(wrap=True)
@@ -1414,11 +1486,17 @@ def get_af_spiderAjax(target, mins):
         }
 
 def get_af_spiderClient(target, mins):
+    # These checks read ZAP's default in-memory statistics. A fresh plan starts them at zero.
     return {
         'type': 'spiderClient',
         'parameters': {
             'url': target,
-            'maxDuration': mins}
+            'maxDuration': mins},
+        'tests': [
+            {'name': 'Client Spider browser completed a task', 'type': 'stats',
+             'statistic': _CLIENT_SPIDER_COUNTERS['finished'], 'operator': '>=', 'value': 1, 'onFail': 'error'},
+            {'name': 'Client Spider finished before its time limit', 'type': 'stats',
+             'statistic': _CLIENT_SPIDER_COUNTERS['time_limit'], 'operator': '==', 'value': 0, 'onFail': 'warn'}]
         }
 
 def get_af_report(template, dir, file, title, description):

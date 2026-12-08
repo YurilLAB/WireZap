@@ -12,16 +12,20 @@ import zap_common
 
 
 class TestSpiderPolling(unittest.TestCase):
-    def run_spider(self, engine_name, states, *, minutes=0, cancel_stop=False):
+    def run_spider(self, engine_name, states, *, minutes=0, cancel_stop=False, stats=None):
         self.engine = Mock()
         self.engine.option_max_duration = str(minutes)
         self.engine.set_option_max_duration.return_value = "OK"
         self.engine.scan.return_value = "7"
         self.engine.status.side_effect = states
+        self.engine.stop.return_value = "OK"
         if cancel_stop:
             self.engine.stop.side_effect = OSError("control unavailable")
         zap = Mock()
         setattr(zap, engine_name, self.engine)
+        if stats is not None:
+            zap.stats.stats.side_effect = stats
+        self.zap = zap
         self.elapsed = 0
 
         def advance(seconds):
@@ -32,9 +36,9 @@ class TestSpiderPolling(unittest.TestCase):
         with patch.object(zap_common.time, "monotonic", side_effect=lambda: self.elapsed), \
                 patch.object(zap_common.time, "sleep", side_effect=advance):
             if engine_name == "spider":
-                zap_common.zap_spider(zap, "http://fixture.invalid/")
+                self.result = zap_common.zap_spider(zap, "http://fixture.invalid/")
             else:
-                zap_common.zap_client_spider(zap, "http://fixture.invalid/", minutes)
+                self.result = zap_common.zap_client_spider(zap, "http://fixture.invalid/", minutes)
 
     def test_passive_native_ajax_polls_only_the_status_even_with_debug_logging(self):
         for debug in (False, True):
@@ -174,12 +178,35 @@ class TestSpiderPolling(unittest.TestCase):
                 self.assertEqual(self.elapsed, 15)
                 self.engine.stop.assert_not_called()
 
-    def test_stuck_engine_with_budget_is_stopped_once(self):
+    def test_run_still_going_at_its_budget_is_stopped_once_as_a_time_limit(self):
+        # The add-ons time their own limits from a later start, so the budget can end the run here.
         for name in ("spider", "clientSpider"):
-            with self.subTest(name=name), self.assertRaises(TimeoutError):
-                self.run_spider(name, ["47"] * 100, minutes=1)
+            with self.subTest(name=name), self.assertLogs(level="WARNING") as logs:
+                self.run_spider(name, ["47"] * 100, minutes=1,
+                                stats=[self.client_stats(0, 0, 0), self.client_stats(1, 3, 0)])
             self.assertEqual(self.elapsed, 60)
             self.engine.stop.assert_called_once_with("7")
+            self.assertEqual(len(logs.output), 1)
+            self.assertIn("stopped at its time limit before finishing", logs.output[0])
+            self.assertEqual(self.result, "time_limit" if name == "clientSpider" else None)
+
+    def test_only_a_timeout_after_the_budget_counts_as_a_time_limit(self):
+        for name in ("spider", "clientSpider"):
+            for stalls_at, raised in ((30, TimeoutError), (60, None)):
+                def status(_):
+                    if self.elapsed >= stalls_at:
+                        raise TimeoutError("Timed out waiting for the spider control API.")
+                    return "47"
+
+                with self.subTest(name=name, stalls_at=stalls_at):
+                    stats = [self.client_stats(0, 0, 0), self.client_stats(1, 3, 0)]
+                    if raised:
+                        with self.assertRaises(raised):
+                            self.run_spider(name, status, minutes=1, stats=stats)
+                    else:
+                        self.run_spider(name, status, minutes=1, stats=stats)
+                        self.assertEqual(self.result, "time_limit" if name == "clientSpider" else None)
+                    self.engine.stop.assert_called_once_with("7")
 
     def test_final_sample_at_the_budget_can_finish_without_a_stop(self):
         for name in ("spider", "clientSpider"):
@@ -188,10 +215,14 @@ class TestSpiderPolling(unittest.TestCase):
                                   wraps=zap_common._spider_control_timeout) as watchdog:
                     self.run_spider(name, ["37"] * 11 + ["100"], minutes=1)
                 self.assertEqual(self.elapsed, 60)
-                self.assertEqual(watchdog.call_args.args, (1,))
+                timeouts = [watch.args[0] for watch in watchdog.call_args_list]
+                if name == "clientSpider":
+                    # Run health statistics are read after the final sample with a short bound.
+                    self.assertEqual(timeouts.pop(), zap_common._CLIENT_SPIDER_STATS_SECONDS)
+                self.assertEqual(timeouts[-1], 1)
                 self.engine.stop.assert_not_called()
 
-    def test_late_terminal_reply_is_not_accepted(self):
+    def test_late_terminal_reply_is_not_accepted_as_a_normal_end(self):
         for name in ("spider", "clientSpider"):
             with self.subTest(name=name):
                 def late_status():
@@ -200,9 +231,12 @@ class TestSpiderPolling(unittest.TestCase):
                     self.elapsed += 10
                     yield "100"
 
-                with self.assertRaises(TimeoutError):
-                    self.run_spider(name, late_status(), minutes=1)
+                with self.assertLogs(level="WARNING") as logs:
+                    self.run_spider(name, late_status(), minutes=1,
+                                    stats=[self.client_stats(0, 0, 0), self.client_stats(1, 3, 0)])
                 self.engine.stop.assert_called_once_with("7")
+                self.assertIn("stopped at its time limit", logs.output[-1])
+                self.assertEqual(self.result, "time_limit" if name == "clientSpider" else None)
 
     @unittest.skipUnless(hasattr(signal, "setitimer"), "requires POSIX interval timers")
     def test_unacknowledged_start_is_bounded_and_never_retried_or_stopped(self):
@@ -239,6 +273,68 @@ class TestSpiderPolling(unittest.TestCase):
             zap_common.zap_client_spider(Mock(clientSpider=engine), "http://fixture.invalid/", 1)
         engine.scan.assert_not_called()
         engine.stop.assert_not_called()
+
+    @staticmethod
+    def client_stats(started, finished, time_limit, *, wrapped=False):
+        counters = {"stats.client.spider.started": started, "stats.client.spider.task.finished": finished,
+                    "stats.client.spider.event.max.time": time_limit, "stats.client.spider.task.failed": "9"}
+        return {"stats": counters} if wrapped else counters
+
+    def test_client_spider_outcome_comes_from_its_counters_not_its_progress(self):
+        before = self.client_stats(0, 0, 0)
+        cases = (
+            ("completed", self.client_stats(1, 4, 0), None),
+            ("time_limit", self.client_stats(1, 4, 1), "stopped at its time limit"),
+            ("unknown", self.client_stats(0, 0, 0), "run health is unknown"),
+        )
+        for expected, after, warning in cases:
+            with self.subTest(outcome=expected), self.assertLogs(level="DEBUG") as logs:
+                self.run_spider("clientSpider", ["50", "100"], minutes=1, stats=[before, after])
+                self.assertEqual(self.result, expected)
+                self.engine.stop.assert_not_called()
+                warnings = [line for line in logs.output if line.startswith("WARNING:")]
+                self.assertEqual([warning in line for line in warnings], [True] if warning else [])
+
+    def test_client_spider_without_a_finished_browser_task_fails(self):
+        # A time limit cannot hide a browser that never completed a task.
+        for after in (self.client_stats(1, 0, 0), self.client_stats(1, 0, 1)):
+            with self.subTest(after=after), \
+                    self.assertRaisesRegex(IOError, "did not complete a browser task"):
+                self.run_spider("clientSpider", ["100"], minutes=1, stats=[self.client_stats(0, 0, 0), after])
+            self.engine.stop.assert_not_called()
+        with self.assertRaisesRegex(IOError, "did not complete a browser task"):
+            self.run_spider("clientSpider", ["47"] * 100, minutes=1,
+                            stats=[self.client_stats(0, 0, 0), self.client_stats(1, 0, 0)])
+        self.engine.stop.assert_called_once_with("7")
+
+    def test_time_limit_with_unreadable_counters_reports_both(self):
+        with self.assertLogs(level="WARNING") as logs:
+            self.run_spider("clientSpider", ["47"] * 100, minutes=1, stats=[OSError("control unavailable")] * 2)
+        self.assertEqual(self.result, "unknown")
+        self.assertEqual(len(logs.output), 2)
+        self.assertIn("stopped at its time limit", logs.output[0])
+        self.assertIn("run health is unknown", logs.output[1])
+
+    def test_client_spider_counters_are_measured_for_this_run_only(self):
+        # Counters are global. An earlier run's time limit or tasks cannot decide this run.
+        earlier = self.client_stats(2, 5, 1)
+        self.run_spider("clientSpider", ["100"], minutes=1,
+                        stats=[earlier, self.client_stats("3", "7", "1", wrapped=True)])
+        self.assertEqual(self.result, "completed")
+        with self.assertRaisesRegex(IOError, "did not complete a browser task"):
+            self.run_spider("clientSpider", ["100"], minutes=1, stats=[earlier, self.client_stats(3, 5, 2)])
+
+    def test_unreadable_client_spider_counters_leave_the_outcome_unknown(self):
+        good = self.client_stats(0, 0, 0)
+        for before, after in ((OSError("control unavailable"), self.client_stats(1, 1, 0)),
+                              (good, ["not", "a", "map"]), (good, self.client_stats(1, "-1", 0)),
+                              (good, self.client_stats(1, 1, "1e3")), (good, {"stats": "Does Not Exist"})):
+            with self.subTest(before=before, after=after), self.assertLogs(level="WARNING") as logs:
+                self.run_spider("clientSpider", ["100"], minutes=1, stats=[before, after])
+                self.assertEqual(self.result, "unknown")
+                self.engine.stop.assert_not_called()
+            self.assertIn("run health is unknown", logs.output[-1])
+            self.zap.stats.stats.assert_called_with(keyprefix="stats.client.spider")
 
     def test_invalid_budget_stops_an_active_run(self):
         for name in ("spider", "clientSpider"):

@@ -19,6 +19,19 @@ jobs:
 - parameters:
     maxDuration: 1
     url: https://example.com/
+  tests:
+  - name: Client Spider browser completed a task
+    onFail: error
+    operator: '>='
+    statistic: stats.client.spider.task.finished
+    type: stats
+    value: 1
+  - name: Client Spider finished before its time limit
+    onFail: warn
+    operator: ==
+    statistic: stats.client.spider.event.max.time
+    type: stats
+    value: 0
   type: spiderClient
 - parameters:
     maxDuration: 0
