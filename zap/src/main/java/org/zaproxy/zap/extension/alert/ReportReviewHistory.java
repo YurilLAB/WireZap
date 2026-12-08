@@ -101,8 +101,9 @@ final class ReportReviewHistory {
         checkOpen();
         Entry entry = undo.pop();
         chars -= entry.text().chars();
-        passages.pollLast();
+        wipe(passages.pollLast());
         Step step = open(entry);
+        wipe(entry);
         redo.push(entry(current, entry.start(), entry.end(), step.passage()));
         return step;
     }
@@ -116,6 +117,7 @@ final class ReportReviewHistory {
         Entry entry = redo.pop();
         chars -= entry.text().chars();
         Step step = open(entry);
+        wipe(entry);
         undo.push(entry(current, entry.start(), entry.end(), step.passage()));
         passages.addLast(seal(step.passage()));
         trim();

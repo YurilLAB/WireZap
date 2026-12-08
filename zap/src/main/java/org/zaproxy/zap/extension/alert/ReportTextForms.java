@@ -29,6 +29,7 @@ import java.util.List;
  * full-width and other compatibility characters, JSON string escapes, URL percent-encoding and HTML
  * character references (also applied twice or three times), whitespace or a line break inside the
  * value, and Base64 text that encodes it. Each form is reported as a range of the original text.
+ * The text is searched as written and after each decoding pass.
  *
  * <p>Every step runs in time linear in the text length: escapes are decoded in a fixed number of
  * passes that each look ahead a bounded distance, each code point folds on its own, Base64 runs are
@@ -62,16 +63,31 @@ final class ReportTextForms {
 
     private final Folding folding = new Folding();
     private final Points decoded;
-    // Whitespace runs fold to one space, or disappear where they contain a line break, so a value
-    // that wraps onto the next line is also found.
-    private final Points spaced;
-    private final Points joined;
-    private Points base64;
+    // The text before decoding and after each decoding pass that changed it. Whitespace runs fold
+    // to one space, or disappear where they contain a line break, so a value that wraps onto the
+    // next line is also found. A later pass can join a value with the escape before it, as in
+    // %2&#50; that becomes %22 and then a quotation mark, so every pass is searched.
+    private final List<Points> spaced = new ArrayList<>();
+    private final List<Points> joined = new ArrayList<>();
+    private List<Points> base64;
 
     private ReportTextForms(String source) {
-        decoded = decode(Points.of(source));
-        spaced = fold(decoded, false);
-        joined = fold(decoded, true);
+        decoded = levels(Points.of(source), spaced, joined);
+    }
+
+    /** Folds the text and each decoding of it, and returns the last decoding. */
+    private Points levels(Points text, List<Points> spaced, List<Points> joined) {
+        for (int pass = 0; ; pass++) {
+            spaced.add(fold(text, false));
+            if (joined != null) {
+                joined.add(fold(text, true));
+            }
+            Points next = pass < DECODE_PASSES ? decodeOnce(text) : text;
+            if (next == text) {
+                return text;
+            }
+            text = next;
+        }
     }
 
     /** Prepares {@code source} for searches of several passages. */
@@ -87,9 +103,10 @@ final class ReportTextForms {
     /**
      * Returns the ranges of {@code source} whose decoded, folded text equals that of {@code
      * passage}, as {@code [start0, end0, start1, end1, ...]} sorted by start. Exact occurrences are
-     * included. Ranges can overlap. A range never splits a code point or an escape, and an accent
-     * that follows a form belongs to it. For text inside Base64, the range covers the Base64
-     * characters that hold any bit of the passage.
+     * included. Ranges can overlap. A range never splits a code point, and an accent that follows a
+     * form belongs to it. A form found after decoding covers whole escapes. One found in the text
+     * as written can lie inside an escape, as an exact occurrence can. For text inside Base64, the
+     * range covers the Base64 characters that hold any bit of the passage.
      */
     static int[] find(String source, String passage) {
         return in(source).find(passage);
@@ -98,11 +115,18 @@ final class ReportTextForms {
     int[] find(String passage) {
         Points text = decode(Points.of(passage));
         int[] pattern = pattern(text, false);
+        int[] joinedPattern = pattern(text, true);
         var found = new Ranges();
-        search(spaced, pattern, found);
-        search(joined, pattern(text, true), found);
+        for (Points level : spaced) {
+            search(level, pattern, found);
+        }
+        for (Points level : joined) {
+            search(level, joinedPattern, found);
+        }
         if (pattern.length >= MIN_BASE64_POINTS) {
-            search(base64(), pattern, found);
+            for (Points level : base64()) {
+                search(level, pattern, found);
+            }
         }
         return found.sorted();
     }
@@ -465,7 +489,7 @@ final class ReportTextForms {
             long escape = escape(text.points, text.length, i);
             if (escape < 0) {
                 if (result != null) {
-                    result.add(text.points[i], text.from[i], text.to[i]);
+                    addDecoded(result, text.points[i], text.from[i], text.to[i]);
                 }
                 i++;
                 continue;
@@ -473,14 +497,33 @@ final class ReportTextForms {
             if (result == null) {
                 result = new Points(text.length);
                 for (int k = 0; k < i; k++) {
-                    result.add(text.points[k], text.from[k], text.to[k]);
+                    addDecoded(result, text.points[k], text.from[k], text.to[k]);
                 }
             }
             int end = (int) (escape >>> 32);
-            result.add((int) escape, text.from[i], text.to[end - 1]);
+            addDecoded(result, (int) escape, text.from[i], text.to[end - 1]);
             i = end;
         }
         return result == null ? text : result;
+    }
+
+    /**
+     * Adds a decoded code point. The halves of a surrogate pair, each written as a JSON escape, are
+     * decoded in different passes when another escape hides one of them, so a low surrogate after a
+     * high one completes the pair.
+     */
+    private static void addDecoded(Points result, int point, int start, int end) {
+        int last = result.length - 1;
+        if (last >= 0
+                && point >= Character.MIN_LOW_SURROGATE
+                && point <= Character.MAX_LOW_SURROGATE
+                && result.points[last] >= Character.MIN_HIGH_SURROGATE
+                && result.points[last] <= Character.MAX_HIGH_SURROGATE) {
+            result.points[last] = Character.toCodePoint((char) result.points[last], (char) point);
+            result.to[last] = end;
+            return;
+        }
+        result.add(point, start, end);
     }
 
     /** Decodes the escape at {@code i}, with its end index in the high bits, or returns -1. */
@@ -655,9 +698,11 @@ final class ReportTextForms {
      * breaks inside a run are skipped, and escapes were decoded first, so {@code \/} or {@code %2B}
      * count as Base64 characters. Only stretches of valid, printable UTF-8 long enough to hold a
      * passage are kept, which leaves out most of the noise that the other alignments decode to.
-     * Escapes in the decoded text, as in a JSON Web Token, are then decoded too.
+     * Escapes in the decoded text, as in a JSON Web Token, are then decoded too. The text before
+     * each decoding pass is searched as well: bytes decoded from Base64 characters that precede the
+     * value can end in a backslash, which would otherwise join the value's first letter.
      */
-    private Points base64() {
+    private List<Points> base64() {
         if (base64 != null) {
             return base64;
         }
@@ -684,7 +729,8 @@ final class ReportTextForms {
                 }
             }
         }
-        base64 = fold(decode(stretches.out), false);
+        base64 = new ArrayList<>();
+        levels(stretches.out, base64, null);
         return base64;
     }
 

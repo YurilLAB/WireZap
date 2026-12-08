@@ -111,6 +111,20 @@ class ReportTextRedactionUnitTest {
     }
 
     @Test
+    void includingOtherFormsAlsoRemovesFormsThatAnExactMatchOnlyPartlyCovers() {
+        // The upper-case form shares its last character with the exact match.
+        String source = "A1B2C3D4a1b2c3d4a";
+        var found = ReportTextRedaction.occurrences(source, 8, 17);
+        assertEquals(1, found.exactCount());
+        assertEquals("[REDACTED]", ReportTextRedaction.redact(source, found.allForms()));
+        // The literal 1 inside &#51; cuts through %&#51;&#49;, which decodes to %31 and then 1.
+        source = "1 %&#51;&#49;";
+        found = ReportTextRedaction.occurrences(source, 0, 1);
+        assertArrayEquals(new int[] {0, 1, 6, 7}, found.exact());
+        assertEquals("[REDACTED] [REDACTED]", ReportTextRedaction.redact(source, found.allForms()));
+    }
+
+    @Test
     void redactsSortedRangesAndMergesTouchingOnes() {
         assertEquals(
                 "[REDACTED] c [REDACTED]",

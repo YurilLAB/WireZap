@@ -58,8 +58,10 @@ final class ReportTextRedaction {
      * @param exact every exact, case-sensitive occurrence of the passage, the selection included.
      * @param similar other forms of the passage that no exact occurrence overlaps, such as another
      *     letter case or an escaped form.
+     * @param forms every other form of the passage, also those that an exact occurrence only partly
+     *     overlaps, such as an escape that a literal match cuts through.
      */
-    record Occurrences(String passage, int[] selection, int[] exact, int[] similar) {
+    record Occurrences(String passage, int[] selection, int[] exact, int[] similar, int[] forms) {
 
         int exactCount() {
             return exact.length / 2;
@@ -74,16 +76,19 @@ final class ReportTextRedaction {
             return countOutside(exact, selection) + countOutside(similar, selection);
         }
 
-        /** Both exact occurrences and other forms, sorted by start. */
+        /**
+         * Exact occurrences and every other form, sorted by start. A form that an exact occurrence
+         * only partly overlaps is included too, so no part of it stays visible.
+         */
         int[] allForms() {
-            var merged = new int[exact.length + similar.length];
+            var merged = new int[exact.length + forms.length];
             int e = 0;
             int s = 0;
             for (int i = 0; i < merged.length; i += 2) {
                 int[] next =
-                        s == similar.length || (e < exact.length && exact[e] <= similar[s])
+                        s == forms.length || (e < exact.length && exact[e] <= forms[s])
                                 ? exact
-                                : similar;
+                                : forms;
                 int offset = next == exact ? e : s;
                 merged[i] = next[offset];
                 merged[i + 1] = next[offset + 1];
@@ -115,14 +120,15 @@ final class ReportTextRedaction {
         String passage = source.substring(start, end);
         int[] exact = exactMatches(source, passage);
         int[] similar = new int[0];
+        int[] forms = new int[0];
         if (ReportTextForms.searchable(passage)) {
-            // A form that overlaps an exact occurrence disappears with it.
+            // A form that overlaps an exact occurrence is not counted again.
             var covered = new BitSet(source.length());
             for (int i = 0; i < exact.length; i += 2) {
                 covered.set(
                         boundaries.previousSetBit(exact[i]), boundaries.nextSetBit(exact[i + 1]));
             }
-            int[] forms = ReportTextForms.find(source, passage);
+            forms = ReportTextForms.find(source, passage);
             similar = new int[forms.length];
             int count = 0;
             for (int i = 0; i < forms.length; i += 2) {
@@ -134,7 +140,7 @@ final class ReportTextRedaction {
             }
             similar = Arrays.copyOf(similar, count);
         }
-        return new Occurrences(passage, new int[] {start, end}, exact, similar);
+        return new Occurrences(passage, new int[] {start, end}, exact, similar, forms);
     }
 
     /** Replaces each range, sorted by start, and any grapheme it splits. Touching ranges merge. */

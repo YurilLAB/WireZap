@@ -19,6 +19,7 @@
  */
 package org.zaproxy.zap.extension.alert;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -163,6 +165,22 @@ class ReportTextFormsUnitTest {
         assertEquals(List.of(), forms("Ym9iOng=", "bob"));
         assertEquals(List.of("Ym9iOng"), forms("Ym9iOng=", "bob:x"));
         assertEquals(List.of(), forms("The quick brown fox jumps over the lazy dog", "rowan"));
+    }
+
+    @Test
+    void findsFormsThatALaterDecodingPassWouldHide() {
+        // %4&#49;bc decodes to %41bc and then to Abc. The value 1bc is visible in between.
+        assertEquals(List.of("&#49;bc"), forms("id=%4&#49;bc", "1bc"));
+        assertEquals(List.of("2", "&#50;"), forms("%2&#50;", "2"));
+        // The halves of an escaped surrogate pair that are decoded in different passes.
+        assertEquals(List.of("\\uD83D%5CuDD12 key"), forms("x \\uD83D%5CuDD12 key", "🔒 key"));
+    }
+
+    @Test
+    void findsBase64TextAfterNoiseThatEndsInABackslash() {
+        // The byte before the value decodes to a backslash, which would read \n as a line break.
+        String encoded = Base64.getEncoder().encodeToString("\\nina@example.org".getBytes(UTF_8));
+        assertEquals(List.of(encoded.substring(1, 23)), forms(encoded, "nina@example.org"));
     }
 
     @Test

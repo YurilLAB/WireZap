@@ -20,6 +20,7 @@
 package org.zaproxy.zap.extension.alert;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
@@ -135,21 +136,65 @@ final class ReportSensitiveText {
         tokens(text, found);
         emails(text, found);
         ipAddresses(text, found);
-        // Prefer the earliest and then the longest finding, and drop what it already covers. The
-        // sort is stable, so equal ranges keep the order above.
+        // Prefer the earliest and then the longest finding, and drop what it already covers. A
+        // finding that only starts inside it keeps the rest, as a private key whose first line
+        // ends a Cookie header does. The sort is stable, so equal ranges keep the order above.
         found.sort(
                 Comparator.comparingInt(Finding::start)
                         .thenComparing(Comparator.comparingInt(Finding::end).reversed()));
+        int[] markers = markers(text);
         var result = new ArrayList<Finding>();
         int coveredEnd = 0;
         for (var finding : found) {
-            if (finding.start() >= coveredEnd
-                    && !text.substring(finding.start(), finding.end()).contains(MARKER)) {
-                result.add(finding);
-                coveredEnd = finding.end();
+            int start = Math.max(finding.start(), coveredEnd);
+            if (start > finding.start() && start < finding.end()) {
+                // Skip the line break that usually ends the earlier finding.
+                while (start < finding.end() && Character.isWhitespace(text.charAt(start))) {
+                    start++;
+                }
             }
+            if (start >= finding.end()
+                    || containsMarker(markers, start, finding.end())
+                    || (start > finding.start() && !hasLetterOrDigit(text, start, finding.end()))) {
+                continue;
+            }
+            result.add(
+                    start == finding.start()
+                            ? finding
+                            : new Finding(start, finding.end(), finding.kind()));
+            coveredEnd = finding.end();
         }
         return result;
+    }
+
+    /** The start of each redaction marker in the text, in order. */
+    private static int[] markers(String text) {
+        var starts = new int[16];
+        int count = 0;
+        for (int i = text.indexOf(MARKER); i >= 0; i = text.indexOf(MARKER, i + 1)) {
+            if (count == starts.length) {
+                starts = Arrays.copyOf(starts, count * 2);
+            }
+            starts[count++] = i;
+        }
+        return Arrays.copyOf(starts, count);
+    }
+
+    private static boolean containsMarker(int[] markers, int start, int end) {
+        int index = Arrays.binarySearch(markers, start);
+        int next = index >= 0 ? index : -index - 1;
+        return next < markers.length && markers[next] + MARKER.length() <= end;
+    }
+
+    private static boolean hasLetterOrDigit(String text, int start, int end) {
+        for (int i = start; i < end; ) {
+            int point = text.codePointAt(i);
+            if (Character.isLetterOrDigit(point)) {
+                return true;
+            }
+            i += Character.charCount(point);
+        }
+        return false;
     }
 
     private static void privateKeys(String text, List<Finding> found) {
@@ -286,6 +331,22 @@ final class ReportSensitiveText {
         return isAsciiLetterOrDigit(c) || "._%+-".indexOf(c) >= 0;
     }
 
+    /**
+     * True if a URL escape of a character that cannot be part of an address ends at {@code end}, as
+     * {@code %3D} does in {@code u%3Dbob%40example.org}, so the address starts after it.
+     */
+    private static boolean encodedDelimiterBefore(String text, int end, int limit) {
+        if (end - 3 < limit || text.charAt(end - 3) != '%') {
+            return false;
+        }
+        int high = Character.digit(text.charAt(end - 2), 16);
+        int low = Character.digit(text.charAt(end - 1), 16);
+        if (high < 0 || low < 0 || text.charAt(end - 2) > 'f' || text.charAt(end - 1) > 'f') {
+            return false;
+        }
+        return !localChar((char) (high << 4 | low));
+    }
+
     private static boolean domainChar(char c) {
         return isAsciiLetterOrDigit(c) || c == '.' || c == '-';
     }
@@ -303,7 +364,9 @@ final class ReportSensitiveText {
                 continue;
             }
             int start = i;
-            while (start > previousEnd && localChar(text.charAt(start - 1))) {
+            while (start > previousEnd
+                    && localChar(text.charAt(start - 1))
+                    && !encodedDelimiterBefore(text, start, previousEnd)) {
                 start--;
             }
             while (start < i && text.charAt(start) == '.') {
@@ -506,6 +569,13 @@ final class ReportSensitiveText {
 
     private static int trimEnd(String text, int start, int end) {
         while (end > start && Character.isWhitespace(text.charAt(end - 1))) {
+            end--;
+        }
+        // A value cut at its length limit keeps a surrogate pair whole.
+        if (end > start
+                && end < text.length()
+                && Character.isHighSurrogate(text.charAt(end - 1))
+                && Character.isLowSurrogate(text.charAt(end))) {
             end--;
         }
         return end;

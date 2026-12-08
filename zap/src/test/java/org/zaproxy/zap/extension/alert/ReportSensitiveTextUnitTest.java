@@ -101,6 +101,16 @@ class ReportSensitiveTextUnitTest {
     }
 
     @Test
+    void startsAnEmailAddressAfterAnEncodedDelimiter() {
+        assertEquals(
+                List.of(
+                        "EMAIL: bob%40example.org",
+                        "EMAIL: ann@example.org", "EMAIL: u%2Bbob%40example.org"),
+                found("?u%3Dbob%40example.org&a%2fann@example.org&v=u%2Bbob%40example.org"));
+        assertEquals(List.of(), found("x%3D%40example.org"));
+    }
+
+    @Test
     void findsIpAddressesButNotVersionsTimesOrLoopback() {
         assertEquals(
                 List.of(
@@ -160,6 +170,23 @@ class ReportSensitiveTextUnitTest {
         assertEquals(List.of("PRIVATE_KEY: " + key), found("before\n" + key + "\nafter"));
         assertEquals(
                 List.of(), found("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"));
+    }
+
+    @Test
+    void keepsTheRestOfAFindingThatStartsInsideAnEarlierOne() {
+        // The Cookie value runs to the end of its line, which is the key's first line.
+        assertEquals(
+                List.of(
+                        "COOKIE: sid=abc123 | -----BEGIN PRIVATE KEY-----",
+                        "PRIVATE_KEY: MIIBOgIBAAJBAK\n-----END PRIVATE KEY-----"),
+                found(
+                        "Set-Cookie: sid=abc123 | -----BEGIN PRIVATE KEY-----\nMIIBOgIBAAJBAK\n"
+                                + "-----END PRIVATE KEY-----"));
+        // What remains must hold a letter or digit, and no redaction.
+        assertEquals(
+                List.of("COOKIE: a=1 -----BEGIN PRIVATE KEY-----"),
+                found(
+                        "Cookie: a=1 -----BEGIN PRIVATE KEY-----\n[REDACTED]\n-----END PRIVATE KEY-----"));
     }
 
     @Test
