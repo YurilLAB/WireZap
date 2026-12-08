@@ -708,9 +708,9 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
         var choice = findOptionPane().using(robot());
         choice.requireMessage(
                 "The selection also appears in other forms.\nExact matches: 2\nOther forms: 1\n"
-                        + "Other forms differ in letter case, use JSON, URL or HTML escapes, or"
-                        + " continue on the next line. Replace only the exact matches, or include"
-                        + " the other forms?");
+                        + "Other forms differ in letter case, accents or character width, use JSON,"
+                        + " URL, HTML or Base64 encoding, or continue on the next line. Replace"
+                        + " only the exact matches, or include the other forms?");
         choice.button(withText("Exact Matches Only")).click();
         awaitReviewedText("Owner: [REDACTED]\nReviewer: ROWAN\nBackup: [REDACTED]\n");
         awaitStatus(

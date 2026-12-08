@@ -24,6 +24,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -94,6 +95,16 @@ final class ReportSensitiveText {
                             + "|[rs]k_(?:live|test)_[A-Za-z0-9]{16,}+"
                             + "|AIza[\\w-]{35}"
                             + "|glpat-[\\w-]{20,}+");
+
+    // A dotted quad after one of these words, or after a word that ends in "version", is a version
+    // number. So is one after a product whose four-part versions appear in reports.
+    private static final Set<String> VERSION_WORDS =
+            Set.of("v", "ver", "version", "build", "release", "rev", "revision", "firmware");
+    private static final Set<String> PRODUCTS =
+            Set.of("wirezap", "zap", "chrome", "chromium", "firefox");
+    private static final String VERSION_SEPARATORS = " \t\"'=:>(.\\";
+    private static final int MAX_VERSION_SEPARATORS = 8;
+    private static final int MAX_WORD = 64;
 
     private ReportSensitiveText() {}
 
@@ -360,20 +371,69 @@ final class ReportSensitiveText {
             boolean colon = candidate.indexOf(':') >= 0;
             boolean dot = candidate.indexOf('.') >= 0;
             if (dot && !colon && isIpv4(candidate)) {
-                found.add(new Finding(start, end, Kind.IP_ADDRESS));
+                if (!isVersion(text, start)) {
+                    found.add(new Finding(start, end, Kind.IP_ADDRESS));
+                }
             } else if (colon && !dot && isIpv6(candidate)) {
                 found.add(new Finding(start, end, Kind.IP_ADDRESS));
             } else if (colon && dot) {
                 // An IPv4 address with a port, or after an IPv6 prefix such as ::ffff:.
                 int offset = start;
                 for (String part : candidate.split(":", -1)) {
-                    if (isIpv4(part)) {
+                    if (isIpv4(part) && !isVersion(text, offset)) {
                         found.add(new Finding(offset, offset + part.length(), Kind.IP_ADDRESS));
                     }
                     offset += part.length() + 1;
                 }
             }
         }
+    }
+
+    /**
+     * True if the dotted quad at {@code start} reads as a version number: it follows a version word
+     * or a known product, perhaps after quotes, spaces, a colon or an equals sign, as in {@code
+     * version 1.2.3.4} or {@code "appVersion":"10.0.0.1"}, or it follows a product token, as in
+     * {@code Chrome/120.0.0.0} in a User-Agent or Server header. Any other word, such as Server or
+     * Host, leaves the quad an address. Only a bounded stretch before the quad is read.
+     */
+    private static boolean isVersion(String text, int start) {
+        if (start > 0 && text.charAt(start - 1) == '/') {
+            return isProductToken(text, start - 1);
+        }
+        int end = start;
+        while (end > 0
+                && start - end < MAX_VERSION_SEPARATORS
+                && VERSION_SEPARATORS.indexOf(text.charAt(end - 1)) >= 0) {
+            end--;
+        }
+        int word = end;
+        while (word > 0 && end - word < MAX_WORD && isNameChar(text.charAt(word - 1))) {
+            word--;
+        }
+        String name = text.substring(word, end).toLowerCase(Locale.ROOT);
+        return VERSION_WORDS.contains(name) || name.endsWith("version") || PRODUCTS.contains(name);
+    }
+
+    /**
+     * True if a product name, such as {@code Chrome} or {@code Microsoft-IIS}, ends at {@code
+     * slash} and starts a value, unlike a URL path segment or a host name.
+     */
+    private static boolean isProductToken(String text, int slash) {
+        int token = slash;
+        while (token > 0 && slash - token < MAX_WORD && isNameChar(text.charAt(token - 1))) {
+            token--;
+        }
+        return token < slash
+                && isAsciiLetter(text.charAt(token))
+                && (token == 0 || " \t(,;\"'[".indexOf(text.charAt(token - 1)) >= 0);
+    }
+
+    private static boolean isNameChar(char c) {
+        return isAsciiLetterOrDigit(c) || c == '-' || c == '_';
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
     }
 
     private static boolean isWordChar(char c) {

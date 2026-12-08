@@ -77,6 +77,27 @@ class ReportTextRedactionUnitTest {
     }
 
     @Test
+    void redactsAccentedWideAndBase64FormsAsWholeGraphemes() {
+        String source = "Jose, JOSÉ, JOSE\u0301, Ｊｏｓｅ, JOSE\u093C, Jos%C3%A9, Basic Sm9zZTpwdw==";
+        var found = ReportTextRedaction.occurrences(source, 0, 4);
+        assertEquals(1, found.exactCount());
+        assertEquals(6, found.similarCount());
+        // The combining accent belongs to the form it follows.
+        int decomposed = source.indexOf("JOSE\u0301");
+        assertArrayEquals(new int[] {decomposed, decomposed + 5}, slice(found.similar(), 1));
+        // The Devanagari nukta is not an accent, so the form ends before it, and the redaction
+        // takes the whole grapheme.
+        assertEquals(
+                "[REDACTED], [REDACTED], [REDACTED], [REDACTED], [REDACTED], [REDACTED],"
+                        + " Basic [REDACTED]pwdw==",
+                ReportTextRedaction.redact(source, found.allForms()));
+    }
+
+    private static int[] slice(int[] ranges, int index) {
+        return new int[] {ranges[index * 2], ranges[index * 2 + 1]};
+    }
+
+    @Test
     void ignoresFormsThatAnExactMatchAlreadyCovers() {
         // "Aa" overlaps the exact match and disappears with it.
         var found = ReportTextRedaction.occurrences("Aaa", 1, 3);

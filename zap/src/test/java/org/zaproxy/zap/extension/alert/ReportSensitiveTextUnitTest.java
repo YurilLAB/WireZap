@@ -119,6 +119,41 @@ class ReportSensitiveTextUnitTest {
     }
 
     @Test
+    void reportsFourPartVersionsAsVersionsButKeepsNearbyAddresses() {
+        assertEquals(
+                List.of(),
+                found(
+                        "version 1.2.3.4, Version: 2.18.0.1, {\"@version\":\"2.18.0.1\"},"
+                                + " appVersion=10.0.0.1, <version>1.0.0.0</version>, v10.0.0.1,"
+                                + " v. 1.2.3.4, build 1.0.0.1, X-AspNet-Version: 4.0.0.0,"
+                                + " {\\\"version\\\": \\\"1.2.3.4\\\"}, WireZap 2.18.0.1, WireZap: 2.18.0.2,"
+                                + " ZAP/2.18.0.1, Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36"));
+        assertEquals(
+                List.of(
+                        "IP_ADDRESS: 10.20.30.40",
+                        "IP_ADDRESS: 10.20.30.41",
+                        "IP_ADDRESS: 10.1.2.3",
+                        "IP_ADDRESS: 10.0.0.5",
+                        "IP_ADDRESS: 10.0.0.6",
+                        "IP_ADDRESS: 10.0.0.7",
+                        "IP_ADDRESS: 10.0.0.8",
+                        "IP_ADDRESS: 10.0.0.9",
+                        "IP_ADDRESS: 2.18.0.1"),
+                found(
+                        "Server: 10.20.30.40\nGET http://10.20.30.41:8080/ HTTP/1.1\nHost 10.1.2.3"
+                                + "\n/api/hosts/10.0.0.5 {\"remoteAddr\":\"10.0.0.6\"}"
+                                + " build_host=10.0.0.7 version 2 from 10.0.0.8"
+                                + " X-Forwarded-For: 10.0.0.9 WireZap proxy 2.18.0.1"));
+    }
+
+    @Test
+    void findsBase64AndAccentedFormsOfRedactedPassages() {
+        assertEquals(
+                List.of("REDACTED_FORM: cm93YW4", "REDACTED_FORM: JOSE"),
+                found("[REDACTED] data cm93YW46aHVudGVyMg y JOSE", List.of("rowan", "José")));
+    }
+
+    @Test
     void findsWholePrivateKeyBlocks() {
         String key =
                 "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAK\n-----END RSA PRIVATE KEY-----";
@@ -175,7 +210,12 @@ class ReportSensitiveTextUnitTest {
                     "eyJ",
                     "1.",
                     "f:",
-                    "AKIA"
+                    "AKIA",
+                    "%2540",
+                    "1.1.1.1 ",
+                    "\"",
+                    "a",
+                    "Um93YW4g"
                 }) {
             String text = unit.repeat((1 << 20) / unit.length());
             var result =
@@ -184,6 +224,34 @@ class ReportSensitiveTextUnitTest {
                             () -> ReportSensitiveText.find(text, List.of("Rowan")),
                             unit);
             assertTrue(result.size() <= text.length(), unit);
+        }
+    }
+
+    @Test
+    void checksVersionContextInBoundedTime() {
+        for (String unit :
+                new String[] {
+                    "version 1.2.3.4 ",
+                    "Chrome/1.2.3.4 ",
+                    "WireZap 1.2.3.4 ",
+                    "\"version\":\"1.2.3.4\""
+                }) {
+            String text = unit.repeat((1 << 20) / unit.length());
+            var result =
+                    assertTimeoutPreemptively(
+                            Duration.ofSeconds(10),
+                            () -> ReportSensitiveText.find(text, List.of()),
+                            unit);
+            assertEquals(List.of(), result, unit);
+        }
+        // A long word or separator run before an address is read only up to a bound.
+        for (String prefix : new String[] {"a".repeat(1 << 20) + "/", "\"".repeat(1 << 20)}) {
+            String text = (prefix + "10.0.0.1 ").repeat(2);
+            var result =
+                    assertTimeoutPreemptively(
+                            Duration.ofSeconds(10),
+                            () -> ReportSensitiveText.find(text, List.of()));
+            assertEquals(2, result.size());
         }
     }
 }

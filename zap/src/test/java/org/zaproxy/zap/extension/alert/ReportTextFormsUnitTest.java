@@ -85,6 +85,87 @@ class ReportTextFormsUnitTest {
     }
 
     @Test
+    void decodesValuesEncodedTwiceOrThrice() {
+        String passage = "alice@example.com";
+        assertEquals(List.of("alice%2540example.com"), forms("u=alice%2540example.com", passage));
+        assertEquals(
+                List.of("alice&amp;#64;example.com"), forms("alice&amp;#64;example.com", passage));
+        // A URL escape inside a JSON string, and a JSON escape inside a URL.
+        assertEquals(
+                List.of("alice\\u002540example.com"),
+                forms("\"alice\\u002540example.com\"", passage));
+        assertEquals(
+                List.of("alice%5Cu0040example.com"), forms("alice%5Cu0040example.com", passage));
+        assertEquals(List.of("alice%252540example.com"), forms("alice%252540example.com", passage));
+        // Decoding stops after three passes, so the search stays linear.
+        assertEquals(List.of(), forms("alice%25252540example.com", passage));
+        assertEquals(List.of("R&amp;amp;D"), forms("R&amp;amp;D", "R&D"));
+    }
+
+    @Test
+    void matchesAccentsAndCompatibilityForms() {
+        assertEquals(
+                List.of("José", "JOSÉ", "Jose\u0301", "jose", "Jóse", "Jos%C3%A9"),
+                forms("José JOSÉ Jose\u0301 jose Jóse Jos%C3%A9", "Jose"));
+        assertEquals(List.of("Jose", "Jose\u0301"), forms("Jose Jose\u0301", "José"));
+        // Full-width and other compatibility characters, mapped back to UTF-16 offsets.
+        assertEquals(
+                List.of("ＪＯＳＥ＠ｅｘａｍｐｌｅ．ｃｏｍ"), forms("to: ＪＯＳＥ＠ｅｘａｍｐｌｅ．ｃｏｍ", "jose@example.com"));
+        assertEquals(List.of("𝐉𝐨𝐬𝐞"), forms("𝐉𝐨𝐬𝐞", "Jose"));
+        assertArrayEquals(new int[] {1, 9}, ReportTextForms.find("x𝐉𝐨𝐬𝐞", "jose"));
+        assertEquals(List.of("ﬁle"), forms("ﬁle", "FILE"));
+        assertEquals(List.of("ｶﾞｲﾄﾞ"), forms("ｶﾞｲﾄﾞ", "ガイド"));
+        // Letters with a stroke count as accented, and ß matches ss.
+        assertEquals(List.of("Søren"), forms("Søren", "Soren"));
+        assertEquals(List.of("Łukasz"), forms("Łukasz", "Lukasz"));
+        assertEquals(List.of("STRASSE"), forms("STRASSE", "Straße"));
+        // A spacing accent is not a space.
+        assertEquals(List.of(), forms("a´b", "a b"));
+    }
+
+    @Test
+    void neverSplitsACharacterWhenAMatchStartsInsideAnExpansion() {
+        assertEquals(List.of("ﬁ"), forms("ﬁ", "i"));
+        assertEquals(List.of("ß"), forms("ß", "s"));
+    }
+
+    @Test
+    void findsPassagesInsideBase64() {
+        String basic = "Authorization: Basic cm93YW46aHVudGVyMg==";
+        assertEquals(List.of("cm93YW4"), forms(basic, "rowan"));
+        assertEquals(List.of("cm93YW4"), forms(basic, "ROWAN"));
+        assertEquals(List.of("aHVudGVyMg"), forms(basic, "hunter2"));
+        assertEquals(
+                List.of("HJvd2FuQGV4YW1wbGUub3Jn"),
+                forms("Um93YW4gU21pdGggPHJvd2FuQGV4YW1wbGUub3JnPg==", "rowan@example.org"));
+        // Base64url, as in a JSON Web Token, and JSON escapes inside the decoded text.
+        String jwt =
+                "eyJhbGciOiJub25lIn0.eyJzdWIiOiJyb3dhbkBleGFtcGxlLm9yZyIsIm4iOiJKb3NcdTAwZTkifQ.";
+        assertEquals(List.of("Jyb3dhbkBleGFtcGxlLm9yZy"), forms(jwt, "rowan@example.org"));
+        assertEquals(List.of("JKb3NcdTAwZTk"), forms(jwt, "José"));
+        // Both alphabets, with escaped slashes and plus signs.
+        for (String encoded :
+                new String[] {
+                    "ePv/cm93YW5AZXhhbXBsZS5vcmc/",
+                    "ePv_cm93YW5AZXhhbXBsZS5vcmc_",
+                    "ePv\\/cm93YW5AZXhhbXBsZS5vcmc\\/",
+                    "ePv%2Fcm93YW5AZXhhbXBsZS5vcmc%2F"
+                }) {
+            assertEquals(
+                    List.of("cm93YW5AZXhhbXBsZS5vcmc"),
+                    forms(encoded, "rowan@example.org"),
+                    encoded);
+        }
+        assertEquals(
+                List.of("8%2Bcm93YW5AZXhhbXBsZS5vcmc"),
+                forms("Pz8%2Bcm93YW5AZXhhbXBsZS5vcmc%3D", ">rowan@example.org"));
+        // Short passages would match decoded noise, so they are not searched in Base64.
+        assertEquals(List.of(), forms("Ym9iOng=", "bob"));
+        assertEquals(List.of("Ym9iOng"), forms("Ym9iOng=", "bob:x"));
+        assertEquals(List.of(), forms("The quick brown fox jumps over the lazy dog", "rowan"));
+    }
+
+    @Test
     void findsValuesWithOtherSpacingOrALineBreak() {
         assertEquals(
                 List.of("Rowan\n  Smith", "Rowan\tSmith", "Rowan Smith"),
@@ -109,12 +190,52 @@ class ReportTextFormsUnitTest {
 
     @Test
     void decodesLargeOrRepetitiveInputInLinearTime() {
-        for (String unit : new String[] {"%", "%C3", "\\u", "&#", "&amp", "a", " \n"}) {
+        for (String unit :
+                new String[] {
+                    "%",
+                    "%C3",
+                    "\\u",
+                    "&#",
+                    "&amp",
+                    "a",
+                    " \n",
+                    "%25",
+                    "%2525",
+                    "&amp;amp;",
+                    "\\u0025",
+                    "\u0301",
+                    "e\u0301",
+                    "ﷺ",
+                    "ß",
+                    "QUFB",
+                    "a+/\n",
+                    "8J+Ygg"
+                }) {
             String source = unit.repeat((1 << 20) / unit.length());
             assertTimeoutPreemptively(
                     Duration.ofSeconds(10),
                     () -> ReportTextForms.find(source, unit.repeat(8) + "z"),
                     unit);
+        }
+    }
+
+    @Test
+    void findsManyEncodedFoldedOrBase64FormsInLinearTime() {
+        String[][] cases = {
+            {"%2540", "@@@@"},
+            {"Ｊ", "jjjj"},
+            {"ﷺ", "صلى الله عليه وسلم"},
+            {"QUFB", "AAAA"},
+            {"\\u0025\\u0034\\u0030", "@@@@"}
+        };
+        for (String[] each : cases) {
+            String source = each[0].repeat((1 << 20) / each[0].length());
+            int[] ranges =
+                    assertTimeoutPreemptively(
+                            Duration.ofSeconds(10),
+                            () -> ReportTextForms.find(source, each[1]),
+                            each[0]);
+            assertTrue(ranges.length > 100_000, each[0]);
         }
     }
 }
