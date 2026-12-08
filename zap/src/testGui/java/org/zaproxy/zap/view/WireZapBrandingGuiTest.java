@@ -19,6 +19,7 @@
  */
 package org.zaproxy.zap.view;
 
+import static org.assertj.swing.core.matcher.JButtonMatcher.withText;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -26,11 +27,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.event.KeyEvent;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import javax.swing.JDialog;
 import javax.swing.JLabel;
+import javax.swing.UIManager;
+import javax.swing.plaf.basic.BasicHTML;
 import javax.swing.text.JTextComponent;
+import javax.swing.text.View;
 import org.assertj.swing.fixture.DialogFixture;
 import org.assertj.swing.fixture.FrameFixture;
 import org.junit.jupiter.api.AfterEach;
@@ -84,14 +90,102 @@ class WireZapBrandingGuiTest extends AbstractGuiTest {
             wordmark.requireText("WireZap");
             assertNull(executeInEdt(() -> wordmark.target().getIcon()));
             dialog.label("lblBasedOn").requireText("Based on ZAP");
+            dialog.button(withText("OK")).requireFocused();
+            assertEquals(
+                    "OK", executeInEdt(() -> about.getRootPane().getDefaultButton().getText()));
             String shown = executeInEdt(() -> text(about));
             assertFalse(shown.contains("Checkmarx"), shown);
             assertTrue(shown.contains("running WireZap against"), shown);
             assertTrue(shown.contains("ZAP Development Team"), shown);
             assertTrue(shown.contains("Paros Proxy"), shown);
+            assertFalse(shown.contains("zaproxy.org"), shown);
         } finally {
             executeInEdt(about::dispose);
         }
+    }
+
+    @Test
+    void aboutHomepageIsAKeyboardLinkToTheWireZapProject() {
+        var opened = new ArrayList<String>();
+        var window =
+                executeInEdt(
+                        () -> {
+                            var dialog = new JDialog();
+                            dialog.add(new AboutPanel(url -> opened.add(url)));
+                            dialog.pack();
+                            dialog.setVisible(true);
+                            return dialog;
+                        });
+        try {
+            var link = new DialogFixture(robot(), window).button("lblHomepage");
+            link.requireText("https://github.com/YurilLAB/WireZap");
+            link.requireToolTip("Open the WireZap project page in your web browser");
+            assertTrue(executeInEdt(() -> link.target().isFocusable()));
+            link.focus().pressAndReleaseKeys(KeyEvent.VK_SPACE);
+            robot().waitForIdle();
+            assertEquals(List.of("https://github.com/YurilLAB/WireZap"), opened);
+        } finally {
+            executeInEdt(window::dispose);
+        }
+    }
+
+    @Test
+    void aboutDialogShowsEveryParagraphInFullAndFitsTheScreen() throws Exception {
+        // The default WireZap theme's fonts are where the fixed panel size cut off the text.
+        var previousLaf = UIManager.getLookAndFeel();
+        executeInEdt(() -> UIManager.setLookAndFeel(new WireZapLightLaf()));
+        var about = executeInEdt(() -> new AboutDialog(null, false));
+        try {
+            executeInEdt(() -> about.setVisible(true));
+            robot().waitForIdle();
+            var panel =
+                    (AboutPanel)
+                            robot().finder()
+                                    .find(about, component -> component instanceof AboutPanel);
+            executeInEdt(
+                    () -> {
+                        var screen = about.getGraphicsConfiguration().getBounds();
+                        assertTrue(
+                                about.getHeight() <= screen.height, about.getBounds().toString());
+                        // The panel is never squeezed below the height its text needs.
+                        assertTrue(
+                                panel.getHeight() >= panel.getPreferredSize().height,
+                                panel.getSize() + " < " + panel.getPreferredSize());
+                        for (String name :
+                                new String[] {
+                                    "lblDisclaimer", "lblCopyrightDetail", "lblOtherCopyright"
+                                }) {
+                            var paragraph = (JLabel) find(panel, name);
+                            var view = (View) paragraph.getClientProperty(BasicHTML.propertyKey);
+                            view.setSize(paragraph.getWidth(), 0);
+                            assertTrue(
+                                    view.getPreferredSpan(View.Y_AXIS) <= paragraph.getHeight() + 1,
+                                    name + " is cut off");
+                            assertTrue(
+                                    paragraph.getY() + paragraph.getHeight()
+                                            <= panel.getHeight() - panel.getInsets().bottom,
+                                    name + " runs past the panel");
+                        }
+                    });
+        } finally {
+            executeInEdt(about::dispose);
+            executeInEdt(() -> UIManager.setLookAndFeel(previousLaf));
+        }
+    }
+
+    private static Component find(Container root, String name) {
+        for (Component child : root.getComponents()) {
+            if (name.equals(child.getName())) {
+                return child;
+            }
+            if (child instanceof Container container) {
+                Component found = find(container, name);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     private static String text(Component root) {

@@ -20,15 +20,22 @@
 package org.zaproxy.zap.view;
 
 import java.awt.Color;
+import java.awt.Dimension;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.util.Calendar;
+import java.util.List;
+import java.util.function.Predicate;
 import javax.swing.BorderFactory;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.UIManager;
+import javax.swing.plaf.basic.BasicHTML;
+import javax.swing.text.View;
+import org.jdesktop.swingx.JXHyperlink;
 import org.parosproxy.paros.Constant;
+import org.zaproxy.zap.utils.DesktopUtils;
 import org.zaproxy.zap.utils.DisplayUtils;
 import org.zaproxy.zap.utils.FontUtils;
 import org.zaproxy.zap.utils.ZapHtmlLabel;
@@ -63,11 +70,20 @@ public class AboutPanel extends JPanel {
                     + " also contains BeanShell, which is licensed under LGPL.  The Copyrights of these softwares "
                     + "belong to their respective owners.</p></body></html>";
 
-    private static final String HOMEPAGE =
-            "<html><body><p><a>https://www.zaproxy.org/</a></p></body></html>";
+    /** The WireZap project page. */
+    static final String HOMEPAGE_URL = "https://github.com/YurilLAB/WireZap";
 
     /** Constructs an {@code AboutPanel}. */
     public AboutPanel() {
+        this(DesktopUtils::openUrlInBrowser);
+    }
+
+    /**
+     * Constructs an {@code AboutPanel} whose homepage link uses the given browser.
+     *
+     * @param browser opens a URL and returns whether it succeeded
+     */
+    AboutPanel(Predicate<String> browser) {
         super(new GridBagLayout(), true);
 
         GridBagConstraints gbcOtherCopyright = new GridBagConstraints();
@@ -79,9 +95,11 @@ public class AboutPanel extends JPanel {
         GridBagConstraints gbcBrandLogo = new GridBagConstraints();
 
         Color backgroundColor = new Color(UIManager.getColor("TextField.background").getRGB());
-        this.setPreferredSize(DisplayUtils.getScaledDimension(420, 460));
         this.setBackground(backgroundColor);
-        this.setBorder(BorderFactory.createEtchedBorder(javax.swing.border.EtchedBorder.RAISED));
+        this.setBorder(
+                BorderFactory.createCompoundBorder(
+                        BorderFactory.createEtchedBorder(javax.swing.border.EtchedBorder.RAISED),
+                        BorderFactory.createEmptyBorder(0, 0, 6, 0)));
 
         JLabel lblDisclaimer = new ZapHtmlLabel();
         JLabel lblCopyright = new JLabel();
@@ -89,7 +107,7 @@ public class AboutPanel extends JPanel {
         JLabel lblVersion = new JLabel();
         JLabel lblCopyrightDetail = new ZapHtmlLabel();
         JLabel lblBrandLogo = new JLabel();
-        JLabel lblHomepage = new ZapHtmlLabel();
+        JXHyperlink lblHomepage = new JXHyperlink();
 
         String name = Constant.messages.getString("wirezap.desktop.name");
         lblDisclaimer.setText(
@@ -123,7 +141,10 @@ public class AboutPanel extends JPanel {
         lblVersion.setName("lblVersion");
         lblVersion.setBackground(backgroundColor);
 
-        lblHomepage.setText(HOMEPAGE);
+        lblHomepage.setText(HOMEPAGE_URL);
+        lblHomepage.setName("lblHomepage");
+        lblHomepage.setToolTipText(Constant.messages.getString("wirezap.desktop.homepage.tooltip"));
+        lblHomepage.addActionListener(event -> browser.test(HOMEPAGE_URL));
 
         lblOtherCopyright.setText(OTHER_LICENSE);
         lblOtherCopyright.setFont(FontUtils.getFont(FontUtils.Size.smaller));
@@ -170,7 +191,8 @@ public class AboutPanel extends JPanel {
         gbcHomepage.ipady = 0;
         gbcHomepage.ipadx = 0;
         gbcHomepage.anchor = GridBagConstraints.NORTHWEST;
-        gbcHomepage.fill = GridBagConstraints.HORIZONTAL;
+        // Keep the link's clickable area to its text.
+        gbcHomepage.fill = GridBagConstraints.NONE;
         gbcHomepage.gridwidth = 2;
         gbcHomepage.insets = new Insets(3, 5, 5, 10);
         gbcHomepage.anchor = GridBagConstraints.NORTHWEST;
@@ -212,5 +234,23 @@ public class AboutPanel extends JPanel {
         this.add(lblDisclaimer, gbcDisclaimer);
         this.add(lblCopyrightDetail, gbcCopyrightDetail);
         this.add(lblOtherCopyright, gbcOtherCopyright);
+
+        // Wrap the paragraphs at the panel's width and give each the height it needs, instead of
+        // a fixed panel size that cut off the last paragraph.
+        Insets border = getInsets();
+        int textWidth = DisplayUtils.getScaledSize(420) - border.left - border.right - 10;
+        for (JLabel paragraph : List.of(lblDisclaimer, lblCopyrightDetail, lblOtherCopyright)) {
+            fitToWidth(paragraph, textWidth);
+        }
+    }
+
+    private static void fitToWidth(JLabel label, int width) {
+        View view = (View) label.getClientProperty(BasicHTML.propertyKey);
+        if (view == null) {
+            return;
+        }
+        view.setSize(width, 0);
+        label.setPreferredSize(
+                new Dimension(width, (int) Math.ceil(view.getPreferredSpan(View.Y_AXIS))));
     }
 }

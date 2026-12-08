@@ -24,10 +24,16 @@ import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.HeadlessException;
 import java.awt.Insets;
+import java.awt.Toolkit;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
 import org.parosproxy.paros.Constant;
 import org.parosproxy.paros.extension.AbstractDialog;
+import org.zaproxy.zap.utils.DisplayUtils;
 
 public class AboutDialog extends AbstractDialog {
 
@@ -66,7 +72,6 @@ public class AboutDialog extends AbstractDialog {
         gbcPanel.anchor = GridBagConstraints.NORTHWEST;
         gbcPanel.weightx = 1.0D;
         gbcPanel.weighty = 1.0D;
-        gbcPanel.ipady = 50;
         gbcPanel.gridwidth = 2;
 
         gbcButtons.gridx = 1;
@@ -74,16 +79,41 @@ public class AboutDialog extends AbstractDialog {
         gbcButtons.insets = new Insets(2, 2, 2, 2);
         gbcButtons.anchor = GridBagConstraints.SOUTHEAST;
 
-        mainPanel.add(new AboutPanel(), gbcPanel);
+        // The panel is as tall as its text. On a small screen it scrolls instead of cutting it off.
+        var scroll =
+                new JScrollPane(
+                        new AboutPanel(),
+                        JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
+                        JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        scroll.setBorder(BorderFactory.createEmptyBorder());
+        scroll.getVerticalScrollBar().setUnitIncrement(DisplayUtils.getScaledSize(16));
+        mainPanel.add(scroll, gbcPanel);
 
         JButton btnOk = new JButton();
         btnOk.setText(Constant.messages.getString("all.button.ok"));
         btnOk.addActionListener(e -> dispose());
 
         mainPanel.add(btnOk, gbcButtons);
+        // Enter closes the dialog. The homepage link stays reachable with Tab.
+        setDefaultButton(btnOk);
+        addWindowListener(
+                new WindowAdapter() {
+                    @Override
+                    public void windowOpened(WindowEvent event) {
+                        btnOk.requestFocusInWindow();
+                    }
+                });
 
         this.setTitle(Constant.messages.getString("wirezap.desktop.name"));
         this.setContentPane(mainPanel);
         this.pack();
+        var screen = getGraphicsConfiguration();
+        var bounds = screen.getBounds();
+        var insets = Toolkit.getDefaultToolkit().getScreenInsets(screen);
+        int maxHeight = bounds.height - insets.top - insets.bottom;
+        if (getHeight() > maxHeight) {
+            // Leave room for the vertical scroll bar the shorter window needs.
+            setSize(getWidth() + scroll.getVerticalScrollBar().getPreferredSize().width, maxHeight);
+        }
     }
 }
