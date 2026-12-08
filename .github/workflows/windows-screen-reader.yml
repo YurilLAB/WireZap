@@ -98,7 +98,6 @@ jobs:
           "NVDA started on a $($bounds.Width)x$($bounds.Height) screen."
       - name: Run the report review and walkthrough GUI tests
         id: gui
-        continue-on-error: true
         shell: bash
         run: |
           ./gradlew.bat :zap:testGui --rerun --continue \
@@ -123,19 +122,22 @@ jobs:
           import glob
           import os
           import pathlib
+          import re
           import xml.etree.ElementTree as ET
 
           work = pathlib.Path(os.environ["RUNNER_TEMP"]) / "nvda-check"
           log_path = work / "nvda.log"
           log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+          # A logged sequence mixes quoted text with commands such as LangChangeCommand ('en').
+          command = re.compile(r"\b[A-Z]\w*\s*\([^()]*\)")
+          quoted = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
           speech = []
           for line in log.splitlines():
-              if line.startswith("Speaking "):
-                  try:
-                      parts = ast.literal_eval(line[len("Speaking "):])
-                      speech.append(" ".join(p for p in parts if isinstance(p, str)))
-                  except (ValueError, SyntaxError):
-                      speech.append(line[len("Speaking "):])
+              if line.startswith("Speaking ["):
+                  text = command.sub("", line[len("Speaking "):])
+                  parts = [ast.literal_eval(part) for part in quoted.findall(text)]
+                  if parts:
+                      speech.append(" ".join(parts))
           (work / "speech.txt").write_text("\n".join(speech), encoding="utf-8")
 
           tests = failures = 0
@@ -150,6 +152,7 @@ jobs:
           checks = {
               "NVDA initialized": "NVDA initialized" in log,
               "NVDA read a Java dialog title": count("Review and Redact Report") > 0,
+              "GUI tests passed under NVDA": tests > 0 and failures == 0,
           }
           outcomes = [line for line in speech if "Redaction applied" in line or "Redaction undone" in line]
           repeated = sum(1 for a, b in zip(speech, speech[1:]) if a == b and ("Redaction" in a or "Saved" in a))
@@ -168,7 +171,7 @@ jobs:
               print("\n".join(lines), file=summary)
           print("\n".join(lines))
           if not all(checks.values()):
-              raise SystemExit("NVDA did not start or did not read the Java windows.")
+              raise SystemExit("NVDA did not start, did not read the Java windows or saw failed GUI tests.")
           PYREPORT
       - name: Keep the NVDA log, transcript and test reports
         if: always()
