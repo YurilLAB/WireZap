@@ -50,6 +50,7 @@ import javax.swing.SwingUtilities;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.assertj.swing.core.GenericTypeMatcher;
+import org.assertj.swing.exception.WaitTimedOutError;
 import org.assertj.swing.finder.WindowFinder;
 import org.assertj.swing.fixture.DialogFixture;
 import org.assertj.swing.fixture.JButtonFixture;
@@ -268,14 +269,19 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
 
     private void awaitStatus(String expected) {
         var status = review.textBox("wirezap.reportreview.status").target();
-        Pause.pause(
-                new Condition("the review displays the expected export status") {
-                    @Override
-                    public boolean test() {
-                        return executeInEdt(() -> expected.equals(status.getText()));
-                    }
-                },
-                10000);
+        try {
+            Pause.pause(
+                    new Condition("the review displays the expected export status") {
+                        @Override
+                        public boolean test() {
+                            return executeInEdt(() -> expected.equals(status.getText()));
+                        }
+                    },
+                    10000);
+        } catch (WaitTimedOutError e) {
+            // Report the status the review settled on instead of only the timeout.
+            assertEquals(expected, executeInEdt(() -> status.getText()), e.getMessage());
+        }
     }
 
     private void exportTo(String action, Path directory) {
@@ -481,6 +487,9 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
     @Test
     void longStatusWrapsInsteadOfHidingItsAdviceInANarrowWindow(@TempDir Path directory)
             throws Exception {
+        executeInEdt(() -> review.target().dispose());
+        // Plain text keeps the export independent of the platform's fonts.
+        showReport("Public summary");
         executeInEdt(
                 () -> {
                     review.target().setSize(420, 460);
