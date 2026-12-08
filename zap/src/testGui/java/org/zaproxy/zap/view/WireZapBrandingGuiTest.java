@@ -39,6 +39,8 @@ import javax.swing.text.JTextComponent;
 import javax.swing.text.View;
 import org.assertj.swing.fixture.DialogFixture;
 import org.assertj.swing.fixture.FrameFixture;
+import org.assertj.swing.timing.Condition;
+import org.assertj.swing.timing.Pause;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -90,7 +92,17 @@ class WireZapBrandingGuiTest extends AbstractGuiTest {
             wordmark.requireText("WireZap");
             assertNull(executeInEdt(() -> wordmark.target().getIcon()));
             dialog.label("lblBasedOn").requireText("Based on ZAP");
-            dialog.button(withText("OK")).requireFocused();
+            var ok = dialog.button(withText("OK")).target();
+            // Focus arrives after the dialog opens, and Xvfb may not activate the window, so wait
+            // for the control the dialog focuses whenever it is active. Otherwise it is the link.
+            Pause.pause(
+                    new Condition("OK takes the initial focus") {
+                        @Override
+                        public boolean test() {
+                            return executeInEdt(() -> about.getMostRecentFocusOwner() == ok);
+                        }
+                    },
+                    10000);
             assertEquals(
                     "OK", executeInEdt(() -> about.getRootPane().getDefaultButton().getText()));
             String shown = executeInEdt(() -> text(about));
