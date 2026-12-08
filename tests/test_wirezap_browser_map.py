@@ -47,6 +47,19 @@ def run(events, *, inventory=None, **controls):
 
 
 class BrowserMapTests(unittest.TestCase):
+    def test_recorded_lone_surrogates_outside_the_used_fields_are_kept(self):
+        """A browser recorder can copy an unpaired surrogate from a page; identifiers still reject it."""
+        events = [IDENTITY, NAV, VISIBLE, {**VISIBLE, **SECOND}]
+        expected = run(events)
+        raw, capture = records(events)
+        capture["events"][0]["page_title"] = "\ud800 private-title"
+        encoded = json.dumps(capture).encode()
+        self.assertIn(b"\\ud800", encoded)
+        self.assertEqual(summarize(raw, encoded), expected)
+        capture["events"][0]["role_id"] = PROTECTED + "\ud800"
+        with self.assertRaises(ValueError):
+            summarize(raw, json.dumps(capture).encode())
+
     def test_distinct_states_at_the_same_location(self):
         events = [
             IDENTITY, {"kind": "reference", "location_id": FIRST["location_id"], "in_scope": True},

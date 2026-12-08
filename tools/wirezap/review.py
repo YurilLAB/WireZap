@@ -9,7 +9,7 @@ import sys
 
 from .arguments import ReportArgumentParser
 from .assessment import MAX_INPUT_BYTES, read_har, report_from_record
-from .json_input import decode_json, read_bytes
+from .json_input import decode_json, read_bytes, reject_lone_surrogates
 from .output import json_text, new_output, sync_directory, write_stdout
 from .report import validate_selector
 
@@ -51,7 +51,8 @@ def read_regular_file(path, limit, *, numbered=False):
 
 
 def read_review(path):
-    entry = decode_json(read_regular_file(path, 64 * 1024, numbered=True))
+    # Versions before December 2026 stored an escaped lone surrogate from a decision's reason.
+    entry = decode_json(read_regular_file(path, 64 * 1024, numbered=True), allow_lone_surrogates=True)
     required = {"schema_version", "revision", "project_id", "assessment_id", "finding_id",
                 "assessment_sha256", *EDIT_FIELDS}
     if not isinstance(entry, dict) or set(entry) not in (required, required | {"har_sha256"}):
@@ -79,6 +80,7 @@ def append_review(directory, raw, finding_id, edit, har=None):
     if not any(row["finding_id"] == finding_id for row in report["findings"]):
         raise ValueError("Unknown finding")
     validate_edit(edit)
+    reject_lone_surrogates(edit)
     # A mistyped or missing history directory is an input error, not a competing edit.
     if not stat.S_ISDIR(directory.stat().st_mode):
         raise NotADirectoryError("Review history must be a directory")

@@ -236,6 +236,16 @@ class PackageSbomTests(unittest.TestCase):
         self.assertEqual(rows[CORE]["declared_components"], 0)
         self.assertEqual(rows[CORE]["status"], "present")
 
+    def test_third_party_text_with_a_lone_surrogate_is_still_read(self):
+        document = json.loads(BOM)
+        document["components"][0]["description"] = "\ud800 upstream text"
+        raw = json.dumps(document).encode()
+        self.assertIn(b"\\ud800", raw)
+        self.package(artifact([("bom.json", raw)]))
+        rows = {row["path"]: row for row in embedded_sboms(self.archive)["artifacts"]}
+        self.assertEqual((rows[ADDON]["status"], rows[ADDON]["declared_components"]), ("present", 1))
+        self.assertEqual(rows[ADDON]["bom_sha256"], sha256(raw))
+
     def test_uncompressed_metadata_size_boundary(self):
         limit = 4 * 1024 * 1024
         for size, expected in ((limit, "present"), (limit + 1, "invalid")):

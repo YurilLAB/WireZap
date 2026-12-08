@@ -31,7 +31,8 @@ def _flag(row, key):
 def _record(raw):
     if len(raw) > MAX_BYTES:
         raise ValueError("Browser input exceeds the size limit")
-    record = decode_json(raw)
+    # A recorder can copy an unpaired surrogate from page text; identifiers are checked separately.
+    record = decode_json(raw, allow_lone_surrogates=True)
     if (
         type(record) is not dict or type(record.get("schema_version")) is not int
         or record["schema_version"] != 1

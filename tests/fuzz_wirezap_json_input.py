@@ -1,7 +1,8 @@
 """Fuzz bounded JSON decoding against Python's parser and independently measured structure.
 
 Each input picks small structure limits, then either raw bytes or a generated document with
-duplicate names, escapes, non-finite numbers and structural characters inside strings.
+duplicate names, escapes, non-finite numbers, structural characters inside strings and
+surrogate halves that may or may not pair up.
 """
 
 import json
@@ -16,7 +17,9 @@ with atheris.instrument_imports():
 
 LIMITS = ("MAX_JSON_DEPTH", "MAX_JSON_ITEMS", "MAX_JSON_CONTAINERS", "MAX_JSON_SLOTS")
 BOM = b"\xef\xbb\xbf"
-TRICKY = ['"', "\\", "[", "]", "{", "}", ",", ":", "\\u0022", "\u00e9", "\U0001f512", "\u2028", "\x7f"]
+TRICKY = ['"', "\\", "[", "]", "{", "}", ",", ":", "\\u0022", "\u00e9", "\U0001f512", "\u2028", "\x7f",
+          "\ud83d", "\ude00", "\udbff", "\udc00", "\\ud800"]
+LONE = "Lone surrogate in JSON text"
 
 
 class Constant:
@@ -38,6 +41,17 @@ def violations(value):
         return len(set(names)) != len(names) or any(violations(item) for _, item in value[1])
     if type(value) is list:
         return any(violations(item) for item in value)
+    return False
+
+
+def lone(value):
+    """Return whether any name or string still holds a surrogate after pairs were combined."""
+    if type(value) is str:
+        return any(0xD800 <= ord(c) <= 0xDFFF for c in value)
+    if type(value) is tuple:
+        return any(lone(name) or lone(item) for name, item in value[1])
+    if type(value) is list:
+        return any(lone(item) for item in value)
     return False
 
 
@@ -83,7 +97,8 @@ def string(source):
     if source.ConsumeBool():
         return json.dumps(text, ensure_ascii=source.ConsumeBool())
     # Spell every character as an escape so a quote or backslash never appears raw.
-    return '"' + "".join(f"\\u{ord(c):04x}" if ord(c) < 0x10000 else json.dumps(c)[1:-1] for c in text) + '"'
+    spelling = "\\u{:04X}" if source.ConsumeBool() else "\\u{:04x}"
+    return '"' + "".join(spelling.format(ord(c)) if ord(c) < 0x10000 else json.dumps(c)[1:-1] for c in text) + '"'
 
 
 def document(source, depth=0):
@@ -125,20 +140,26 @@ def fuzz_json_input(data):
         setattr(json_input, name, value)
     try:
         outcome, value = decode(raw)
+        permissive, kept = decode(raw, allow_lone_surrogates=True)
         try:
             parsed, valid = reference(raw), True
         except (ValueError, RecursionError):
             parsed, valid = None, False
         if not valid or violations(parsed):
-            assert outcome == "rejected", raw
+            assert outcome == permissive == "rejected", raw
         else:
             depth, containers, widest, slots = measure(parsed)
             within = (depth <= limits["MAX_JSON_DEPTH"] and containers <= limits["MAX_JSON_CONTAINERS"]
                       and widest <= limits["MAX_JSON_ITEMS"] and slots <= limits["MAX_JSON_SLOTS"])
             if within:
-                assert outcome == "accepted" and identical(value, plain(parsed)), raw
+                assert permissive == "accepted" and identical(kept, plain(parsed)), raw
+                if lone(parsed):
+                    assert outcome == "rejected" and value == LONE, raw
+                else:
+                    assert outcome == "accepted" and identical(value, plain(parsed)), raw
             else:
-                assert outcome == "rejected" and value == "JSON structure limit exceeded", raw
+                assert outcome == permissive == "rejected", raw
+                assert value == kept == "JSON structure limit exceeded", raw
         if not raw.startswith(BOM):
             assert decode(BOM + raw)[0] == "rejected"
             with_bom = decode(BOM + raw, allow_bom=True)

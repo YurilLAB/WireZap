@@ -224,6 +224,22 @@ class ReviewEvidenceTest(unittest.TestCase):
         self.assertLess(len(result.stdout), 256)
         self.assertEqual(self.draft(self.raw).returncode, 0)
 
+    def test_history_saved_with_a_lone_surrogate_still_reads(self):
+        """Earlier versions accepted an escaped lone surrogate in a reason; new decisions refuse it."""
+        self.save(assessment())
+        saved = json.loads(self.file.read_bytes())
+        saved["reason"] = "\ud800 private-reason-canary"
+        self.file.write_bytes((json.dumps(saved, indent=2, sort_keys=True) + "\n").encode("ascii"))
+        self.assertEqual(read_review(self.file)["reason"], saved["reason"])
+        result = self.inspect("--record", self.record_path)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertEqual(self.draft(self.raw).returncode, 0)
+        self.assertEqual(append_review(self.folder, self.raw, self.finding,
+                                       {**self.edit, "expected_revision": 1}), 2)
+        with self.assertRaisesRegex(ValueError, "Lone surrogate"):
+            append_review(self.folder, self.raw, self.finding,
+                          {**self.edit, "reason": "\udc00", "expected_revision": 2})
+
     def test_seeded_binary_retention_checks_against_byte_equality(self):
         rng = random.Random(4729)
         for index in range(1024):

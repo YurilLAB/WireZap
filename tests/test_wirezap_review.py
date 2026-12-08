@@ -271,7 +271,7 @@ class ReviewHistoryEdgeTest(unittest.TestCase):
     def test_unicode_reasons_are_counted_in_code_points_and_stored_as_ascii(self):
         cases = (("\U0001f512" * 4096, True), ("\U0001f512" * 4097, False),
                  ("e\u0301" * 2048, True), ("e\u0301" * 2048 + "e", False),
-                 ("\ud800 lone surrogate", True), ("\u00a0\u2003\n", False), ("\u200b", True))
+                 ("\ud800 lone surrogate", False), ("\u00a0\u2003\n", False), ("\u200b", True))
         expected = 0
         for reason, accepted in cases:
             with self.subTest(reason=reason[:8], length=len(reason)):

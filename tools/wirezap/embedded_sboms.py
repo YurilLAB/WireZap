@@ -135,7 +135,7 @@ def _inspect_zip(staged):
             ):
                 raise ValueError("unsupported BOM entry")
             raw = _bom_bytes(package, reader, info)
-            fields = _declarations(decode_json(raw, allow_bom=True))
+            fields = _declarations(decode_json(raw, allow_bom=True, allow_lone_surrogates=True))
             return {"status": "present", "bom_sha256": hashlib.sha256(raw).hexdigest(), **fields}
     except (EOFError, ValueError, RuntimeError, struct.error, zipfile.BadZipFile, zlib.error):
         return {"status": "invalid"}

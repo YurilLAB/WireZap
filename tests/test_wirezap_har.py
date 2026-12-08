@@ -204,6 +204,20 @@ class HarCoverageTest(unittest.TestCase):
             with self.subTest(rows=rows):
                 self.assertEqual(evaluate_har(raw, specification(raw), [ROUTE]), expected)
 
+    def test_captured_lone_surrogates_do_not_reject_the_archive(self):
+        """Browsers can record JavaScript strings with unpaired surrogates; JSON escapes them."""
+        plain = archive(entry())
+        expected = evaluate_har(plain, specification(plain), [ROUTE])
+        page = {"id": "page_1", "title": "\ud800 private-title", "startedDateTime": "2026-12-08T10:00:00Z"}
+        decorated = json.dumps({"log": {"version": "1.2", "pages": [page], "entries": [
+            {**entry(), "comment": "\udc00"}, entry(url=URL + "\ud800")]}}).encode()
+        self.assertIn(b"\\ud800", decorated)
+        self.assertEqual(evaluate_har(decorated, specification(decorated), [ROUTE]), expected)
+        # A body with one is still not digestible text, so that response does not verify.
+        broken = archive(entry(content={"text": BODY + "\ud800"}))
+        observed, diagnostics = evaluate_har(broken, specification(broken), [ROUTE])
+        self.assertEqual((observed, [row["reasons"] for row in diagnostics]), ([], [["body_encoding_invalid"]]))
+
     def test_recorder_transfer_errors_override_matching_status_and_body(self):
         for field in ("_failureText", "_error"):
             for value, reason in (("private-error-canary", "transfer_failed"),

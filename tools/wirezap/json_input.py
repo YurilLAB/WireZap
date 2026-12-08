@@ -12,6 +12,9 @@ MAX_JSON_ITEMS = 65_536
 MAX_JSON_CONTAINERS = 131_072
 MAX_JSON_SLOTS = 1_048_576
 _STRUCTURE = re.compile(rb'\\.|["{}\[\],]')
+# Every surrogate in decoded text comes from a \uD800-\uDFFF escape: UTF-8 cannot encode one.
+_SURROGATE_ESCAPE = re.compile(rb'\\u[dD][89a-fA-F]')
+_SURROGATE = re.compile("[\\ud800-\\udfff]")
 
 
 def _check_structure(raw, scale=1):
@@ -68,6 +71,24 @@ def _finite_float(raw):
     return value
 
 
+def reject_lone_surrogates(value):
+    """Refuse text that I-JSON forbids: an escaped surrogate without its other half.
+
+    A valid pair decodes to one character, so any surrogate left in a string is unpaired.
+    """
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if type(item) is str:
+            if _SURROGATE.search(item):
+                raise ValueError("Lone surrogate in JSON text")
+        elif type(item) is dict:
+            pending.extend(item)
+            pending.extend(item.values())
+        elif type(item) is list:
+            pending.extend(item)
+
+
 def read_bytes(stream, limit):
     data = stream.read(limit + 1)
     if len(data) > limit:
@@ -75,11 +96,15 @@ def read_bytes(stream, limit):
     return data
 
 
-def decode_json(raw, *, allow_bom=False, structure_scale=1):
+def decode_json(raw, *, allow_bom=False, structure_scale=1, allow_lone_surrogates=False):
+    """Decode WireZap JSON. Captured third-party evidence may allow escaped lone surrogates."""
     _check_structure(raw, structure_scale)
-    return json.loads(
+    value = json.loads(
         raw.decode("utf-8-sig" if allow_bom else "utf-8"),
         object_pairs_hook=_unique_object,
         parse_constant=_reject_constant,
         parse_float=_finite_float,
     )
+    if not allow_lone_surrogates and _SURROGATE_ESCAPE.search(raw):
+        reject_lone_surrogates(value)
+    return value

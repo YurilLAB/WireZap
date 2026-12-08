@@ -63,8 +63,11 @@ class JsonInputBudgetTest(unittest.TestCase):
         cases = (
             (b'[-0]', [0]), (b'[0.1e-400]', [0.0]), (b'[1.0]', [1.0]),
             (b'[' + b'9' * 4300 + b']', [int("9" * 4300)]),
-            # JSON allows an escaped lone surrogate; it survives as text and is re-escaped on output.
-            (b'"\\ud800"', "\ud800"), (b'"\\u00e9"', composed), (f'"{composed}"'.encode(), composed),
+            # An escaped surrogate pair is one character; JSON names it with two escapes.
+            (b'"\\ud83d\\ude00"', "\U0001f600"), (b'"\\uD83D\\uDE00"', "\U0001f600"),
+            # An escaped backslash before "ud800" is ordinary text, not a surrogate escape.
+            (b'"\\\\ud800"', "\\ud800"), (b'{"\\\\uDFFF":"\\\\\\\\udc00"}', {"\\uDFFF": "\\\\udc00"}),
+            (b'"\\u00e9"', composed), (f'"{composed}"'.encode(), composed),
             (f'"{decomposed}"'.encode(), decomposed),
         )
         for raw, expected in cases:
@@ -78,6 +81,34 @@ class JsonInputBudgetTest(unittest.TestCase):
         self.assertEqual(json_input.decode_json(b'\xef\xbb\xbf{"a":[]}', allow_bom=True), {"a": []})
         with self.assertRaises(ValueError):
             json_input.decode_json(b'\xef\xbb\xbf\xef\xbb\xbf{}', allow_bom=True)
+
+    def test_lone_surrogate_escapes_are_rejected_unless_the_reader_allows_them(self):
+        """I-JSON (RFC 7493, section 2.1) forbids them: other parsers replace, keep or reject them."""
+        lone = (
+            b'"\\ud800"', b'"\\uDBFF"', b'"\\udc00"', b'"\\uDFFF"',  # either half alone, either case
+            b'"\\ude00\\ud83d"',                                  # a pair in the wrong order
+            b'"\\ud83d\\ud83d\\ude00"', b'"\\ud83d\\ude00\\ude00"',  # one half too many
+            b'"\\ud83d x\\ude00"', b'"\\ud83d\\\\ude00"',       # halves apart; an escaped backslash
+            b'{"\\ud800":1}', b'{"a":["ok",{"b":"\\udc00"}]}', b'[[[["\\ud800"]]]]',
+        )
+        for raw in lone:
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(ValueError, "Lone surrogate"):
+                    json_input.decode_json(raw)
+                with self.assertRaisesRegex(ValueError, "Lone surrogate"):
+                    json_input.decode_json(b'\xef\xbb\xbf' + raw, allow_bom=True)
+                value = json_input.decode_json(raw, allow_lone_surrogates=True)
+                self.assertEqual(value, json.loads(raw))
+                # The reader keeps the code unit, and ASCII output escapes it again.
+                self.assertEqual(json.loads(json.dumps(value)), value)
+        # Structure limits and duplicate names still come first, and encoded surrogates stay invalid UTF-8.
+        with patch.object(json_input, "MAX_JSON_DEPTH", 1):
+            with self.assertRaisesRegex(ValueError, "structure limit"):
+                json_input.decode_json(b'[["\\ud800"]]')
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            json_input.decode_json(b'{"\\ud800":1,"\\ud800":2}')
+        with self.assertRaises(UnicodeDecodeError):
+            json_input.decode_json(b'"\xed\xa0\x80"', allow_lone_surrogates=True)
 
     def test_limits_keep_cli_diagnostics_private_and_publish_no_output(self):
         with TemporaryDirectory() as tmp:

@@ -161,7 +161,7 @@ The [error codes](error-codes.md#offline-evidence-commands) page lists the exit 
 
 ## Prepare the assessment record
 
-Use UTF-8 JSON up to 4 MiB. Assign opaque identifiers to the project, run, target, route, variant, and input. Keep them independent of tokens, account names, and captured URLs. Use up to 128 ASCII letters, digits, hyphens, and underscores for finding identifiers, starting with a letter or digit. Use a bounded uppercase HTTP method and a positive integer rule ID.
+Use UTF-8 JSON up to 4 MiB. WireZap follows I-JSON: it refuses duplicate names and an escaped lone surrogate such as `\ud800`. It also refuses non-finite numbers. An escaped surrogate pair such as `\ud83d\udd12` is one character and is accepted. A HAR capture, browser recording or embedded SBOM may still contain a lone surrogate, because browsers and other tools write them. [I-JSON](https://www.rfc-editor.org/rfc/rfc7493#section-2.1) Assign opaque identifiers to the project, run, target, route, variant, and input. Keep them independent of tokens, account names, and captured URLs. Use up to 128 ASCII letters, digits, hyphens, and underscores for finding identifiers, starting with a letter or digit. Use a bounded uppercase HTTP method and a positive integer rule ID.
 
 ### Example assessment record
 
@@ -527,7 +527,7 @@ PYTHONPATH=. python3 tests/fuzz_wirezap_share.py -runs=100000 -max_len=256 \
 
 ## Optional team workflow fuzz check
 
-Five targets check the review and handoff commands against independent models. The review and handoff targets append, retry, conflict and damage entries through the library and the command line, then compare the directory byte for byte with the model. The evidence target saves a review and supplies matching, altered, oversized, missing and special-file evidence. The verification target checks each verdict and its reasons against the documented rules. The JSON target compares the strict decoder with Python's parser under random structure limits. Use a writable scratch corpus for each target.
+Five targets check the review and handoff commands against independent models. The review and handoff targets append, retry, conflict and damage entries through the library and the command line, then compare the directory byte for byte with the model. The evidence target saves a review and supplies matching, altered, oversized, missing and special-file evidence. The verification target checks each verdict and its reasons against the documented rules. The JSON target compares the strict decoder with Python's parser under random structure limits, with surrogate halves that may or may not pair up. Use a writable scratch corpus for each target.
 
 ```sh
 PYTHONPATH=. python3 tests/fuzz_wirezap_review.py -runs=100000 -max_len=512 -seed=7302 /path/to/review-corpus
@@ -547,7 +547,7 @@ python3 -m tools.wirezap.review assessment.json --finding "$finding_id" --direct
 JSON
 ```
 
-Decisions are `confirmed`, `dismissed`, or `needs_review`. Read the numbered JSON files for that finding in revision order. Use zero for the first edit, then the last accepted revision number. Exit code 2 means a revision conflict. Read the accepted entry before resubmitting. Repeating an identical accepted edit returns its original revision; the retry needs write access to the directory. A missing directory, or a path that is not a directory, exits with code 1. On Linux the command flushes the entry and the directory's record of its name before it reports the revision, so an accepted entry survives a crash or power loss. Windows offers no such directory flush. An interrupted process can leave a private temporary file. Only numbered entries are accepted decisions.
+Decisions are `confirmed`, `dismissed`, or `needs_review`. The reason must be Unicode text: a decision with an escaped lone surrogate is refused, but entries saved by earlier versions with one still open. Read the numbered JSON files for that finding in revision order. Use zero for the first edit, then the last accepted revision number. Exit code 2 means a revision conflict. Read the accepted entry before resubmitting. Repeating an identical accepted edit returns its original revision; the retry needs write access to the directory. A missing directory, or a path that is not a directory, exits with code 1. On Linux the command flushes the entry and the directory's record of its name before it reports the revision, so an accepted entry survives a crash or power loss. Windows offers no such directory flush. An interrupted process can leave a private temporary file. Only numbered entries are accepted decisions.
 
 Before appending a decision, WireZap checks the preceding numbered entry’s structure, finding and project. Numbered entries must be regular files in the private history directory. A damaged entry stops the append so the reviewer can inspect the history. Each entry identifies the project, assessment, finding, author and evidence digests. Retain the original assessment and HAR separately to revisit the evidence. The command leaves those inputs and automated verdicts intact. Review reasons may contain sensitive details. Keep the directory out of recipient exports.
 

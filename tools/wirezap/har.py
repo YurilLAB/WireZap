@@ -409,7 +409,9 @@ def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint
         allow_document_constraint=allow_document_constraint,
     )
 
-    document = decode_json(raw, allow_bom=True, structure_scale=HAR_STRUCTURE_SCALE)
+    document = decode_json(
+        raw, allow_bom=True, structure_scale=HAR_STRUCTURE_SCALE, allow_lone_surrogates=True
+    )
     log = document.get("log") if isinstance(document, dict) else None
     if not isinstance(log, dict) or log.get("version") != "1.2":
         raise ValueError("Expected a HAR 1.2 log")

@@ -35,8 +35,8 @@ VALID_AUTHORS = ["alice", "bob", "Reviewer_2", "a" * 128, "CON"]
 AUTHORS = [*VALID_AUTHORS, "", "-alice", "a" * 129, "al ice", "\N{LATIN SMALL LETTER A WITH ACUTE}lice",
            "alice\n", 7, None]
 VALID_REASONS = ["Reviewed", "Recheck after the role change", "x" * 4096, "\U0001f512" * 4096,
-                 "e\N{COMBINING ACUTE ACCENT}", chr(0xD800), "\N{ZERO WIDTH SPACE}"]
-REASONS = [*VALID_REASONS, " ", "\t\n", "\N{NO-BREAK SPACE}", "x" * 4097, "\U0001f512" * 4097, 5, None, ["x"]]
+                 "e\N{COMBINING ACUTE ACCENT}", "\N{ZERO WIDTH SPACE}"]
+REASONS = [*VALID_REASONS, chr(0xD800), "r" + chr(0xDFFF), " ", "\t\n", "\N{NO-BREAK SPACE}", "x" * 4097, "\U0001f512" * 4097, 5, None, ["x"]]
 BADLY_TYPED = [True, False, -1, 1.0, "1", None, 10**9, 10**9 - 1, 2**64]
 DAMAGE = ["junk", "foreign", "misfiled", "directory", "symlink"]
 SCRATCH = "/dev/shm" if os.path.isdir("/dev/shm") else None
@@ -118,6 +118,7 @@ def valid_edit(edit):
     return (type(author) is str and SELECTOR.match(author) is not None
             and type(edit["decision"]) is str and edit["decision"] in DECISIONS
             and type(reason) is str and reason.strip() != "" and len(reason) <= 4096
+            and not any(0xD800 <= ord(c) <= 0xDFFF for c in reason)
             and type(previous) is int and 0 <= previous < 10**9)
 
 
