@@ -34,6 +34,7 @@ import java.awt.Toolkit;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
+import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
@@ -548,8 +549,6 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
         awaitFocusAndAnnouncement(savePdf.target(), "Saved wirezap-reviewed-report.pdf.");
         assertTrue(spoken.contains("Saved wirezap-reviewed-report.pdf."), spoken.toString());
 
-        // Xvfb cannot move real focus here, and the focus manager drops a focus event for a control
-        // without focus, so deliver the events to the button's focus listeners directly.
         executeInEdt(
                 () -> {
                     var button = savePdf.target();
@@ -560,19 +559,25 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                     assertEquals(
                             "Saved wirezap-reviewed-report.pdf.",
                             button.getAccessibleContext().getAccessibleDescription());
-                    for (var listener : button.getFocusListeners()) {
-                        listener.focusLost(new FocusEvent(button, FocusEvent.FOCUS_LOST, false));
-                    }
-                    // The control's own description returns after the focus change is delivered,
-                    // so a screen reader does not read the tooltip on the control it leaves.
-                    assertEquals(
-                            "Saved wirezap-reviewed-report.pdf.",
-                            button.getAccessibleContext().getAccessibleDescription());
                 });
+        // The control's own description returns after the focus change is delivered, so a screen
+        // reader does not read the tooltip on the control it leaves.
         assertEquals(
-                tooltip,
-                executeInEdt(
-                        () -> savePdf.target().getAccessibleContext().getAccessibleDescription()));
+                "Saved wirezap-reviewed-report.pdf.",
+                moveFocusAway(savePdf.target(), text.target()));
+        Pause.pause(
+                new Condition("the Save PDF button to describe itself again") {
+                    @Override
+                    public boolean test() {
+                        return tooltip.equals(
+                                executeInEdt(
+                                        () ->
+                                                savePdf.target()
+                                                        .getAccessibleContext()
+                                                        .getAccessibleDescription()));
+                    }
+                },
+                10000);
         assertNull(
                 executeInEdt(
                         () -> text.target().getAccessibleContext().getAccessibleDescription()));
@@ -869,13 +874,7 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                 "Redaction applied. Matching text still visible: 1. Choose Find Sensitive Text to"
                         + " review it.");
         var area = text.target();
-        // Xvfb cannot move real focus here, so deliver the focus events to the listeners directly.
-        executeInEdt(
-                () -> {
-                    for (var listener : area.getFocusListeners()) {
-                        listener.focusLost(new FocusEvent(area, FocusEvent.FOCUS_LOST, false));
-                    }
-                });
+        moveFocusAway(area, review.button(withText("Find Sensitive Text")).target());
         Pause.pause(
                 new Condition("the outcome leaves the report text with focus") {
                     @Override
@@ -914,7 +913,9 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
         awaitStatus("Redaction undone. The restored text is selected.");
         awaitFocusAndAnnouncement(area, "Redaction undone. The restored text is selected.");
 
-        // Once the focus has been read, an outcome is described at once.
+        // Once the focus has been read, an outcome is described at once. Where focus really moved
+        // to the report text, as on Windows, give it the half second a screen reader needs.
+        Pause.pause(600);
         assertEquals(
                 "Redaction applied again. Review the visible text before saving.",
                 executeInEdt(
@@ -940,6 +941,53 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                                         .getLayeredPane()
                                         .getAccessibleContext()
                                         .getAccessibleRole()));
+    }
+
+    /**
+     * Moves focus away from {@code control} for good and returns the control's description as the
+     * focus change is delivered. Where the control really has focus, as on Windows, focus moves to
+     * {@code next}. Xvfb has no window manager, so no window regains focus after a modal closes and
+     * the focus manager drops focus events for the control: the event goes to its listeners.
+     */
+    private String moveFocusAway(JComponent control, JComponent next) {
+        var seen = new AtomicReference<String>();
+        var probe =
+                new FocusAdapter() {
+                    @Override
+                    public void focusLost(FocusEvent event) {
+                        if (!event.isTemporary()) {
+                            seen.compareAndSet(
+                                    null,
+                                    control.getAccessibleContext().getAccessibleDescription());
+                        }
+                    }
+                };
+        boolean focused =
+                executeInEdt(
+                        () -> {
+                            control.addFocusListener(probe);
+                            if (control.isFocusOwner()) {
+                                next.requestFocusInWindow();
+                                return true;
+                            }
+                            for (var listener : control.getFocusListeners()) {
+                                listener.focusLost(
+                                        new FocusEvent(control, FocusEvent.FOCUS_LOST, false));
+                            }
+                            return false;
+                        });
+        if (focused) {
+            Pause.pause(
+                    new Condition("focus to leave the control") {
+                        @Override
+                        public boolean test() {
+                            return seen.get() != null;
+                        }
+                    },
+                    10000);
+        }
+        executeInEdt(() -> control.removeFocusListener(probe));
+        return seen.get();
     }
 
     private void pressBinding(KeyStroke keys) {
