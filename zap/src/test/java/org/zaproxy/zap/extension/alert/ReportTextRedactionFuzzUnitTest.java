@@ -239,6 +239,32 @@ class ReportTextRedactionFuzzUnitTest {
             assertTrue(
                     found.remainingAfterSelection() < found.exactCount() + found.similarCount(),
                     context);
+            // A form is counted when some character of it lies outside every exact occurrence,
+            // widened to whole graphemes, because redacting the exact occurrences leaves it
+            // visible.
+            int counted = 0;
+            for (int j = 0; j < forms.length; j += 2) {
+                boolean visible = false;
+                for (int k = forms[j]; k < forms[j + 1] && !visible; k++) {
+                    boolean inside = false;
+                    for (int e = 0; e < found.exact().length && !inside; e += 2) {
+                        inside =
+                                boundaries.previousSetBit(found.exact()[e]) <= k
+                                        && k < boundaries.nextSetBit(found.exact()[e + 1]);
+                    }
+                    visible = !inside;
+                }
+                counted += visible ? 1 : 0;
+            }
+            assertEquals(counted, found.similarCount(), context);
+            // Redacting the selection removes only what lies wholly inside it.
+            int remaining = 0;
+            for (int[] ranges : new int[][] {found.exact(), found.similar()}) {
+                for (int j = 0; j < ranges.length; j += 2) {
+                    remaining += ranges[j] < selection[0] || ranges[j + 1] > selection[1] ? 1 : 0;
+                }
+            }
+            assertEquals(remaining, found.remainingAfterSelection(), context);
             int[] all = found.allForms();
             assertEquals(found.exact().length + forms.length, all.length, context);
             for (int i = 2; i < all.length; i += 2) {

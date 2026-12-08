@@ -99,9 +99,14 @@ class ReportTextRedactionUnitTest {
 
     @Test
     void ignoresFormsThatAnExactMatchAlreadyCovers() {
-        // "Aa" overlaps the exact match and disappears with it.
+        // The form "aa" at the selection is the exact match itself. "Aa" shares only one character
+        // with it, so its "A" would stay visible and it counts as another form.
         var found = ReportTextRedaction.occurrences("Aaa", 1, 3);
         assertEquals(1, found.exactCount());
+        assertEquals(1, found.similarCount());
+        // A form wholly inside the exact match disappears with it.
+        found = ReportTextRedaction.occurrences("xAbcx Abc", 1, 4);
+        assertEquals(2, found.exactCount());
         assertEquals(0, found.similarCount());
         // Punctuation alone would match every space, so it has no other forms.
         found = ReportTextRedaction.occurrences("a+b a b", 1, 2);
@@ -116,6 +121,9 @@ class ReportTextRedactionUnitTest {
         String source = "A1B2C3D4a1b2c3d4a";
         var found = ReportTextRedaction.occurrences(source, 8, 17);
         assertEquals(1, found.exactCount());
+        // It is counted, so the confirmation offers to include it rather than leave A1B2C3D4.
+        assertEquals(1, found.similarCount());
+        assertEquals(1, found.remainingAfterSelection());
         assertEquals("[REDACTED]", ReportTextRedaction.redact(source, found.allForms()));
         // The literal 1 inside &#51; cuts through %&#51;&#49;, which decodes to %31 and then 1.
         source = "1 %&#51;&#49;";

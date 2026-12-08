@@ -56,8 +56,8 @@ final class ReportTextRedaction {
      * @param passage the selection, expanded to whole graphemes.
      * @param selection the expanded selection, as {@code [start, end]}.
      * @param exact every exact, case-sensitive occurrence of the passage, the selection included.
-     * @param similar other forms of the passage that no exact occurrence overlaps, such as another
-     *     letter case or an escaped form.
+     * @param similar other forms of the passage that exact occurrences do not cover completely,
+     *     such as another letter case or an escaped form.
      * @param forms every other form of the passage, also those that an exact occurrence only partly
      *     overlaps, such as an escape that a literal match cuts through.
      */
@@ -71,7 +71,10 @@ final class ReportTextRedaction {
             return similar.length / 2;
         }
 
-        /** Exact occurrences and other forms that remain visible after redacting the selection. */
+        /**
+         * Exact occurrences and other forms that remain visible, wholly or in part, after redacting
+         * the selection.
+         */
         int remainingAfterSelection() {
             return countOutside(exact, selection) + countOutside(similar, selection);
         }
@@ -104,7 +107,8 @@ final class ReportTextRedaction {
         private static int countOutside(int[] ranges, int[] selection) {
             int count = 0;
             for (int i = 0; i < ranges.length; i += 2) {
-                if (ranges[i] >= selection[1] || ranges[i + 1] <= selection[0]) {
+                // Redacting the selection removes a range only if the selection covers all of it.
+                if (ranges[i] < selection[0] || ranges[i + 1] > selection[1]) {
                     count++;
                 }
             }
@@ -122,7 +126,9 @@ final class ReportTextRedaction {
         int[] similar = new int[0];
         int[] forms = new int[0];
         if (ReportTextForms.searchable(passage)) {
-            // A form that overlaps an exact occurrence is not counted again.
+            // A form that exact occurrences cover completely disappears with them and is not
+            // counted
+            // again. One they only partly cover would leave the rest visible, so it is counted.
             var covered = new BitSet(source.length());
             for (int i = 0; i < exact.length; i += 2) {
                 covered.set(
@@ -132,8 +138,7 @@ final class ReportTextRedaction {
             similar = new int[forms.length];
             int count = 0;
             for (int i = 0; i < forms.length; i += 2) {
-                int next = covered.nextSetBit(forms[i]);
-                if (next < 0 || next >= forms[i + 1]) {
+                if (covered.nextClearBit(forms[i]) < forms[i + 1]) {
                     similar[count++] = forms[i];
                     similar[count++] = forms[i + 1];
                 }
