@@ -113,7 +113,7 @@ class DetectionGraderTest(unittest.TestCase):
         self.assertEqual((active["true_positives"], active["false_positives"], active["missed"]), (1, 2, 3))
         self.assertEqual(active["false_positive_keys"], ["40012 /search-safe q", "40018 /item other"])
         self.assertEqual((active["precision"], active["recall"]), (0.333, 0.25))
-        self.assertEqual((ptk["true_positives"], ptk["recall"]), (1, 1.0))
+        self.assertEqual((ptk["true_positives"], ptk["recall"], ptk["missed_keys"]), (1, 0.5, ["ptk /contact"]))
 
     def test_counts_every_rule_s_instances_and_the_reused_exchanges(self):
         report = self.report((10021, [(self.BASE + "/legacy", ""), (self.BASE + "/about", "")]),

@@ -48,7 +48,8 @@ EXPECTED = frozenset({
     (10010, "/login", None), (10054, "/login", None), (10202, "/login", None),
     (2, "/contact", None),
     (40012, "/search", "q"), (40018, "/item", "id"), (6, "/file", "name"), (90020, "/ping", "host"),
-    ("ptk", "/app", None),
+    # PTK's SAST engine finds the DOM sink, and its DAST engine the internal address on the contact page.
+    ("ptk", "/app", None), ("ptk", "/contact", None),
 })
 # Pages a crawler can reach from the home page by following links and forms.
 PAGES = ("/", "/about", "/hours", "/legacy", "/server-info", "/login", "/login-safe", "/contact", "/press",
