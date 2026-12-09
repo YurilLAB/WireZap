@@ -369,11 +369,17 @@ public class HostProcess implements Runnable {
 
             for (StructuralNode startNode : startNodes) {
                 Map<String, NodeToScan> getNodesToScan = new LinkedHashMap<>();
+                // The first node traversed, normally the start node, is the one the host plugins
+                // scan. The preferred order of the GET nodes moves directories to the front, so
+                // the first node to scan can be any directory of the host.
+                String[] firstGetKey = {null};
+                int[] firstOtherId = {-1};
                 traverse(
                         startNode,
                         true,
                         node -> {
                             if (canScanNode(node)) {
+                                boolean first = firstGetKey[0] == null && firstOtherId[0] == -1;
                                 int nodeHistoryId = node.getHistoryReference().getHistoryId();
                                 if (node.getMethod().equals(HttpRequestHeader.GET)) {
                                     URI uri = node.getURI();
@@ -385,20 +391,29 @@ public class HostProcess implements Runnable {
                                                 new NodeToScan(
                                                         nodeHistoryId, uri.getEscapedPath()));
                                     }
+                                    if (first) {
+                                        firstGetKey[0] = key;
+                                    }
                                 } else {
                                     messagesIdsToAppScan.add(nodeHistoryId);
+                                    if (first) {
+                                        firstOtherId[0] = nodeHistoryId;
+                                    }
                                 }
                             }
                         });
 
+                if (messageIdToHostScan == -1) {
+                    if (firstGetKey[0] != null) {
+                        messageIdToHostScan = getNodesToScan.get(firstGetKey[0]).getHistoryId();
+                    } else if (firstOtherId[0] != -1) {
+                        messageIdToHostScan = firstOtherId[0];
+                    }
+                }
                 addGetNodesInPreferredOrder(messagesIdsToAppScan, getNodesToScan);
                 getAnalyser().start(startNode);
             }
             nodeInScopeCount = messagesIdsToAppScan.size();
-
-            if (!messagesIdsToAppScan.isEmpty()) {
-                messageIdToHostScan = messagesIdsToAppScan.get(0);
-            }
 
             logScanInfo();
 
@@ -782,6 +797,15 @@ public class HostProcess implements Runnable {
      *
      * @return the number of messages that will be scanned.
      */
+    /**
+     * Gets the ID of the message the host plugins scan.
+     *
+     * @return the message ID, or {@code -1} if there is no message to scan.
+     */
+    int getMessageIdToHostScan() {
+        return messageIdToHostScan;
+    }
+
     public int getTestTotalCount() {
         return nodeInScopeCount;
     }

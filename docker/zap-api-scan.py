@@ -361,6 +361,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
                 if zap_alpha:
                     params.extend(['-addoninstall', 'pscanrulesAlpha'])
 
+            params.extend(ptk_browser_params(zap_options, client_spider_option=None))
             add_zap_options(params, zap_options)
 
             process = start_zap_in_own_session(port, params)
@@ -379,6 +380,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
             if (zap_alpha):
                 params.extend(['-addoninstall', 'pscanrulesAlpha'])
 
+        ptk_browser_params(zap_options, local=False, client_spider_option=None)
         add_zap_options(params, zap_options)
 
         try:

@@ -12,6 +12,9 @@ WireZap can now summarize a private recording of which screens a particular brow
 - [Repeat crawl requests](#repeat-crawl-requests)
 - [Client Spider requests](#client-spider-requests)
 - [Signing in during a Traditional Spider crawl](#signing-in-during-a-traditional-spider-crawl)
+- [Seeded detection corpus](#seeded-detection-corpus)
+- [Stock ZAP and WireZap on the corpus](#stock-zap-and-wirezap-on-the-corpus)
+- [Larger workloads](#larger-workloads)
 - [Crawler measurement research and checks](#crawler-measurement-research-and-checks)
 - [Repeat a paired package comparison](#repeat-a-paired-package-comparison)
 - [Review a recorded browser map](#review-a-recorded-browser-map)
@@ -294,7 +297,7 @@ A third site checks that reuse does not change what a scan finds. It is a small 
 
 Precision and recall were 1.0 in every category of every run. The ten runs with both spiders reported the same alerts, down to the number of instances of each of 23 rules, unscored ones included; the two without the Client Spider reported the same 20 rules without PTK's three. Reuse answers only the spiders' requests, never the active scan's, and passive rules skip a reused response because they checked it when it first arrived. On this site the spiders were given 8 or 9 responses from the inventory, so the comparison is not empty, but the site is small and each rule finds its issue at once. It shows that reuse hid nothing here, not that it never could. The row with browser reads answered used a build that always answered them (core JAR SHA-256 `d9a6be48dd5dddc45d68557ee76ad60dd9cda9e807883f78cdd144ab451b4ec9`), as the committed code does with `wirezap.crawl.reuse.browserReads=true`; PTK's static analysis read copies of the pages there and still reported its two findings.
 
-An earlier round of the same runs showed why PTK needs its own browser setting. PTK's active scan rule runs its DAST and IAST engines in a crawl of its own, with the browser `ptk.activescan.browserId` names, `firefox-headless` by default, whatever browser the spiders use. On a machine without Firefox that crawl does not start and reports nothing: PTK then found only the DOM sink, through the SAST engine in the Client Spider, and nothing at all with SAST moved to the active scan. The benchmark now passes the spiders' browser to PTK. A packaged scan should have the browser it names, or set the option.
+An earlier round of the same runs showed why PTK needs its own browser setting. PTK's active scan rule runs its DAST and IAST engines in a crawl of its own, with the browser `ptk.activescan.browserId` names, `firefox-headless` by default, whatever browser the spiders use. On a machine without Firefox that crawl does not start and reports nothing: PTK then found only the DOM sink, through the SAST engine in the Client Spider, and nothing at all with SAST moved to the active scan. The benchmark now passes the spiders' browser to PTK. The packaged full and API scans check that PTK's browser is installed, pick an installed one where the option is not set, and warn when PTK analysed no page or only some. [Warnings](error-codes.md#warnings-with-category-codes)
 
 ##### Checks of the code
 
@@ -385,6 +388,100 @@ On 9 December 2026 the packaged Linux build (core JAR SHA-256 `9a3bb3e4bc820c43e
 | Flask shop with `-I` | Plan | Warned of one page. The script exited 0, as `-I` asks when only warnings remain. |
 
 The rules are a heuristic, so the warning is advice. They miss a sign-in that answers 200 instead of redirecting, as JSON sign-in APIs often do, a password field with another name, and a page that shows its sign-in form with status 200 or sends the visitor to another origin, as single sign-on does. A form with a password field that is not a sign-in, such as a password change, counts as one when it redirects and sets a cookie. The 43 unit tests of the watch cover each rule and its edges. Of 30 changes to the code, 28 failed a test. In the other two, the pages that asked for a sign-in are kept after it, or a message without a response is read; neither changes what is counted.
+
+### Seeded detection corpus
+
+The clinic in [Vulnerability findings](#vulnerability-findings) has 15 issues, and every rule finds its issue at once, so it cannot show a lost detection or a new false alarm. The corpus has 345 cases in 43 classes. Its server edition serves 319: 152 seeded issues (84 for passive rules, 68 for active rules), a fixed twin for 143 of them, and 24 decoys that look like an issue but are safe, such as a JSON response that echoes its input, a public font with `Access-Control-Allow-Origin: *`, or a version number that looks like a private address. Its browser edition serves 26: ten DOM sinks for PTK with their twins, and three server issues behind links that only a script or a button creates. Each class has several variants: SQL injection on numeric, quoted, `LIKE`, `ORDER BY`, error and blind pages; command injection quoted and unquoted, POST, Windows and blind; path traversal joined, absolute, prefix-checked, decoded twice and on Windows; and the like. The pages emulate what they need without running anything: SQL on an in-memory SQLite database, a shell parser for command lines, a template evaluator and a fixed file table. Like current servers, the site drops CR and LF from response fields, except on the pages built for header injection. [Site](../tests/fixture_wirezap_detection_corpus.py), [benchmark and scoring](../tests/benchmark_wirezap_detection_corpus.py), [recorded results](benchmarks/detection-corpus-2026-12-09.jsonl)
+
+A scan of the server edition runs the Traditional Spider, the passive scan and an active scan of the classes' rules at medium strength and threshold; the browser edition adds the Client Spider and the DOM rules with the spiders' Firefox: PTK's rule, or in stock ZAP the DOM XSS add-on's rule 40026, which WireZap leaves out in favour of PTK. The policy lists both, and each installation runs the one it has. An alert's class comes from its rule or, where one rule reports different issues, from its alert reference: the CORS rule's `40040-2` is a wildcard and `40040-3` a reflected origin, and PTK's checks for SQL injection, command injection, XSS, version control files and open redirects count under those classes. An alert is a true positive when it names a seeded case of its class: the page and, for an injection, the parameter. Anywhere else it is a false positive, except where it names a seeded issue under a neighbouring class. The reflected XSS rule finds the stored XSS guestbook, which shows the input right after it is posted, and the header injection page whose split response lets an attacker write the page; those are listed as reclassified. Tests check every case on the live site: each seeded page shows its issue, and no twin or decoy does, by the class's own proof (for example a breakout marker for XSS, a `root:x:0:0` line for path traversal, an injected field for header injection).
+
+The scan writes its alerts with a template of its own. The bundled traditional templates look up an alert's instances by its name and risk, so two alert references of one rule with the same name and risk show the first one's instances twice and lose the second's. In the first run that hid five path traversal pages, three open redirects and others. Reports 0.46.0 and upstream's main branch both do this. The scan also lifts ZAP's limit of five instances of a systemic alert for each host, because the corpus seeds six server versions on its one host; the limit only shortens a report.
+
+Three runs of each edition on 9 December 2026 gave the same cases, false positives and reclassifications every time (Linux package `a4274c4a`, Firefox 162, loopback only):
+
+| Edition | Category | Seeded | Found | False positives | Missed | Precision | Recall | Seconds | Requests at the site |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| Server | Passive | 84 | 83 | 12 | 1 | 0.874 | 0.988 | 123, 123, 123 | 34,653, 34,912, 35,050 |
+| Server | Active | 68 | 64 | 4 | 4 | 0.941 | 0.941 | | |
+| Browser | Active | 3 | 3 | 0 | 0 | 1.000 | 1.000 | 149, 147, 147 | 900, 899, 899 |
+| Browser | PTK | 10 | 10 | 1 | 0 | 0.909 | 1.000 | | |
+
+The five misses are the rules' own limits:
+
+- A `.env` file served as `text/plain`. The `.env` rule accepts only `application/octet-stream` or no content type, as nginx and Apache send; it found the copy served as nginx serves it.
+- A redirect that accepts any value starting with `/`. The redirect rule sends `//host` only at high strength.
+- Razor's `@(...)` syntax, which the template injection rule does not try.
+- A `PHPSESSID` in a link's query. ZAP's Spider removes session parameters before it requests a URL, and the rule reads only requested URLs; it found the `;jsessionid` path parameter.
+- SQL injection in `ORDER BY`, where neither the true and false conditions nor an error change the page.
+
+The 16 false positives of the server edition are the rules' too: the cookie poisoning rule on two pages that allow only listed languages; the error disclosure rule on the four twins that answer a generic 500 page and on a directory listing; the path traversal rule's low-confidence check on two redirect pages; the private address rule on a version number; the sensitive URL rule on a `user` parameter; the SQL injection rule on two XPath injection pages; the cross-domain rule on the public font; and Retire.js reading the version `2.31.0.min` from the name `moment-2.31.0.min.js`, whose content says 2.31.0. The browser edition's one is PTK's static analysis on a redirect whose value an allow-list checks.
+
+A later comparison run missed the stored XSS guestbook once. ZAP's persistent XSS rules post a marker into every field, read every page for it, then attack the fields whose marker they found. The guestbook showed only its last 50 posts, and in one of four logged runs ZAP ran other rules between the first two steps: their 83 posts pushed the marker off the page before the spider rule read it. The page now shows the last 1,000 posts, more than a scan sends (about 130). Six later runs, two of each edition through the comparison below and two more of the server edition, matched the baseline, the guestbook included.
+
+Building the corpus found a core bug. Since upstream's change to avoid scanning `/path/` and `/path` at once (April 2025), rules that scan a whole host, such as the hidden file and Spring Actuator rules, scanned the last directory the scan found instead of its start, so they probed `/directory-browsing/uploads/.git/config` instead of `/.git/config`. WireZap now gives them the first node of the scan (`15682f3`); upstream's main branch still has the bug.
+
+Java CI runs both editions on every push and fails on a regression: a case that every recorded run found is missed, a false positive is not in the recorded set, an edition does not run, or a scan does not complete. Cases found in some recorded runs only, and fewer false positives, pass and are listed as improvements. The job summary shows each category against the baseline, and the results are uploaded. After a change that should find more, run each edition three times and record the rows as the new baseline:
+
+```sh
+unshare --net -- python3 tests/with_loopback_only.py --inside "$(readlink /proc/self/ns/net)" \
+    python3 tests/benchmark_wirezap_detection_corpus.py <installation> <firefox> \
+    --edition server --edition browser --repeats 3 --output rows.jsonl
+python3 tests/check_wirezap_detection_gate.py --write rows.jsonl tests/fixtures/detection-baseline.json \
+    --note "what the rows were recorded on"
+```
+
+A new Retire.js release can list a twin's library version as vulnerable, so a bump of that add-on can need a newer twin. [Gate](../tests/check_wirezap_detection_gate.py), [baseline](../tests/fixtures/detection-baseline.json)
+
+### Stock ZAP and WireZap on the corpus
+
+Both products scanned both corpus editions with the same plan: the same spiders and time limits, the same list of active rules at medium strength and threshold, the same report template and `alert.systemicLimit=0`, Firefox 162, loopback only. Stock ZAP is the official 2.17.1 Linux archive, checked against the SHA-256 in the [roadmap](roadmap.md); WireZap is the package `a4274c4a`. Each product scanned each edition twice on 9 December 2026, and the one that went first alternated. A rule an installation does not have is reported by its plan as unrecognised and does not run. [Comparison](../tests/benchmark_wirezap_stock_comparison.py), [recorded results](benchmarks/stock-comparison-2026-12-09.jsonl)
+
+| Edition | Category | Seeded | Stock found, false | WireZap found, false | Stock precision, recall | WireZap precision, recall |
+| --- | --- | ---: | --- | --- | --- | --- |
+| Server | Passive | 84 | 77 and 79, 13 | 83, 12 | 0.857, 0.928 | 0.874, 0.988 |
+| Server | Active | 68 | 57, 4 | 64, 4 | 0.934, 0.838 | 0.941, 0.941 |
+| Browser | Active | 3 | 3, 0 | 3, 0 | 1.000, 1.000 | 1.000, 1.000 |
+| Browser | DOM | 10 | 8, 0 | 10, 1 | 1.000, 0.800 | 0.909, 1.000 |
+
+| Edition | Stock seconds | WireZap seconds | Stock requests at the site | WireZap requests at the site |
+| --- | --- | --- | --- | --- |
+| Server | 96, 96 | 123, 123 | 22,306, 22,815 | 34,653, 35,175 |
+| Browser | 163, 162 | 148, 146 | 712, 712 | 894, 900 |
+
+WireZap found 13 server cases in both runs that stock did not:
+
+- Nine come from rules stock does not ship. The backup file rule (10095, two cases) and the CORS rule (40040, three) are in the beta active rules add-on, and stock's plan reported both as unrecognised. The Permissions-Policy rule (one case) and the site isolation rules (three) are in the beta passive rules add-on. Stock's Linux archive has neither add-on.
+- Two come from WireZap's host-scan fix (`15682f3`). Stock has the hidden file and Spring Actuator rules and ran them, but on the last directory it found, so it never asked for `/.git/config` or `/actuator/health`.
+- Two are anti-clickjacking cases. Stock found two of the four in one run and all four in the other, all from the same rule (10020); WireZap found all four each time. The cause was not traced. Upstream changed how the alert tree stores alerts in `f052fa3f4`, after the 2.17.1 release branched; WireZap has that change.
+
+The one false positive only stock reported was the HttpOnly cookie rule on the decoy that signs out by clearing a cookie with `Max-Age=0`; WireZap, with passive rules release 80 against stock's 79, did not report it. In the browser edition, stock's DOM XSS rule (40026) found 8 of the 10 DOM sinks with no false positive. It missed the string passed to `setTimeout` from the fragment and the sink fed by `postMessage`. PTK found all 10, and flagged the fixed redirect page whose value an allow-list checks.
+
+WireZap's server scans took 27 seconds longer and sent 55% more requests. Its scans ran two active rules stock does not have, one of them the backup file rule, which asks for several name variants of every page; the time each rule took was not measured. In the browser edition, stock's DOM XSS rule took longer than PTK's. Besides those add-ons, stock ships the AJAX Spider and DOM XSS add-ons, which WireZap leaves out, and WireZap adds access control, custom payloads, HTTPS information, parameters and PTK; eight shared add-ons differ by one version, among them the active rules (85 against 84) and passive rules (80 against 79). To repeat the comparison:
+
+```sh
+unshare --net -- python3 tests/with_loopback_only.py --inside "$(readlink /proc/self/ns/net)"     python3 tests/benchmark_wirezap_stock_comparison.py measure <stock> <wirezap> <firefox> rows.jsonl     --edition server --edition browser --repeats 2
+python3 tests/benchmark_wirezap_stock_comparison.py summarize rows.jsonl
+```
+
+### Larger workloads
+
+A workload is one or more complete copies of the corpus's server edition, each on its own origin with its own state, scanned in one plan: a Traditional Spider job for each copy, the passive scan, one active scan of the corpus's rules over every copy, and the report. While the plan runs, the benchmark samples the resident memory of ZAP's Java process every second, and sends a request through ZAP's proxy every second to a separate origin outside the scan, which measures how quickly ZAP still answers a person's own traffic. Each size ran once on 9 December 2026, with the package `a4274c4a`, ZAP's default settings and loopback only. [Benchmark](../tests/benchmark_wirezap_scale.py), [recorded results](benchmarks/scale-2026-12-09.jsonl)
+
+| Copies | Cases | Seconds | Spider, active scan seconds | Requests at the sites | Requests a second | Peak, mean memory MiB | Proxy latency median, 95th percentile, slowest ms |
+| ---: | ---: | ---: | --- | ---: | ---: | --- | --- |
+| 1 | 319 | 119 | 1, 105 | 34,653 | 291 | 1,556, 1,430 | 3.1, 8.9, 52 |
+| 2 | 638 | 130 | 4, 110 | 72,008 | 555 | 1,685, 1,583 | 3.2, 10.3, 110 |
+| 4 | 1,276 | 261 | 20, 222 | 144,837 | 556 | 1,907, 1,824 | 3.0, 10.3, 78 |
+| 8 | 2,552 | 598 | 115, 441 | 309,123 | 517 | 1,818, 1,752 | 2.7, 18.0, 186 |
+
+Detection held at every size. Each copy's case pages were all requested, and each copy found the same cases with the same 16 false positives as a single copy, with active recall 0.941.
+
+Two copies took about as long as one, four took twice as long and eight five times. ZAP's active scan works on two hosts at a time by default (`scanner.hostPerScan`), so the copies were scanned in pairs, and from two copies on the scan sent about 520 to 560 requests a second. With eight copies the spider jobs, which run one after another, took 115 seconds, and the passive scan needed 28 more seconds at the end. Memory did not grow with the workload: the peak was 1.5 GiB for one copy and 1.8 GiB for eight. The proxy's median answer stayed near 3 ms at every size, and its 95th percentile rose from 9 to 18 ms with eight copies. No probe failed while the plan ran; the three or four failures in each run came after ZAP began to shut down. To repeat the runs:
+
+```sh
+unshare --net -- python3 tests/with_loopback_only.py --inside "$(readlink /proc/self/ns/net)"     python3 tests/benchmark_wirezap_scale.py measure <installation> <firefox> rows.jsonl --copies 1,2,4,8
+python3 tests/benchmark_wirezap_scale.py summarize rows.jsonl
+```
 
 ### Five-page discovery check
 
