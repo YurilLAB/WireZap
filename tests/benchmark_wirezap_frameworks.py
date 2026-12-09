@@ -45,6 +45,7 @@ SITES = {
 }
 ENGINES = ("spider", "spiderClient", "shared")
 USER = "reader"
+CSRF_PLACEHOLDER = "wirezap-csrf-placeholder"
 
 
 def _django_user(site):
@@ -57,8 +58,10 @@ def _django_user(site):
             "parameters": {
                 "loginPageUrl": login,
                 "loginRequestUrl": login,
-                # ZAP replaces the token with the one on the login page.
-                "loginRequestBody": "csrfmiddlewaretoken=token&username={%username%}&password={%password%}",
+                # ZAP replaces the token's value with the one on the login page, wherever that value
+                # appears in the body, so it must appear nowhere else: "token" would rename the field.
+                "loginRequestBody": f"csrfmiddlewaretoken={CSRF_PLACEHOLDER}&username={{%username%}}"
+                                    "&password={%password%}",
             },
             "verification": {"method": "response", "loggedInRegex": r"\QSigned in as\E",
                              "loggedOutRegex": r"\QSign in</a>\E"},

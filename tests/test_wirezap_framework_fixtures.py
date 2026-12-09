@@ -269,8 +269,11 @@ class FrameworkBenchmarkTest(unittest.TestCase):
             context = plan["env"]["contexts"][0]
             self.assertEqual(context["authentication"]["method"], "form")
             body = context["authentication"]["parameters"]["loginRequestBody"]
-            self.assertIn("csrfmiddlewaretoken=", body)
-            self.assertIn("{%username%}", body)
+            self.assertEqual(body, "csrfmiddlewaretoken=wirezap-csrf-placeholder&username={%username%}"
+                                   "&password={%password%}")
+            # ZAP replaces the placeholder wherever it appears, so it must appear only as the token's value.
+            fields = dict(pair.split("=", 1) for pair in body.split("&"))
+            self.assertEqual(body.count(fields["csrfmiddlewaretoken"]), 1)
             self.assertEqual(context["users"][0]["credentials"]["username"], "reader")
             self.assertTrue(re.fullmatch(context["excludePaths"][0], site.base + "/accounts/logout/"))
             self.assertFalse(re.fullmatch(context["excludePaths"][0], site.base + "/accounts/login/"))
