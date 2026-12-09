@@ -9,8 +9,9 @@ from unittest.mock import patch
 import benchmark_wirezap_museum_session as session
 
 from benchmark_wirezap_museum_session import (
-    _plan_session, _wait_for_checkpoint, grade_final, verify_checkpoint,
+    _plan_session, _wait_for_checkpoint, grade_final, later_arrivals, verify_checkpoint,
 )
+from benchmark_wirezap_museum import request_kinds
 from evidence_wirezap_site_pair import EvidenceError
 from fixture_wirezap_museum import museum_site
 from test_wirezap_site_pair_evidence import DOC, exchange, seed
@@ -51,6 +52,26 @@ class MuseumSessionTests(unittest.TestCase):
                     self.assertEqual(report["receipts"]["first_receipts_in_final_export"], len(retained))
                     self.assertEqual(report["receipts"]["second_receipts_in_final_export"], 2)
                     self.assertEqual(report["union_http"], ["collection-stories", "home", "visit"])
+
+    def test_the_client_stage_is_every_arrival_the_checkpoint_did_not_hold_from_either_origin(self):
+        # The site lists arrivals by origin, so the second stage is not the tail of the list.
+        with museum_site() as site:
+            museum, catalog = (site._servers[name] for name in BOTH)
+            exchange(museum, "/")
+            exchange(catalog, "/")
+            exchange(catalog, "/stories/")
+            first = site.arrivals()
+            exchange(museum, "/visit", headers={"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"})
+            exchange(museum, "/", headers={"Sec-Fetch-Mode": "cors"})
+            exchange(catalog, "/", headers={"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"})
+            arrivals = site.arrivals()
+            later = later_arrivals(first, arrivals)
+            self.assertEqual([(origin, row.path) for origin, row in later],
+                             [("museum", "/visit"), ("museum", "/"), ("collection", "/")])
+            self.assertEqual(request_kinds(later), {"navigate": 2, "cors": 1, "none": 0, "other": 0})
+            # Slicing by position would have counted a first-stage collection request instead.
+            self.assertNotEqual(request_kinds(arrivals[len(first):]), request_kinds(later))
+            self.assertEqual(later_arrivals(arrivals, arrivals), [])
 
     def test_repeat_document_requests_only_add_evidence_once_for_previously_http_only_pages(self):
         with museum_site() as site:

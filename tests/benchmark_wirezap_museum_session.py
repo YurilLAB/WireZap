@@ -9,9 +9,10 @@ import signal
 import socket
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+import time
 from urllib.parse import urlsplit
 
-from benchmark_wirezap_museum import SCOPES, _plan, measure_capture
+from benchmark_wirezap_museum import SCOPES, _plan, measure_capture, request_kinds
 from evidence_wirezap_site_pair import EvidenceError, _field
 from fixture_wirezap_museum import HELD_OUT, ROUTES, museum_site
 from fixture_wirezap_site_pair import RECEIPT_HEADER
@@ -32,11 +33,11 @@ def _capture(path):
     return har["entries"]
 
 
-def _plan_session(site, scope, work, chrome=False):
+def _plan_session(site, scope, work, chrome=False, browsers=1):
     plan = _plan(site, "spider", scope, work / "before.har")
     # The file gate lasts longer than the run's hard deadline. Only a verified first stage releases it.
     plan["jobs"].append({"type": "delay", "parameters": {"time": "10:00", "fileName": str(work / "verified")}})
-    plan["jobs"].extend(_plan(site, "spiderClient", scope, work / "after.har", chrome)["jobs"])
+    plan["jobs"].extend(_plan(site, "spiderClient", scope, work / "after.har", chrome, browsers)["jobs"])
     return plan
 
 
@@ -102,6 +103,16 @@ def _wait_for_checkpoint(site, work, allowed, omit_link, stopped, state):
         stopped.wait(0.1)
 
 
+def later_arrivals(first, arrivals):
+    """Return the arrivals that were not in the first stage's snapshot.
+
+    The site lists arrivals by origin, not in time order, so the first stage's share is found
+    by its receipts, not by position.
+    """
+    seen = {row.receipt for _, row in first}
+    return [(origin, row) for origin, row in arrivals if row.receipt not in seen]
+
+
 def grade_final(checkpoint, entries, site, arrivals, allowed, omit_link):
     """Use both snapshots to verify receipts, counting only post-checkpoint arrivals in the second stage."""
     _check_arrivals(arrivals, allowed, omit_link)
@@ -162,7 +173,7 @@ def _require_loopback(site):
 
 
 def measure_session(installation, browser, scope="both", omit_link=False, chrome=False, cache_control="no-store",
-                    config=()):
+                    config=(), browsers=1):
     allowed = SCOPES[scope]
     with (museum_site(named_hosts=True, omit_object_link=omit_link, cache_control=cache_control) as site,
           TemporaryDirectory() as tmp):
@@ -171,19 +182,22 @@ def measure_session(installation, browser, scope="both", omit_link=False, chrome
         state, stopped = {}, Event()
         watcher = Thread(target=_wait_for_checkpoint, args=(site, work, allowed, omit_link, stopped, state))
         watcher.start()
+        started = time.monotonic()
         try:
             with (work / "automation.log").open("wb") as log:
-                stop, code = launch_fixture_plan(_plan_session(site, scope, work, chrome), installation, browser,
-                                                 work, TIMEOUT, stdout=log, chrome=chrome, config=config)
+                stop, code = launch_fixture_plan(_plan_session(site, scope, work, chrome, browsers), installation,
+                                                 browser, work, TIMEOUT, stdout=log, chrome=chrome, config=config)
         except KeyboardInterrupt as interruption:
             stop, code = ("terminated", 143) if interruption.args == (signal.SIGTERM,) else ("cancelled", 130)
         finally:
             stopped.set()
             watcher.join()
+        elapsed = round(time.monotonic() - started)
         arrivals = site.arrivals()
         result = {"session": ["spider", "spiderClient"], "browser": "chrome" if chrome else "firefox",
                   "scope": scope, "removed_object_link": omit_link,
                   "cache_control": cache_control, "config": list(config),
+                  "client_browsers": browsers, "elapsed_seconds": elapsed,
                   "runner_stop": stop, "exit_code": code, "status": "incomplete",
                   **_scope_results(arrivals, allowed, omit_link)}
         if stop in ("terminated", "cancelled"):
@@ -194,6 +208,7 @@ def measure_session(installation, browser, scope="both", omit_link=False, chrome
         if stop != "finished" or code != 0:
             return {**result, "reason": "session_did_not_finish"}
         result["first_stage"] = checkpoint.evidence
+        result["client_request_kinds"] = request_kinds(later_arrivals(checkpoint.arrivals, arrivals))
         try:
             assessment = grade_final(checkpoint, _capture(work / "after.har"), site, arrivals, allowed, omit_link)
         except EvidenceError as error:
@@ -214,9 +229,12 @@ def main():
                         help="serve pages without Cache-Control: no-store, as many sites do")
     parser.add_argument("--config", action="append", default=[], metavar="KEY=VALUE",
                         help="a further ZAP option, such as wirezap.crawl.reuse.uncacheable=true")
+    parser.add_argument("--client-browsers", type=int, choices=range(1, 9), default=1, metavar="1-8",
+                        help="browsers for the Client Spider stage (default 1)")
     args = parser.parse_args()
     result = measure_session(args.installation.resolve(), args.firefox.resolve(), args.scope, args.omit_object_link,
-                             args.chrome, None if args.no_cache_control else "no-store", tuple(args.config))
+                             args.chrome, None if args.no_cache_control else "no-store", tuple(args.config),
+                             args.client_browsers)
     print(json.dumps(result, sort_keys=True), flush=True)
     if result["runner_stop"] in ("terminated", "cancelled"):
         return result["exit_code"]

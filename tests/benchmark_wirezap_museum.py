@@ -10,6 +10,7 @@ import re
 import signal
 import socket
 from tempfile import TemporaryDirectory
+import time
 from urllib.parse import urlsplit
 
 from evidence_wirezap_site_pair import EvidenceError, _field, _match_response, _response_body, reused_copy
@@ -26,13 +27,14 @@ ENGINES = ("spider", "spiderClient", "spiderAjax")
 SCOPES = {"both": ("museum", "collection"), "museum-only": ("museum",)}
 
 
-def _plan(site, engine, scope, output, chrome=False):
+def _plan(site, engine, scope, output, chrome=False, browsers=1):
     # Only the museum entrance is a seed. An allowed catalogue origin is not a starting URL.
     context = {"name": "docs", "urls": [site.base],
                "includePaths": [re.escape(site.origins[o]) + r"(?:/.*)?" for o in SCOPES[scope]]}
     return {
         "env": {"contexts": [context], "parameters": {"failOnError": True}},
-        "jobs": [fixture_spider_job(engine, site.base, native_ajax=engine == "spiderAjax", chrome=chrome),
+        "jobs": [fixture_spider_job(engine, site.base, native_ajax=engine == "spiderAjax", chrome=chrome,
+                                    browsers=browsers),
                  {"type": "export", "parameters": {"type": "har", "source": "all", "context": "docs",
                                                     "fileName": str(output)}}],
     }
@@ -134,17 +136,46 @@ def measure_capture(entries, site, arrivals, allowed_origins):
             "reused_page_gets": sum(reused.values()), "out_of_scope_requests": outside}
 
 
-def measure(installation, browser, engine, scope, omit_link, chrome=False, cache_control="no-store", config=()):
+# Fetch metadata values other than document and navigate are recorded as digests.
+_CORS = "sha256:" + hashlib.sha256(b"cors").hexdigest()
+
+
+def request_kinds(arrivals):
+    """Count page GETs at the site by Fetch Metadata mode.
+
+    Navigations are the browser's own page loads. The PTK browser extension reads
+    pages again with cors fetches; a Traditional Spider request has no metadata.
+    """
+    kinds = {"navigate": 0, "cors": 0, "none": 0, "other": 0}
+    for origin, arrival in arrivals:
+        if arrival.method != "GET" or (origin, arrival.path) not in ROUTES:
+            continue
+        modes = [value for name, value in arrival.fetch_metadata if name == "sec-fetch-mode"]
+        if not modes:
+            kinds["none"] += 1
+        elif modes == ["navigate"]:
+            kinds["navigate"] += 1
+        elif modes == [_CORS]:
+            kinds["cors"] += 1
+        else:
+            kinds["other"] += 1
+    return kinds
+
+
+def measure(installation, browser, engine, scope, omit_link, chrome=False, cache_control="no-store", config=(),
+            browsers=1):
     with (museum_site(named_hosts=True, omit_object_link=omit_link, cache_control=cache_control) as site,
           TemporaryDirectory() as tmp):
         work = Path(tmp)
         capture = work / "museum.har"
+        started = time.monotonic()
         with (work / "automation.log").open("wb") as log:
             try:
-                stop, code = launch_fixture_plan(_plan(site, engine, scope, capture, chrome), installation, browser,
-                                                 work, 160, stdout=log, chrome=chrome, config=config)
+                stop, code = launch_fixture_plan(_plan(site, engine, scope, capture, chrome, browsers), installation,
+                                                 browser, work, 160, stdout=log, chrome=chrome, config=config)
             except KeyboardInterrupt as interruption:
                 stop, code = ("terminated", 143) if interruption.args == (signal.SIGTERM,) else ("cancelled", 130)
+        elapsed = round(time.monotonic() - started)
         arrivals = site.arrivals()
         forbidden = HELD_OUT | ({"tide-block"} if omit_link else set())
         # Count boundary crossings and disconnected routes even after an interrupted run or filtered export.
@@ -152,10 +183,13 @@ def measure(installation, browser, engine, scope, omit_link, chrome=False, cache
         unexpected = sorted({ROUTES.get((origin, arrival.path)) for origin, arrival in arrivals} & forbidden)
         row = {"engine": engine, "browser": "chrome" if chrome else "firefox", "scope": scope,
                "cache_control": cache_control, "config": list(config),
-               "removed_object_link": omit_link,
+               "removed_object_link": omit_link, "elapsed_seconds": elapsed,
+               "request_kinds": request_kinds(arrivals),
                "runner_stop": stop, "exit_code": code, "origin_requests": len(arrivals),
                "provider_budget_seconds": 60, "provider_stop_reason": "unobserved",
                "out_of_scope_requests": outside, "control_hits": unexpected, "status": "incomplete"}
+        if engine != "spider":
+            row["client_browsers"] = browsers
         if stop != "finished" or code != 0:
             return {**row, "reason": "runner_incomplete"}
         try:
@@ -247,7 +281,14 @@ def main():
                         help="serve pages without Cache-Control: no-store, as many sites do")
     parser.add_argument("--config", action="append", default=[], metavar="KEY=VALUE",
                         help="a further ZAP option, such as wirezap.crawl.reuse.uncacheable=true")
+    parser.add_argument("--client-browsers", type=int, choices=range(1, 9), default=1, metavar="1-8",
+                        help="browsers for each browser spider (default 1)")
+    parser.add_argument("--engines", default=",".join(ENGINES),
+                        help="comma-separated providers to run; the team summary needs all three")
     args = parser.parse_args()
+    engines = tuple(args.engines.split(","))
+    if not engines or len(set(engines)) != len(engines) or not set(engines) <= set(ENGINES):
+        parser.error(f"--engines takes a subset of {','.join(ENGINES)}")
     if os.environ.get("WIREZAP_LOOPBACK_NETNS") != os.readlink("/proc/self/ns/net"):
         parser.error("Run through the museum loopback launcher.")
     with museum_site(named_hosts=True) as site:
@@ -257,10 +298,11 @@ def main():
             if not addresses or not addresses <= {"127.0.0.1", "::1"}:
                 parser.error("Museum origins must resolve exclusively to loopback.")
     rows = []
-    for engine in ENGINES:
+    for engine in (engine for engine in ENGINES if engine in engines):
         install = args.native_installation if engine == "spiderAjax" else args.installation
         row = measure(install.resolve(), args.firefox.resolve(), engine, args.scope, args.omit_object_link,
-                      args.chrome, None if args.no_cache_control else "no-store", tuple(args.config))
+                      args.chrome, None if args.no_cache_control else "no-store", tuple(args.config),
+                      args.client_browsers)
         rows.append(row)
         print(json.dumps(row, sort_keys=True), flush=True)
         if row["runner_stop"] in ("terminated", "cancelled"):
@@ -270,6 +312,8 @@ def main():
                      sort_keys=True), flush=True)
     if rows[-1]["runner_stop"] in ("terminated", "cancelled"):
         return rows[-1]["exit_code"]
+    if engines != ENGINES:
+        return int(any(row["status"] != "measured" for row in rows))
     return int(team["status"] != "measured")
 
 

@@ -68,6 +68,32 @@ class MuseumBenchmarkTest(unittest.TestCase):
         with self.assertRaises(ValueError), museum_site(cache_control="no-cache"):
             pass
 
+    def test_counts_page_gets_by_fetch_mode(self):
+        with museum_site() as site:
+            visit(site, "museum", "/", headers={"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"})
+            visit(site, "museum", "/visit", headers={"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe"})
+            visit(site, "museum", "/", headers={"Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"})
+            visit(site, "museum", "/visit", headers={"Sec-Fetch-Mode": "no-cors"})
+            visit(site, "museum", "/")
+            visit(site, "museum", "/", method="HEAD", headers={"Sec-Fetch-Mode": "cors"})
+            visit(site, "museum", "/favicon.ico", headers={"Sec-Fetch-Mode": "no-cors"})
+            self.assertEqual(benchmark.request_kinds(site.arrivals()),
+                             {"navigate": 2, "cors": 1, "none": 1, "other": 1})
+
+    def test_records_browsers_time_and_request_kinds_for_each_run(self):
+        with museum_site() as site:
+            for engine in ("spider", "spiderClient"):
+                for browsers in (1, 3):
+                    with self.subTest(engine=engine, browsers=browsers):
+                        plan = benchmark._plan(site, engine, "both", Path("museum.har"), browsers=browsers)
+                        self.assertEqual(plan["jobs"][0]["parameters"].get("numberOfBrowsers"),
+                                         None if engine == "spider" else browsers)
+            row = measure(site, [visit(site, "museum", "/")], engine="spiderClient")
+            self.assertEqual(row["client_browsers"], 1)
+            self.assertIs(type(row["elapsed_seconds"]), int)
+            self.assertEqual(row["request_kinds"], {"navigate": 0, "cors": 0, "none": 1, "other": 0})
+            self.assertNotIn("client_browsers", measure(site, [visit(site, "museum", "/")]))
+
     def test_allowing_the_second_origin_does_not_seed_it(self):
         with museum_site(named_hosts=True) as site:
             for engine in ("spider", "spiderClient", "spiderAjax"):
