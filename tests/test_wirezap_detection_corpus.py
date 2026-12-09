@@ -335,6 +335,18 @@ class CorpusHeaderTest(unittest.TestCase):
                 with self.subTest(case=f"{case.cls} {case.variant}"):
                     self.assertIn("x-corpus-injected", site.send(case, self.INJECTED)[1])
 
+    def test_the_guestbook_keeps_showing_an_early_post(self):
+        # ZAP's persistent XSS spider rule must still find the prime rule's marker after other rules' posts.
+        with corpus_site("server") as served:
+            site = Site(served)
+            guestbook = next(case for case in cases("server") if case.cls == "xss-persistent" and case.vulnerable)
+            site.send(guestbook, "zApPX1sS")
+            for number in range(200):
+                site.send(guestbook, f"other rule payload {number}")
+            body = site.fetch("GET", guestbook.page)[2]
+            self.assertIn("zApPX1sS", body)
+            self.assertIn("other rule payload 199", body)
+
     def test_a_session_id_path_parameter_is_taken_off_before_routing(self):
         with corpus_site("server") as served:
             site = Site(served)
@@ -367,6 +379,7 @@ class CorpusInventoryTest(unittest.TestCase):
             self.assertEqual(set(seeded) & negative, set(), name)
         self.assertEqual(RULE_CLASS[40012], "xss-reflected")
         self.assertEqual(RULE_CLASS[220005], "dom-xss")
+        self.assertEqual(RULE_CLASS[40026], "dom-xss")  # Stock ZAP's DOM XSS rule.
         self.assertEqual({len(v) for v in expected("server").values()} - {1, 2}, set())
 
     def test_every_linked_case_is_reachable_from_the_index(self):

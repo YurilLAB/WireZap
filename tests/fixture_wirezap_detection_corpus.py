@@ -45,6 +45,7 @@ SERVER = "corpus"
 _PTK_SERVER_CHECKS = frozenset({200000, 200001, 200002, 200004, 200023})
 # The IDs of PTK's alerts start here; they are not active scan rules.
 PTK_ALERTS = 200000
+DOM_XSS_RULE = 40026
 # Scored classes: the category they count under and the rules that report them. A rule ID counts every
 # alert of the rule; an "ID-n" alert reference counts only that alert of it.
 CLASSES = {
@@ -94,8 +95,9 @@ CLASSES = {
     "backup-file": ("active", frozenset({10095})),
     "exposed-file": ("active", frozenset({40028, 40029, 40032, 40034, 40035, 40042, 200004})),
     # PTK reports what it finds in the browser under IDs from 200000 (DAST), 210000 (IAST), 220000 (SAST),
-    # and its active scan rule is 230000. Its other findings come from the page's scripts.
-    "dom-xss": ("browser", frozenset(range(200000, 230001)) - _PTK_SERVER_CHECKS),
+    # and its active scan rule is 230000. Its other findings come from the page's scripts. Stock ZAP ships
+    # the DOM XSS add-on's rule 40026 instead, which WireZap leaves out in favour of PTK.
+    "dom-xss": ("browser", (frozenset(range(200000, 230001)) - _PTK_SERVER_CHECKS) | {DOM_XSS_RULE}),
 }
 RULE_CLASS = {rule: name for name, (_, rules) in CLASSES.items() for rule in rules}
 # An alert of the first class on a seeded case of a second names that same issue under a neighbouring
@@ -661,7 +663,10 @@ def _active(b, database, guestbook):
                     guestbook[0].setdefault(escape, []).append(request.value("message")[:500])
                 return Reply(b"", status=303, fields=(("Location", request.path),))
             with guestbook[1]:
-                entries = list(guestbook[0].get(escape, ()))[-50:]
+                # Show every post of a scan (about 130 at medium strength). With only the last 50, other
+                # rules' posts could push the persistent XSS rule's marker off the page before its spider
+                # rule read it, whenever ZAP ran other rules between the two.
+                entries = list(guestbook[0].get(escape, ()))[-1000:]
             shown = "".join(f"<li>{html.escape(m) if escape else m}</li>" for m in entries)
             return page("Guestbook", f"<ul>{shown}</ul>" + _form(request.path, (("message", ""),)))
         return handler

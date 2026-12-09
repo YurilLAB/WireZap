@@ -111,7 +111,7 @@ class CorpusScoringTest(unittest.TestCase):
         self.assertNotIn(40019, server)  # Time-based rules for other databases only slow the scan.
         self.assertNotIn(10033, server)
         self.assertNotIn(230000, server)
-        self.assertEqual(active_rules("browser"), [20019, 40012, 40018, 230000])
+        self.assertEqual(active_rules("browser"), [20019, 40012, 40018, 40026, 230000])
         self.assertIn(90037, server)  # The blind command page answers only in time.
         with corpus_site("browser") as site:
             jobs = plan(site, Path("/tmp/alerts.json"), browser_id="firefox-headless")["jobs"]

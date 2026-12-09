@@ -13,7 +13,8 @@ class (``NEIGHBOURS``), which is listed as reclassified. A seeded case no alert 
 
 * ``server``: the Traditional Spider, the passive scan and an active scan of the scored rules.
 * ``browser``: the Traditional and Client Spiders, the passive scan and an active scan of the scored rules
-  and PTK's rule, with the browser the spiders use.
+  and the DOM rules, with the browser the spiders use: PTK's rule, or in stock ZAP the DOM XSS add-on's
+  rule 40026. The plan lists both, and each installation runs the one it has.
 
 Each run prints one JSON row. ``tests/check_wirezap_detection_gate.py`` compares rows with the recorded
 baseline. Run it in a loopback-only namespace::
@@ -32,8 +33,8 @@ from tempfile import TemporaryDirectory
 import time
 from urllib.parse import urlsplit
 
-from fixture_wirezap_detection_corpus import (CLASSES, EDITIONS, NEIGHBOURS, PTK_ALERTS, alert_class, cases,
-                                              corpus_site, rule_id)
+from fixture_wirezap_detection_corpus import (CLASSES, DOM_XSS_RULE, EDITIONS, NEIGHBOURS, PTK_ALERTS, alert_class,
+                                              cases, corpus_site, rule_id)
 from live_wirezap_spider_discovery import fixture_spider_job, launch_fixture_plan
 
 # Rules that only prepare others: the persistent XSS rule needs its prime and spider rules.
@@ -83,7 +84,8 @@ def active_rules(edition):
             scan_rules = {rule_id(rule) for rule in ids if rule_id(rule) < PTK_ALERTS}
             rules |= (scan_rules - SKIPPED_RULES - {10033}) | set(HELPER_RULES.get(name, ()))
     if edition == "browser":
-        rules.add(PTK_ACTIVE_RULE)
+        # Each installation runs the DOM rule it has: PTK in WireZap, the DOM XSS add-on in stock ZAP.
+        rules |= {PTK_ACTIVE_RULE, DOM_XSS_RULE}
     return sorted(rules)
 
 
