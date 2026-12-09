@@ -465,6 +465,7 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                 });
         var prompt = findOptionPane().using(robot());
         assertEquals("Protect Original", titleOf(prompt.target()));
+        awaitFocus(prompt.textBox("wirezap.reportreview.password"), "the password field");
         prompt.textBox("wirezap.reportreview.password").requireFocused();
         robot().enterText("recovery-passphrase");
         prompt.textBox("wirezap.reportreview.confirm").focus();
@@ -474,6 +475,7 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
         prompt = findOptionPane().using(robot());
         prompt.label("wirezap.reportreview.passwordfailed")
                 .requireText("Enter matching passwords of the required length.");
+        awaitFocus(prompt.textBox("wirezap.reportreview.password"), "the password field");
         prompt.textBox("wirezap.reportreview.password").requireFocused().requireText("");
         prompt.textBox("wirezap.reportreview.confirm").requireText("");
         robot().enterText("recovery-passphrase");
@@ -500,6 +502,19 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
     private static String titleOf(Component component) {
         return executeInEdt(
                 () -> ((JDialog) SwingUtilities.getWindowAncestor(component)).getTitle());
+    }
+
+    // A new dialog gets focus from the window system a moment after it shows, so wait for it
+    // before typing; the caller still requires the focus to be there.
+    private static void awaitFocus(JTextComponentFixture field, String description) {
+        Pause.pause(
+                new Condition(description + " has keyboard focus") {
+                    @Override
+                    public boolean test() {
+                        return executeInEdt(() -> field.target().isFocusOwner());
+                    }
+                },
+                10000);
     }
 
     private void awaitFocusAndAnnouncement(JComponent target, String message) {
