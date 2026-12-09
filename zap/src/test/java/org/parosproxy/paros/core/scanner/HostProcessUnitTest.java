@@ -477,6 +477,49 @@ class HostProcessUnitTest {
         assertThat(idsToScan, contains(5, 3, 1, 2, 4));
     }
 
+    @Test
+    void shouldScanStartNodeWithHostPluginsEvenIfDirectoriesAreScannedFirst() {
+        // Given
+        given(scanner.scanChildren()).willReturn(true);
+        StructuralNode startNode =
+                withHistoryId(
+                        createNode(rootNode, "http://localhost", "GET", "http://localhost/"), 1);
+        given(rootNode.getChildIterator()).willReturn(asList(startNode).iterator());
+        StructuralNode dirNode =
+                withHistoryId(createNode(startNode, "dir", "GET", "http://localhost/dir/"), 2);
+        StructuralNode subDirNode =
+                withHistoryId(createNode(dirNode, "sub", "GET", "http://localhost/dir/sub/"), 3);
+        given(subDirNode.getChildIterator()).willReturn(Collections.emptyIterator());
+        StructuralNode page =
+                withHistoryId(
+                        createLeafNode(dirNode, "GET:page", "GET", "http://localhost/dir/page"), 4);
+        given(dirNode.getChildIterator()).willReturn(asList(subDirNode, page).iterator());
+        given(startNode.getChildIterator()).willReturn(asList(dirNode).iterator());
+        hostProcess.addStartNode(startNode);
+        // When
+        hostProcess.run();
+        // Then
+        assertThat(hostProcess.getTestTotalCount(), is(equalTo(4)));
+        assertThat(hostProcess.getMessageIdToHostScan(), is(equalTo(1)));
+    }
+
+    @Test
+    void shouldNotHaveMessageToScanWithHostPluginsIfNoNodeIsScanned() {
+        // Given
+        StructuralNode node = createLeafNode("GET:file", "GET", "http://localhost/file");
+        given(node.getHistoryReference()).willReturn(null);
+        hostProcess.setStartNode(node);
+        // When
+        hostProcess.run();
+        // Then
+        assertThat(hostProcess.getMessageIdToHostScan(), is(equalTo(-1)));
+    }
+
+    private static StructuralNode withHistoryId(StructuralNode node, int id) {
+        given(node.getHistoryReference().getHistoryId()).willReturn(id);
+        return node;
+    }
+
     private static void addNode(Map<String, NodeToScan> nodes, int id, String path) {
         nodes.put("http://localhost" + path == null ? "" : path, new NodeToScan(id, path));
     }
