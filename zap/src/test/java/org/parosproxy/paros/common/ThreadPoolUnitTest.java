@@ -20,11 +20,17 @@
 package org.parosproxy.paros.common;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.lessThan;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
 class ThreadPoolUnitTest {
@@ -89,6 +95,141 @@ class ThreadPoolUnitTest {
         } finally {
             Thread.interrupted();
             release.countDown();
+        }
+    }
+
+    @Test
+    void shouldNotWaitForFreeThreadWithoutTimeout() throws Exception {
+        // Given
+        ThreadPool pool = new ThreadPool(1);
+        CountDownLatch release = new CountDownLatch(1);
+        pool.getFreeThreadAndRun(() -> awaitQuietly(release));
+        try {
+            // When
+            Thread t = pool.getFreeThreadAndRun(() -> {});
+            // Then
+            assertThat(t, is(nullValue()));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void shouldStartWaitingTaskAsSoonAsThreadIsFree() throws Exception {
+        // Given
+        ThreadPool pool = new ThreadPool(1);
+        CountDownLatch release = new CountDownLatch(1);
+        pool.getFreeThreadAndRun(() -> awaitQuietly(release));
+        CountDownLatch ran = new CountDownLatch(1);
+        AtomicLong releasedAt = new AtomicLong();
+        CompletableFuture<Thread> waiting =
+                CompletableFuture.supplyAsync(
+                        () -> pool.getFreeThreadAndRun(ran::countDown, 60_000));
+        Thread.sleep(300);
+        // When
+        releasedAt.set(System.nanoTime());
+        release.countDown();
+        Thread t = waiting.get(30, TimeUnit.SECONDS);
+        long waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - releasedAt.get());
+        // Then
+        assertThat(t, is(notNullValue()));
+        assertThat(ran.await(10, TimeUnit.SECONDS), is(true));
+        assertThat(waitedMillis, is(lessThan(5_000L)));
+    }
+
+    @Test
+    void shouldReturnNullIfNoThreadIsFreeInTime() throws Exception {
+        // Given
+        ThreadPool pool = new ThreadPool(1);
+        CountDownLatch release = new CountDownLatch(1);
+        pool.getFreeThreadAndRun(() -> awaitQuietly(release));
+        try {
+            long start = System.nanoTime();
+            // When
+            Thread t = pool.getFreeThreadAndRun(() -> {}, 150);
+            // Then
+            long waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertThat(t, is(nullValue()));
+            assertThat(waitedMillis, is(greaterThanOrEqualTo(140L)));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void shouldStopWaitingWhenPoolIsInterrupted() throws Exception {
+        // Given
+        ThreadPool pool = new ThreadPool(1);
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        pool.getFreeThreadAndRun(
+                () -> {
+                    started.countDown();
+                    // Ignores interrupts, so only the pool's interrupt can end the wait.
+                    while (release.getCount() > 0) {
+                        try {
+                            release.await();
+                        } catch (InterruptedException e) {
+                            // Keeps running.
+                        }
+                    }
+                });
+        started.await();
+        CompletableFuture<Thread> waiting =
+                CompletableFuture.supplyAsync(() -> pool.getFreeThreadAndRun(() -> {}, 60_000));
+        Thread.sleep(300);
+        try {
+            // When
+            pool.interrupt();
+            // Then
+            assertThat(waiting.get(10, TimeUnit.SECONDS), is(nullValue()));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void shouldRestoreInterruptedStateWhenWaitIsInterrupted() throws Exception {
+        // Given
+        ThreadPool pool = new ThreadPool(1);
+        CountDownLatch release = new CountDownLatch(1);
+        pool.getFreeThreadAndRun(() -> awaitQuietly(release));
+        Thread.currentThread().interrupt();
+        try {
+            // When
+            Thread t = pool.getFreeThreadAndRun(() -> {}, 60_000);
+            // Then
+            assertThat(t, is(nullValue()));
+            assertThat(Thread.currentThread().isInterrupted(), is(true));
+        } finally {
+            Thread.interrupted();
+            release.countDown();
+        }
+    }
+
+    @Test
+    void shouldFreeThreadWhenTaskThrows() throws Exception {
+        // Given
+        ThreadPool pool = new ThreadPool(1);
+        Thread failing =
+                pool.getFreeThreadAndRun(
+                        () -> {
+                            throw new IllegalStateException("Task failure");
+                        });
+        failing.setUncaughtExceptionHandler((thread, e) -> {});
+        CountDownLatch ran = new CountDownLatch(1);
+        // When
+        Thread t = pool.getFreeThreadAndRun(ran::countDown, 10_000);
+        // Then
+        assertThat(t, is(notNullValue()));
+        assertThat(ran.await(10, TimeUnit.SECONDS), is(true));
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 }

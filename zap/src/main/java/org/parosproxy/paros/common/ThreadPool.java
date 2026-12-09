@@ -22,14 +22,19 @@
 // ZAP: 2016/09/22 JavaDoc tweaks
 // ZAP: 2019/06/01 Normalise line endings.
 // ZAP: 2019/06/05 Normalise format/style.
+// WireZap: 2026/12/09 Allow to wait for a free thread, woken as soon as a task ends.
 package org.parosproxy.paros.common;
 
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 public class ThreadPool {
 
     private Thread[] pool = null;
+    // Whether the task started in each slot is still running. A slot is free again as soon as its
+    // task ends, even if its thread has not yet finished exiting.
+    private final boolean[] running;
     private final String threadsBaseName;
     private boolean interrupted;
 
@@ -39,6 +44,7 @@ public class ThreadPool {
 
     public ThreadPool(int maxThreadCount, String threadsBaseName) {
         pool = new Thread[maxThreadCount];
+        running = new boolean[maxThreadCount];
         this.threadsBaseName = threadsBaseName;
     }
 
@@ -55,17 +61,71 @@ public class ThreadPool {
         }
 
         for (int i = 0; i < pool.length; i++) {
-            if (pool[i] == null || !pool[i].isAlive()) {
-                pool[i] = new Thread(runnable);
+            if (!running[i]) {
+                int slot = i;
+                running[slot] = true;
+                pool[slot] =
+                        new Thread(
+                                () -> {
+                                    try {
+                                        runnable.run();
+                                    } finally {
+                                        taskDone(slot);
+                                    }
+                                });
                 if (threadsBaseName != null) {
-                    pool[i].setName(threadsBaseName + i);
+                    pool[slot].setName(threadsBaseName + slot);
                 }
-                pool[i].setDaemon(true);
-                pool[i].start();
-                return pool[i];
+                pool[slot].setDaemon(true);
+                try {
+                    pool[slot].start();
+                } catch (RuntimeException | Error e) {
+                    // The task never ran, so its slot is free again.
+                    running[slot] = false;
+                    throw e;
+                }
+                return pool[slot];
             }
         }
         return null;
+    }
+
+    /**
+     * Gets a free thread from the thread pool, waiting up to the given time for one to become free.
+     *
+     * <p>Unlike polling {@link #getFreeThreadAndRun(Runnable)}, the wait ends as soon as a running
+     * task ends, so the next task starts without a delay.
+     *
+     * @param runnable the {@code Runnable} to be run in the thread
+     * @param maxWaitMillis the maximum time to wait for a free thread, in milliseconds
+     * @return the {@code Thread}, already started, with the given {@code Runnable}, or {@code null}
+     *     if none became free in time, the pool was interrupted, or the calling thread was
+     *     interrupted while waiting (its interrupted status is then set again).
+     * @since 2.18.0
+     */
+    public synchronized Thread getFreeThreadAndRun(Runnable runnable, long maxWaitMillis) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxWaitMillis);
+        while (true) {
+            Thread thread = getFreeThreadAndRun(runnable);
+            if (thread != null || interrupted) {
+                return thread;
+            }
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                return null;
+            }
+            try {
+                TimeUnit.NANOSECONDS.timedWait(this, remaining);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+    }
+
+    private synchronized void taskDone(int slot) {
+        running[slot] = false;
+        notifyAll();
     }
 
     /**
@@ -102,6 +162,7 @@ public class ThreadPool {
 
     public synchronized void interrupt() {
         interrupted = true;
+        notifyAll();
 
         Stream.of(pool).filter(Objects::nonNull).forEach(Thread::interrupt);
     }
