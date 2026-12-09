@@ -644,6 +644,34 @@ class HostProcessUnitTest {
     }
 
     @Test
+    void shouldSkipUnfinishedPluginsWithTheReasonTheScanStopped() throws Exception {
+        // Given
+        ScanPolicy scanPolicy = mock(ScanPolicy.class);
+        given(scanPolicy.getPluginFactory()).willReturn(pluginFactory);
+        HostProcess throttled =
+                new HostProcess(
+                        "http://throttled.test:80", scanner, scannerParam, scanPolicy, null);
+        int pluginId = 1234;
+        Plugin plugin = createPlugin(Plugin.class, pluginId);
+        setupPluginFactoryWith(plugin);
+        for (String path : List.of("/a", "/b", "/c")) {
+            HttpMessage refused = new HttpMessage(new URI("http://throttled.test" + path, true));
+            refused.setResponseHeader(
+                    "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3600\r\n\r\n");
+            throttled.getThrottleBackOff().throttled(refused);
+        }
+        throttled.run();
+        // When
+        boolean skipped = throttled.isSkipped(plugin);
+        // Then
+        assertThat(throttled.isStop(), is(equalTo(true)));
+        assertThat(skipped, is(equalTo(true)));
+        assertThat(
+                throttled.getPluginStats(pluginId).getSkippedReason(),
+                is(equalTo("the site asked the scan to wait 3,600 s, longer than allowed")));
+    }
+
+    @Test
     void shouldSkipPluginIfItDoesNotTargetTechSet() {
         // Given
         int pluginId = 1234;

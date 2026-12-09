@@ -309,7 +309,21 @@ public class HostProcess implements Runnable {
 
         threadPool = new ThreadPool(scannerParam.getThreadPerHost(), "ZAP-ActiveScanner-");
         this.techSet = TechSet.getAllTech();
-        throttleBackOff = ThrottleBackOff.create(hostAndPort, scannerParam.getConfig());
+        throttleBackOff =
+                ThrottleBackOff.create(
+                        hostAndPort, scannerParam.getConfig(), this::stopBecauseThrottled);
+    }
+
+    /**
+     * Stops the scan of the host because the site asked for a longer wait than the scan accepts, so
+     * that the rules not yet finished are reported as skipped with the reason.
+     */
+    private void stopBecauseThrottled(long waitMillis) {
+        stopReason =
+                Constant.messages.getString(
+                        "ascan.progress.label.skipped.reason.throttled",
+                        TimeUnit.MILLISECONDS.toSeconds(waitMillis + 999));
+        stop();
     }
 
     /**
@@ -872,6 +886,11 @@ public class HostProcess implements Runnable {
         }
     }
 
+    /** Waits while the scan is paused, so that no rule sends a request during a pause. */
+    void waitWhilePaused() {
+        checkPause();
+    }
+
     public int getPercentageComplete() {
         return this.percentage;
     }
@@ -1108,7 +1127,14 @@ public class HostProcess implements Runnable {
         if (isStop()) {
             return;
         }
+        skip(plugin, reason);
+    }
 
+    /**
+     * Skips the given plugin, also once the scan stopped: a rule cut short by the scan's own stop,
+     * such as its time limit, keeps that reason.
+     */
+    private void skip(Plugin plugin, String reason) {
         PluginStats pluginStats = mapPluginStats.get(plugin.getId());
         if (pluginStats == null
                 || pluginStats.isSkipped()
@@ -1149,7 +1175,7 @@ public class HostProcess implements Runnable {
         }
 
         if (plugin.getTimeFinished() == null && stopReason != null) {
-            this.pluginSkipped(plugin, stopReason);
+            skip(plugin, stopReason);
             return true;
 
         } else if (this.scannerParam.getMaxRuleDurationInMins() > 0

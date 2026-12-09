@@ -80,7 +80,8 @@
 // ZAP: 2024/10/16 Remove isFileExist call from isSuccess and isPage200 - it results in too many
 // FPs.
 // WireZap: 2026/12/10 Back off when the site throttles the scan, and stop sending once the scan
-// stops during the request delay.
+// stops during the request delay. Send only safe methods again, and give the rule an exception
+// rather than a refusal to judge. Send nothing while the scan is paused or once it stops.
 package org.parosproxy.paros.core.scanner;
 
 import java.io.IOException;
@@ -296,6 +297,13 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
             HttpMessage message, boolean isFollowRedirect, boolean handleAntiCSRF)
             throws IOException {
 
+        // A rule may still be sending when the scan is paused or stopped: wait out a pause, and
+        // send nothing once stopped.
+        parent.waitWhilePaused();
+        if (isStop()) {
+            throw new InterruptedIOException("Active scan stopped before the request was sent");
+        }
+
         if (this.parent.getScannerParam().isInjectPluginIdInHeader()) {
             message.getRequestHeader()
                     .setHeader(HttpHeader.X_ZAP_SCAN_ID, Integer.toString(getId()));
@@ -349,14 +357,20 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
             return;
         }
         for (int attempt = 0; ; attempt++) {
-            backOff.await(parent::isStop);
+            backOff.await(message, this::isStop, getId());
             sendOnce(message, isFollowRedirect);
-            if (!backOff.throttled(message) || parent.isStop()) {
+            if (!backOff.throttled(message)) {
                 return;
             }
+            // The rule never judges a refusal: it gets an exception, as for a failed request.
+            if (isStop()) {
+                throw new InterruptedIOException("Active scan stopped after a throttled request");
+            }
+            if (!ThrottleBackOff.isSafe(message)) {
+                throw backOff.notResent(getId(), message);
+            }
             if (attempt >= ThrottleBackOff.RETRIES) {
-                backOff.refused();
-                return;
+                throw backOff.refused(getId());
             }
             backOff.retrying();
         }

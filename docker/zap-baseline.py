@@ -412,6 +412,7 @@ def _run(argv, resources, deadlines, api_key):
     plan_only = False
     af_unsupported_opts = []
 
+    reset_assessment()
     pass_count = 0
     warn_count = 0
     fail_count = 0
@@ -793,6 +794,7 @@ def _run(argv, resources, deadlines, api_key):
             print('FAIL-NEW: ' + str(fail_count) + '\tFAIL-INPROG: ' + str(fail_inprog_count) +
                 '\tWARN-NEW: ' + str(warn_count) + '\tWARN-INPROG: ' + str(warn_inprog_count) +
                 '\tINFO: ' + str(info_count) + '\tIGNORE: ' + str(ignore_count) + '\tPASS: ' + str(pass_count))
+            print_assessment()
 
         trigger_hook('zap_pre_shutdown', zap)
         # Stop ZAP

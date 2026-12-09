@@ -1115,8 +1115,8 @@ def zap_spider(zap, target):
     if not str(spider_scan_id).isdigit():
         raise_scan_not_started()
     if _wait_for_spider(zap.spider, spider_scan_id, 'Spider'):
-        zap_errors.log_warning(zap_errors.TIME_LIMIT,
-                               'Spider stopped at its time limit before finishing. Crawl coverage is incomplete.')
+        _incomplete(zap_errors.TIME_LIMIT, 'the Spider stopped at its time limit',
+                    'Spider stopped at its time limit before finishing. Crawl coverage is incomplete.')
     if unrevisited is not None:
         _report_spider_signin(unrevisited, _spider_signin_unrevisited(zap))
 
@@ -1241,8 +1241,8 @@ def _report_ajax_spider_outcome(before, after):
     if outcome == 'browser_failed':
         raise BrowserError(AJAX_SPIDER_BROWSER_FAILURE)
     if outcome == 'time_limit':
-        zap_errors.log_warning(zap_errors.TIME_LIMIT, 'Ajax Spider stopped at its time limit before finishing. '
-                               'Browser coverage is incomplete.')
+        _incomplete(zap_errors.TIME_LIMIT, 'the Ajax Spider stopped at its time limit',
+                    'Ajax Spider stopped at its time limit before finishing. Browser coverage is incomplete.')
     if outcome == 'unknown':
         # Expected with the AJAX Spider add-on, which does not update the Client Spider counters.
         logging.debug('Ajax Spider run health is unknown because the Client Spider counters did not change.')
@@ -1272,8 +1272,8 @@ def zap_client_spider(zap, target, max_time):
     if at_budget and outcome == 'completed':
         outcome = 'time_limit'
     if outcome == 'time_limit' or at_budget:
-        zap_errors.log_warning(zap_errors.TIME_LIMIT, 'Client Spider stopped at its time limit before finishing. '
-                               'Browser coverage is incomplete.')
+        _incomplete(zap_errors.TIME_LIMIT, 'the Client Spider stopped at its time limit',
+                    'Client Spider stopped at its time limit before finishing. Browser coverage is incomplete.')
     if outcome == 'unknown':
         zap_errors.log_warning(zap_errors.BROWSER,
                                'Client Spider run health is unknown because its statistics are unavailable.')
@@ -1300,6 +1300,41 @@ _CLIENT_SPIDER_STATS = 'stats.client.spider.'
 # PTK's browser for this scan: its Selenium ID, whether it is installed (None where this script cannot see),
 # and the scan script's option that runs the Client Spider, if it has one.
 ptk_browser = {'id': PTK_DEFAULT_BROWSER, 'installed': None, 'client_spider_option': None}
+
+# What the scan could not fully assess, for the verdict the packaged scans print at their end: the reasons,
+# and the active scan rules whose requests the site gave no real answer (rule ID -> requests).
+assessment_gaps = []
+unanswered_rules = {}
+
+
+def reset_assessment():
+    """Forget the gaps of an earlier scan in this process."""
+    assessment_gaps.clear()
+    unanswered_rules.clear()
+
+
+def _incomplete(category, gap, message, *args):
+    """Warn that part of the assessment is incomplete, and keep the gap for the scan's verdict."""
+    zap_errors.log_warning(category, message, *args)
+    if gap not in assessment_gaps:
+        assessment_gaps.append(gap)
+
+
+def take_incomplete_rules(pass_dict):
+    """Move the active scan rules the site gave no real answer to some requests of out of the passing rules.
+
+    Such a rule did not pass: it is printed as INCOMPLETE instead. Returns how many rules moved.
+    """
+    moved = sorted(key for key in unanswered_rules if key in pass_dict)
+    for key in moved:
+        print('INCOMPLETE: %s [%s] x %d unanswered request(s)' % (pass_dict.pop(key), key, unanswered_rules[key]))
+    return len(moved)
+
+
+def print_assessment():
+    """Print the scan's verdict when part of the assessment is incomplete."""
+    if assessment_gaps:
+        print('ASSESSMENT: INCOMPLETE - ' + '; '.join(assessment_gaps) + '.')
 
 
 def _zap_config_values(zap_options):
@@ -1375,28 +1410,52 @@ def _stat_counters(zap, prefix):
 
 
 _BACKOFF_STATS = 'stats.ascan.backoff.'
+_UNANSWERED_STATS = _BACKOFF_STATS + 'unanswered.'
 
 
 def _report_throttling(before, after):
-    """Warn when the site throttled the active scan and some requests were still refused after the wait."""
+    """Report how the site throttled the active scan, from the back-off statistics before and after it.
+
+    Requests the site gave no real answer to, and hosts whose scan stopped because the site asked for a longer
+    wait than allowed, make the assessment incomplete; the rules of those requests do not pass.
+    """
     if before is None or after is None:
         return
 
     def grew(name):
         return after.get(_BACKOFF_STATS + name, 0) - before.get(_BACKOFF_STATS + name, 0)
-    throttled = grew('throttled')
-    if throttled <= 0:
-        return
-    refused, waited = grew('refused'), grew('waitMillis') / 1000
-    if refused > 0:
-        zap_errors.log_warning(zap_errors.TARGET, 'The site throttled the active scan %d time(s) (HTTP 429, or 503 '
-                               'with Retry-After). WireZap waited %.0f seconds in all, but %d request(s) were still '
-                               'refused, so the rules that sent them may have missed findings. Scan more gently: '
-                               'fewer threads, for example -z "-config scanner.threadPerHost=2", or a network rate '
-                               'limit rule.', throttled, waited, refused)
-    else:
-        logging.info('The site throttled the active scan %d time(s). WireZap waited %.0f seconds in all and sent '
-                     'each refused request again.', throttled, waited)
+    rules = {}
+    for key, value in after.items():
+        rule = key[len(_UNANSWERED_STATS):] if key.startswith(_UNANSWERED_STATS) else ''
+        count = value - before.get(key, 0)
+        if re.fullmatch(r'[0-9]{1,9}', rule) and count > 0:
+            rules[rule] = count
+    throttled, stopped, unanswered = grew('throttled'), grew('hostsStopped'), sum(rules.values())
+    waited = grew('waitMillis') / 1000
+    for rule, count in rules.items():
+        unanswered_rules[rule] = unanswered_rules.get(rule, 0) + count
+    if stopped > 0:
+        _incomplete(zap_errors.TARGET,
+                    'the site asked for a longer wait than allowed, so the active scan of %d host(s) stopped'
+                    % stopped,
+                    'The site asked the active scan to wait longer than -config wirezap.ascan.backoff.maxSeconds '
+                    'allows, so the scan of %d host(s) stopped rather than send before the site allowed. Its '
+                    'unfinished rules are reported as skipped. Raise the limit, or scan when the site allows more.',
+                    stopped)
+    if unanswered > 0:
+        _incomplete(zap_errors.TARGET,
+                    'the site gave no real answer to %d active scan request(s) of %d rule(s)'
+                    % (unanswered, len(rules)),
+                    'The site throttled the active scan %d time(s) (HTTP 429, or 503 with Retry-After). WireZap '
+                    'waited %.0f seconds in all, but %d request(s) of %d rule(s) got no real answer: %d refused '
+                    'again, %d not sent again because their method may change data, %d held back while the site '
+                    'limited their route. Those rules are reported as INCOMPLETE, not PASS. Scan more gently: '
+                    'fewer threads, for example -z "-config scanner.threadPerHost=2", or a network rate limit '
+                    'rule.', throttled, waited, unanswered, len(rules), grew('refused'), grew('notResent'),
+                    grew('heldBack'))
+    elif throttled > 0 and stopped <= 0:
+        logging.info('The site throttled the active scan %d time(s). WireZap waited %.0f seconds in all and every '
+                     'request got a real answer.', throttled, waited)
 
 
 def _ptk_counters(zap):
@@ -1459,9 +1518,9 @@ def _report_ptk_outcome(outcome, details, skip_reason=None, browser_reported=Fal
         logging.warning('WARNING PTK browser analysis visited no page: the Client Spider loaded no page in scope '
                         'for it to revisit.')
     elif outcome == 'partial':
-        zap_errors.log_warning(zap_errors.BROWSER, 'PTK browser analysis is incomplete: %d of its %d browser '
-                               'tasks failed or it stopped at its time limit.', details['failed_tasks'],
-                               details['tasks'] + details['failed_tasks'])
+        _incomplete(zap_errors.BROWSER, 'PTK browser analysis was partial',
+                    'PTK browser analysis is incomplete: %d of its %d browser tasks failed or it stopped at its '
+                    'time limit.', details['failed_tasks'], details['tasks'] + details['failed_tasks'])
     else:
         logging.debug('PTK browser analysis completed %d browser tasks.', details.get('tasks', 0))
 

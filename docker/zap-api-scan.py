@@ -183,6 +183,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
     schema_url = ''
     user = ''
 
+    reset_assessment()
     pass_count = 0
     warn_count = 0
     fail_count = 0
@@ -563,6 +564,8 @@ def _run_authenticated(argv, resources, deadlines, api_key):
                 if plugin_id not in alert_dict and not(plugin_id in config_dict and config_dict[plugin_id] == 'IGNORE'):
                     pass_dict[plugin_id] = rule.get('name')
 
+            take_incomplete_rules(pass_dict)
+
             if min_level == zap_conf_lvls.index("PASS") and detailed_output:
                 for key, rule in sorted(pass_dict.items()):
                     print('PASS: ' + rule + ' [' + key + ']')
@@ -613,6 +616,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
             print('FAIL-NEW: ' + str(fail_count) + '\tFAIL-INPROG: ' + str(fail_inprog_count) +
                 '\tWARN-NEW: ' + str(warn_count) + '\tWARN-INPROG: ' + str(warn_inprog_count) +
                 '\tINFO: ' + str(info_count) + '\tIGNORE: ' + str(ignore_count) + '\tPASS: ' + str(pass_count))
+            print_assessment()
 
         trigger_hook('zap_pre_shutdown', zap)
         # Stop ZAP
