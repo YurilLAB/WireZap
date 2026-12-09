@@ -154,24 +154,30 @@ Almost every repeat page GET on the museum fixture asked again for a response th
 - The bundled PTK add-on runs its browser-side static analysis during Client Spider runs. Its browser extension fetched each page again after the page loaded, with `Sec-Fetch-Mode: cors` and `Sec-Fetch-Dest: empty`.
 - The Traditional Spider job requests its starting URL before the spider starts, and the spider then fetches both `http://host` and `http://host/`.
 
-WireZap now keeps a short-lived inventory of the responses each spider receives. When the Traditional, AJAX or Client Spider sends a `GET` that matches one it sent in the last 60 seconds, WireZap answers it with the recorded response instead of asking the site again. A match has the same URL, cookies, `Authorization` field and the request fields the response names in `Vary`. The scheme and host compare case-insensitively, a default port matches no port, and an empty path matches `/`, as in RFC 9110, section 4.2.3. [Crawl response inventory](../zap/src/main/java/org/zaproxy/zap/network/CrawlResponseReuse.java)
+WireZap keeps a short-lived inventory of the responses each spider receives. When the Traditional, AJAX or Client Spider repeats a `GET`, WireZap can answer it with a recorded response instead of asking the site again. A match has the same URL, cookies, `Authorization` field and the request fields the response names in `Vary`. The scheme and host compare case-insensitively, a default port matches no port, and an empty path matches `/`, as in RFC 9110, section 4.2.3. [Crawl response inventory](../zap/src/main/java/org/zaproxy/zap/network/CrawlResponseReuse.java)
 
-- Each spider is answered only with responses it received itself, so a response the server built for the Traditional Spider is never shown to a browser.
-- A browser's document request (`Sec-Fetch-Dest: document`) is answered only with the response to an earlier document request. The first navigation to each page still reaches the site and counts as browser evidence. Later reloads and extension fetches of that page are answered from it. A shared-session run without this rule showed why it matters: the Client stage sent another kind of request for most pages first, the later navigation was answered from that response, and browser document receipts fell from 14 routes to 6.
-- A request with any method other than `GET`, `HEAD`, `OPTIONS` or `TRACE`, from any part of WireZap, removes the entries for its host before it is sent and again after it completes. A response that sets a cookie removes the entries for its host and cookie domain. Opening or creating a session clears the inventory.
-- The inventory keeps only complete `200` responses of up to 2 MiB, and at most 2,048 entries or 64 MiB in total. It skips event streams, `Vary: *`, truncated bodies and requests with conditional, `Range`, `Upgrade` or `no-store` fields.
-- A browser request that asks to revalidate, such as a reload with `Cache-Control: max-age=0`, still goes to the site, and its response replaces the recorded one. The Traditional Spider's requests carry `Pragma: no-cache` and `Cache-Control: no-cache` because ZAP adds them to every request it builds. Those two defaults alone do not count as a request to revalidate.
-- A spider that sends requests as a user, with the global HTTP state or to a download file always asks the site.
-- The inventory keeps responses marked `no-store` or `no-cache` for the 60 seconds. They are already recorded in the session, and a spider that reloads a page to reset it needs that document, not a newer copy.
-- A reused exchange has an `Age` field, as RFC 9111, section 5.1, requires of a stored response. Its history note gives the time of the original response. It is not marked as received from the target, so passive scan rules check its request but not its response, which they checked when it first arrived.
+The first version (`abe086f`) reused any complete response for 60 seconds, including responses marked `no-store`. A review on 9 December 2026 rated that risky, along with stale pages on dynamic sites, responses in flight during an invalidation or a change of session, reused exchanges that skipped the sender's listeners, and memory use. The inventory now reuses a response only when all of these hold:
 
-Start WireZap with `-config wirezap.crawl.reuse.maxAge=0` to turn the inventory off, or give another number of seconds. The statistics `stats.wirezap.crawl.reuse.served`, `stats.wirezap.crawl.reuse.stored` and `stats.wirezap.crawl.reuse.invalidated` count its work.
+- **The site allows it.** A response with `no-store`, `no-cache` or `Pragma: no-cache`, or whose `max-age` or `Expires` has passed, is never reused (RFC 9111, sections 4.2 and 5.2.2). Start WireZap with `-config wirezap.crawl.reuse.uncacheable=true` to reuse such responses under the remaining rules.
+- **The site gave a lifetime, or the page proved stable.** A response with `max-age`, `Expires` or a `Last-Modified` date is reused within that lifetime, as a browser cache would; for `Last-Modified` the lifetime is a tenth of the time since the change (RFC 9111, section 4.2.2). Without a lifetime, the site must first send the same response twice. The copy then answers only requests the crawler repeats itself, such as a reset to the starting page or an extension's fetch (`Sec-Fetch-Site` absent or `none`), never a link the crawler clicks or a request a page makes. It is never older than the time the site was seen to keep the response unchanged.
+- **The page has not changed.** Each response is reused at most three times before the site is asked again. A response that differs from the recorded one marks that request as changing for the rest of the session and removes every entry for the host.
+- **Nothing may have changed the site's state.** A request with any method other than `GET`, `HEAD`, `OPTIONS` or `TRACE`, from any part of WireZap, removes the entries for its host before it is sent and again after it completes. A response that sets a cookie removes the entries for its host and cookie domain, including a redirect the sender followed. A WebSocket upgrade or an event stream stops reuse for that host for the session. Opening or creating a session clears the inventory. A response that was in flight when any of these happened is not stored.
+- **The right spider and request.** Each spider is answered only with responses it received itself. A browser's document request (`Sec-Fetch-Dest: document`) is answered only with a response that a document request also received, so the first navigation to each page still reaches the site and counts as browser evidence. A shared-session run without this rule showed why it matters: browser document receipts fell from 14 routes to 6.
+- **Only plain requests.** The inventory keeps only complete `200` responses of up to 2 MiB, never the final response of a redirect the sender followed. It skips `Vary: *`, truncated bodies and requests with conditional, `Range` or `no-store` fields. A request that asks to revalidate, such as a reload with `Cache-Control: max-age=0`, still goes to the site, and its response confirms or replaces the recorded one. The Traditional Spider's default `Pragma: no-cache` and `Cache-Control: no-cache` fields, which ZAP adds to every request it builds, do not count as a request to revalidate. A spider that sends requests as a user, with the global HTTP state or to a download file always asks the site.
+
+The inventory records each response as the site sent it, before any other HTTP sender listener changes it. For a reused exchange WireZap notifies the listeners in their usual order, as if the site had answered: first of the request, then of the response. If the request listeners change the URL, cookies or credentials, WireZap sends the request instead and tells the listeners of its response, but not of the request a second time. A request a listener sends while being notified is not itself passed to the listeners, as in ZAP's own sender. A reused exchange has an `Age` field, as RFC 9111, section 5.1, requires of a stored response. Its history note gives the time of the original response. It is not marked as received from the target, so passive scan rules check its request but not its response, which they checked when it first arrived.
+
+The inventory holds at most 2,048 entries and 64 MiB. It counts text at two bytes a character and 768 bytes for each entry's objects, and does not copy a body over the 2 MiB limit. It keeps each body in pieces of up to 64 KiB, because Java's garbage collectors give a large array whole heap regions: a 2 MiB body held in one array took up to twice its size. The sets of changing requests and live hosts, and the per-host counters, hold at most 4,096 items each, stored as SHA-256 digests.
+
+Start WireZap with `-config wirezap.crawl.reuse.maxAge=0` to turn the inventory off, or give another number of seconds. The statistics `stats.wirezap.crawl.reuse.served`, `.stored`, `.confirmed`, `.changed`, `.invalidated` and `.discarded` count its work.
 
 The fixture graders accept a reused exchange only as a copy. Its single `Age` value must be a whole number, and it must repeat the receipt of an exchange in the same capture that reached the origin, with the same URL and body, a `GET` and status `200`. A copy never counts as a page GET, a document request or a finding. A second entry for one receipt without `Age` is still rejected as a replay. The museum graders report copies as reused page responses, and the five-page check reports them as `reused_copies`. The site pair and reading list use the same rule. Pass `--chrome` to either museum runner to drive the browser spiders with Chrome instead of Firefox. [Independent grader](../tests/benchmark_wirezap_museum.py), [shared-session grader](../tests/benchmark_wirezap_museum_session.py), [site pair and reading list](../tests/evidence_wirezap_site_pair.py), [five-page check](../tests/live_wirezap_spider_discovery.py)
 
 The offline HAR evaluator treats a reused exchange as it treats a browser cache hit: an observation of the route when its status and body match. A document copy can only follow a document request that reached the site, so the session also holds the original exchange; an export filtered by time or context can still leave it out. [HAR evaluator](../tools/wirezap/har.py)
 
-On 8 December 2026 one machine ran the earlier build (`6998b64`) and this change (Linux archive SHA-256 `b48ce53b5adccf142ffd7c3dcd1026a938e70c3745e1df49bd3747f1da512349`) with Chrome for Testing 158, both origins in scope and the budgets above. Each run is a fresh independent session. The two runs after the change are listed together. [Recorded independent results](benchmarks/museum-independent-2026-12-08.jsonl)
+#### First version, 8 December
+
+On 8 December 2026 one machine ran the earlier build (`6998b64`) and the first version (`abe086f`, Linux archive SHA-256 `b48ce53b5adccf142ffd7c3dcd1026a938e70c3745e1df49bd3747f1da512349`) with Chrome for Testing 158, both origins in scope and the budgets above. Each run is a fresh independent session. The two runs after the change are listed together. [Recorded independent results](benchmarks/museum-independent-2026-12-08.jsonl)
 
 | Provider | Build | Routes with verified GETs | Routes with a browser document request | Page GETs at the site | Repeat page GETs | Reused page responses |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -182,9 +188,75 @@ On 8 December 2026 one machine ran the earlier build (`6998b64`) and this change
 | Native AJAX | Before | 13 | 13 | 36 | 23 | 0 |
 | Native AJAX | After | 13, 13 | 13, 13 | 13, 13 | 0, 0 | 23, 23 |
 
-After the change, each spider sent one GET to the site for each page it reached. Coverage stayed within the spread of earlier trials. In the first run after the change, the Client Spider missed the button-generated river trail, as it did in the second trial on 7 December. In the second run it reached all 16 pages, including the teachers' pack. Together the three spiders reached 16 pages before the change and 15 and 16 after, with document requests for 15, 14 and 16. Every origin receipt matched, and no run left the declared scope or requested a disconnected control.
+These savings relied on reusing responses marked `no-store`: the museum fixture sends `Cache-Control: no-store` on every response. The current default honours that field, so it no longer reproduces them (see below). After the change, each spider sent one GET to the site for each page it reached. Coverage stayed within the spread of earlier trials. In the first run after the change, the Client Spider missed the button-generated river trail, as it did in the second trial on 7 December. In the second run it reached all 16 pages, including the teachers' pack. Together the three spiders reached 16 pages before the change and 15 and 16 after, with document requests for 15, 14 and 16. Every origin receipt matched, and no run left the declared scope or requested a disconnected control.
 
 In the shared session, the Client stage made 60 page GETs before the change, 58 of them to pages Traditional had already fetched, and 23 in each of two runs after it. Its repeat page GETs fell from 44 to 7, and it reused 31 page responses. Each remaining repeat is a page the browser first fetched with `Sec-Fetch-Mode: cors` and then opened as a document. Browser document requests covered 14 routes before the change and 13 in both runs after. Two further runs of each build, counted from the origin receipts, gave 13 document routes each, with 54 Client page GETs before the change and 23 after. In those two earlier-build runs the Client Spider did not open the print workshop either, the route the recorded runs after the change also missed. The whole session made 89 origin requests before the change and 50 after. [Recorded shared-session results](benchmarks/museum-shared-session-2026-12-08.jsonl)
+
+#### Hardened version, 9 December
+
+On 9 December 2026 the same machine ran the hardened inventory (core JAR SHA-256 `b6a27fd2d8becb0f9cbf78109e38e8f95c52b6ac89db18bb1da39151102797f6`) with Chrome for Testing 158. That build differs from the committed code in two ways that do not change which responses are reused: two checks it had were later removed as redundant, as mutation testing showed, and it kept each body in one array instead of 64 KiB pieces. A shorter run on the final code is described below. Each museum run is a fresh independent session with both origins in scope. The museum runners now take `--no-cache-control`, which serves the same pages without `Cache-Control`, as many sites do, and `--config KEY=VALUE` for a ZAP option. [Recorded independent results](benchmarks/museum-independent-2026-12-09.jsonl), [recorded shared-session results](benchmarks/museum-shared-session-2026-12-09.jsonl)
+
+| Provider | Pages and setting | Routes with verified GETs | Routes with a browser document request | Page GETs at the site | Repeat page GETs | Reused page responses |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Traditional | `no-store`, default | 15 | 0 | 17 | 2 | 0 |
+| Traditional | No `Cache-Control`, default | 15, 15 | 0, 0 | 17, 16 | 2, 1 | 0, 1 |
+| Traditional | `no-store`, opt-in | 15, 15 | 0, 0 | 16, 16 | 1, 1 | 1, 1 |
+| Client | `no-store`, default | 16 | 16 | 50 | 34 | 0 |
+| Client | No `Cache-Control`, default | 16, 16 | 16, 16 | 48, 50 | 32, 34 | 1, 0 |
+| Client | `no-store`, opt-in | 15, 15 | 15, 15 | 55, 48 | 40, 33 | 0, 1 |
+| Native AJAX | `no-store`, default | 13 | 13 | 36 | 23 | 0 |
+| Native AJAX | No `Cache-Control`, default | 13, 13 | 13, 13 | 30, 30 | 17, 17 | 6, 6 |
+| Native AJAX | `no-store`, opt-in | 13, 13 | 13, 13 | 30, 30 | 17, 17 | 6, 6 |
+
+The opt-in is `-config wirezap.crawl.reuse.uncacheable=true`. With `no-store` honoured, the default reused nothing, so the spiders made 17, 50 and 36 page GETs, against 17, 49 and 36 for the build without reuse. Most remaining repeats are the Client Spider clicking links it has followed before. Without a lifetime from the site, WireZap no longer answers those, because a click can follow an action that changed the page, as signing in does. Native AJAX had six responses answered; on the changing site below, every native AJAX copy was a reset to its starting page, a navigation the crawler starts itself. Together the spiders reached 16 pages with 16 document routes in each default run, and 15 and 16 pages with the opt-in. In those two opt-in runs the Client Spider missed the button-generated river trail and the teachers' pack, routes it has missed before. Every origin receipt matched, and no run left the declared scope or requested a disconnected control. In the shared session, the Client stage made 57 page GETs with `no-store`, and 54 both without `Cache-Control` and with the opt-in. It reused none, with 13 document routes each time.
+
+##### A changing, signed-in site
+
+The museum never changes, so it cannot show a stale reuse. A second loopback fixture does. Its exhibits page turns to a new room every eight seconds. A visitor cookie is set on the first visit. Links sign the visitor in and out on the server alone, without a new cookie, and the sign-out page is the same each time. Another link adds to a cart, a form posts to empty it, and the news page is `no-store` with a new nonce on each load. Every page states the version of the state it shows, and the site records when each state changed. The grader counts a reused copy as stale when the state it shows had changed more than 0.25 seconds before the crawler asked for it. It also counts copies of pages whose request changes the site, and checks its own record against every response that reached the site. [Fixture](../tests/fixture_wirezap_dynamic.py), [benchmark and grader](../tests/benchmark_wirezap_dynamic.py), [recorded results](benchmarks/dynamic-reuse-2026-12-09.jsonl)
+
+Each spider ran for up to three minutes with reuse off (`maxAge=0`), by default and with the opt-in, in two rounds on fresh sites and profiles. In the second round the sign-in page also links the member pages, because the crawlers did not open the members page again after signing in.
+
+| Spider | Round | Page GETs: off, default, opt-in | Repeat GETs | Reused: default, opt-in | Pages reached of 13 | Stale copies |
+| --- | ---: | --- | --- | --- | --- | ---: |
+| Traditional | 1 | 13, 13, 13 | 1, 1, 0 | 0, 0 | 9, 9, 9 | 0 |
+| Traditional | 2 | 18, 18, 18 | 1, 1, 1 | 0, 0 | 13, 13, 13 | 0 |
+| Client | 1 | 41, 34, 39 | 26, 20, 22 | 7, 8 | 9, 9, 9 | 0 |
+| Client | 2 | 85, 74, 84 | 60, 50, 55 | 12, 16 | 13, 13, 13 | 0 |
+| Native AJAX | 1 | 22, 19, 19 | 11, 8, 8 | 3, 3 | 10, 10, 10 | 0 |
+| Native AJAX | 2 | 23, 20, 20 | 12, 9, 9 | 3, 3 | 10, 10, 10 | 0 |
+| Traditional then Client | 1 | 99, 93, 82 | 61, 53, 46 | 13, 7 | 13, 13, 13 | 0 |
+| Traditional then Client | 2 | 108, 101, 111 | 66, 59, 65 | 8, 12 | 13, 13, 13 | 0 |
+
+None of the 24 runs produced a stale copy, a reused copy of a page whose request changes the site, or a disagreement between the grader's record and the site. Each spider reached the same pages in all three settings of a round. In the second round the Client Spider and the shared session signed in, added to the cart, emptied it, opened the statement and signed out in every setting. The reused responses were the crawler's own resets to the starting page and the PTK extension's fetches of pages with a lifetime: the about page and the exhibit rooms. An earlier version of the rules, which reused a confirmed response for any request for up to 60 seconds, served the exhibits page 11 and 14 seconds after it had turned to a new room. The rule that limits a copy's age to the time the site was seen to keep it unchanged removed those. The rule for clicks makes sure that a click after signing in reaches the site.
+
+A third round used the final code (core JAR SHA-256 `ff235e19e9f5f9b243b16f923ebdae821af45fce9892a2ccac453097a99f7edc`), which keeps bodies in 64 KiB pieces. It ran each spider by default and with the opt-in on the second edition. All eight runs reached the same pages as in round 2: 13 for Traditional, Client and the shared session, and 10 for native AJAX. No run produced a stale copy, a copy of a page whose request changes the site or a disagreement with the site's record. Page GETs by default and with the opt-in were 18 and 18 for Traditional, 65 and 81 for Client, 20 and 20 for native AJAX, and 115 and 102 for the shared session. The same build ran the museum once without `Cache-Control`. Traditional, Client and native AJAX reached 15, 14 and 13 pages with 16, 49 and 30 page GETs; together they reached 15 pages, 14 of them with a document request. The Client Spider reused no page response in that run, and it missed the print workshop and the river trail, routes it has missed before.
+
+To repeat, run the benchmark in a loopback-only namespace with the Linux distribution, a copy with the native AJAX add-on, and a browser:
+
+```sh
+unshare --net -- python3 tests/with_loopback_only.py --inside "$(readlink /proc/self/ns/net)" \
+  python3 tests/benchmark_wirezap_dynamic.py /path/to/distribution /path/to/native-distribution \
+  /path/to/chrome --chrome --minutes 3
+```
+
+##### Checks of the code
+
+- 159 unit tests cover the inventory, and 18 cover the sender. These include a concurrent test: eight threads crawl four hosts while other requests change the hosts' state. It checks that no response older than a completed change is ever reused and that the counts stay consistent.
+- Mutation testing changed the inventory and the sender 112 ways, one at a time. Every change that alters behaviour now fails at least one test. Three changes showed code that could not alter behaviour, and that code was removed.
+- A heap measurement compared retained memory with what the inventory counts. It used Java 21 on a 64-bit machine and measured after garbage collection, with the test data built before the starting point:
+
+| Load | Entries | Counted | Retained |
+| --- | ---: | ---: | ---: |
+| 2,048 tiny pages | 2,048 | 2.1 MiB | 1.8 MiB |
+| 2,048 pages with a 4 KB cookie, 1 KB of fields and 2 KB bodies | 2,048 | 43.2 MiB | 24.9 MiB |
+| The same in non-Latin text | 2,048 | 39.5 MiB | 39.8 MiB |
+| 60 bodies of 2 MiB | 31 | 62.1 MiB | 63.2 MiB |
+| 300,000 requests over 20 hosts and 50,000 URLs, 1% of them `POST` | about 420 | at most 63.9 MiB | at most 60.7 MiB |
+| 4,096 each of changing requests, live hosts and per-host counters | 0 | | 1.8 MiB |
+
+Text in Latin script takes one byte a character in Java, so the count overstates it. Where retained memory is above the count, the difference is unused space at the ends of heap regions and objects the JVM creates once.
+
+The first measurement of the 2 MiB bodies, with each body in one array, retained 93.4 MiB with a 512 MiB heap and 124.4 MiB with the default heap. The G1 collector puts an array of half a heap region or more in whole regions of its own, and its regions are 1 to 4 MiB at heap sizes up to 8 GiB. Kept in 64 KiB pieces, the same bodies retained between 62.5 and 66.0 MiB with G1 at a 512 MiB, 4 GiB and the default heap, and with the Parallel, Z and Shenandoah collectors.
 
 The spiders still share only their responses and the Sites tree. A list of verified routes or browser states cannot yet pass from one spider to the next: the Client Spider job takes one starting URL and rebuilds its own state graph, and the native AJAX Spider does the same. Both are pinned upstream add-ons.
 

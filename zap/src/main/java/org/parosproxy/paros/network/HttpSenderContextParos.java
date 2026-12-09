@@ -84,7 +84,8 @@ public class HttpSenderContextParos implements HttpSenderContext {
         this.followRedirects = followRedirects;
     }
 
-    boolean isFollowRedirects() {
+    @Override
+    public boolean isFollowRedirects() {
         return followRedirects;
     }
 

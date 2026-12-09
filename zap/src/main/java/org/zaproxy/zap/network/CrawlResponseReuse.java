@@ -19,10 +19,19 @@
  */
 package org.zaproxy.zap.network;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.text.MessageFormat;
 import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -53,25 +62,47 @@ import org.parosproxy.paros.network.HttpSender;
 import org.zaproxy.zap.utils.Stats;
 
 /**
- * A shared inventory of the responses the spiders have received in the current session.
+ * An inventory of the responses the spiders received in the current session.
  *
  * <p>Browser spiders reload a page to reset its state before each action, browser extensions read a
  * page again after it loads, and the Traditional Spider asks for its starting page more than once.
- * When a spider sends a {@code GET} that matches one it had answered moments earlier, with the same
- * URL, cookies, credentials and {@code Vary} request headers, this inventory answers it with that
- * response instead of asking the target again.
+ * When a spider sends a {@code GET} that matches one it sent moments earlier, with the same URL,
+ * cookies, credentials and {@code Vary} request headers, this inventory can answer it with the
+ * response the target sent instead of asking the target again.
  *
- * <p>Only the Traditional, AJAX and Client spiders are answered from the inventory, and each only
- * with the responses it received itself. A browser's document request ({@code Sec-Fetch-Dest:
- * document}) is answered only with the response to an earlier document request. The first request
- * of each kind for a page still reaches the target, so the page's evidence from that spider, such
- * as a browser's document request, is not replaced by a response to another kind of request. A
- * request that can change the server state, a response that sets a cookie, and a change of session
- * all remove the affected entries, whichever component sent them. A response is reused for at most
- * {@link #MAX_AGE_KEY} seconds after it was received. The inventory keeps responses marked {@code
- * no-store} or {@code no-cache} as well: they are already recorded in the session, and a crawler
- * that reloads a page to reset it needs the document, not a newer one. Each reused exchange carries
- * an {@code Age} header, a note and is not marked as received from the target host.
+ * <p>A response is reused only when all of these hold:
+ *
+ * <ul>
+ *   <li>The Traditional, AJAX or Client Spider sent the request, and receives only responses it
+ *       received itself. A browser's document request is answered only with a response that was
+ *       also received for a document request.
+ *   <li>The target lets the response be stored and reused without asking it again: the response has
+ *       no {@code no-store} or {@code no-cache} directive, no {@code Pragma: no-cache} and has not
+ *       expired (RFC 9111, sections 4.2 and 5.2.2). {@link #UNCACHEABLE_KEY} also admits responses
+ *       that forbid this.
+ *   <li>If the target gave the response a lifetime, with {@code max-age}, {@code Expires} or,
+ *       heuristically, {@code Last-Modified} (RFC 9111, section 4.2.2), it has not ended.
+ *       Otherwise, the spider received the same response at least twice, the spider itself sent the
+ *       request again, to reset or read the page, rather than a page sending it ({@code
+ *       Sec-Fetch-Site} absent or {@code none}), and the response is not older than the time the
+ *       target was seen to keep it unchanged. So a link a crawler clicks, or a request a page
+ *       makes, always reaches the target, unless the target allowed its response to be reused.
+ *   <li>A response that differs from the stored one marks that request as changing for the rest of
+ *       the session and removes every entry for the host.
+ *   <li>Nothing that can change the target's state happened since the request was sent: a request
+ *       with an unsafe method from any component, a response that sets a cookie, a WebSocket
+ *       upgrade or event stream for the host, or a change of session. A response that was in flight
+ *       when one of these happened is not stored.
+ *   <li>It was received at most {@link #MAX_AGE_KEY} seconds ago and has been reused fewer than
+ *       {@value #SERVES_BEFORE_CONFIRMATION} times since the target last sent it.
+ *   <li>The request the sender's listeners send has the URL, cookies and credentials the stored
+ *       response was received for.
+ * </ul>
+ *
+ * <p>The inventory keeps the response as the target sent it, before the sender's listeners changed
+ * it, so that the sender can notify its listeners again for each reused exchange. Each reused
+ * exchange carries an {@code Age} header and a note and is not marked as received from the target
+ * host.
  *
  * @since 2.18.0
  */
@@ -80,16 +111,47 @@ public final class CrawlResponseReuse {
     /** The configuration key with the longest reuse in seconds; zero or less disables reuse. */
     public static final String MAX_AGE_KEY = "wirezap.crawl.reuse.maxAge";
 
+    /**
+     * The configuration key that, when {@code true}, also reuses responses the target marked as not
+     * to be stored or reused without asking it again. They still need two identical responses.
+     */
+    public static final String UNCACHEABLE_KEY = "wirezap.crawl.reuse.uncacheable";
+
     /** The default longest reuse, in seconds. */
     public static final int DEFAULT_MAX_AGE_SECONDS = 60;
 
+    /** How many times a response is reused before the target is asked for it again. */
+    public static final int SERVES_BEFORE_CONFIRMATION = 3;
+
     static final String STATS_SERVED = "stats.wirezap.crawl.reuse.served";
     static final String STATS_STORED = "stats.wirezap.crawl.reuse.stored";
+    static final String STATS_CONFIRMED = "stats.wirezap.crawl.reuse.confirmed";
+    static final String STATS_CHANGED = "stats.wirezap.crawl.reuse.changed";
     static final String STATS_INVALIDATED = "stats.wirezap.crawl.reuse.invalidated";
+    static final String STATS_DISCARDED = "stats.wirezap.crawl.reuse.discarded";
 
     static final int MAX_ENTRIES = 2048;
     static final long MAX_TOTAL_BYTES = 64L * 1024 * 1024;
     static final int MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+    /** The most requests marked as changing, hosts marked as live and hosts with a generation. */
+    static final int MAX_TRACKED = 4096;
+
+    /**
+     * Bytes counted for each entry besides its text and body: objects, arrays and references. About
+     * 580 bytes were measured on a 64-bit JVM with compressed references.
+     */
+    static final int ENTRY_OVERHEAD = 768;
+
+    /**
+     * The most bytes of a body kept in one array. Garbage collectors give arrays from about 256 KiB
+     * whole heap regions, which can double the memory a 2 MiB body takes; smaller pieces take what
+     * they hold.
+     */
+    static final int CHUNK_BYTES = 64 * 1024;
+
+    /** Bytes counted for each piece of a body: the array header and the reference to it. */
+    static final int CHUNK_OVERHEAD = 24;
 
     private static final String NOTE_KEY = "wirezap.crawl.reuse.note";
     private static final String NOTE_FALLBACK =
@@ -108,8 +170,7 @@ public final class CrawlResponseReuse {
                     "If-Modified-Since",
                     "If-Unmodified-Since",
                     "If-Range",
-                    "Range",
-                    "Upgrade");
+                    "Range");
 
     private static final Logger LOGGER = LogManager.getLogger(CrawlResponseReuse.class);
 
@@ -117,24 +178,41 @@ public final class CrawlResponseReuse {
             new CrawlResponseReuse(
                     System::currentTimeMillis,
                     CrawlResponseReuse::configuredMaxAge,
+                    CrawlResponseReuse::configuredUncacheable,
                     CrawlResponseReuse::currentSession);
 
     private final LongSupplier clock;
     private final IntSupplier maxAge;
+    private final BooleanSupplier uncacheable;
     private final Supplier<Object> session;
 
-    /**
-     * Keyed by initiator, method, URL and credentials; each key holds its {@code Vary} variants.
-     */
+    /** The entries by request key, the least recently stored first. */
     private final LinkedHashMap<String, List<Entry>> entries = new LinkedHashMap<>();
+
+    /** The digests of the requests whose response changed, the least recently marked first. */
+    private final LinkedHashMap<String, Boolean> changingKeys = new LinkedHashMap<>();
+
+    /** The hosts with a WebSocket connection or event stream, the least recently marked first. */
+    private final LinkedHashMap<String, Boolean> liveHosts = new LinkedHashMap<>();
+
+    /** How many times each host was invalidated, to discard responses that were in flight. */
+    private final Map<String, Long> hostGenerations = new HashMap<>();
+
+    /** Changes on every clear and on every cookie that applies to a domain. */
+    private long generation;
 
     private Object entriesSession;
     private int entryCount;
     private long totalBytes;
 
-    CrawlResponseReuse(LongSupplier clock, IntSupplier maxAge, Supplier<Object> session) {
+    CrawlResponseReuse(
+            LongSupplier clock,
+            IntSupplier maxAge,
+            BooleanSupplier uncacheable,
+            Supplier<Object> session) {
         this.clock = clock;
         this.maxAge = maxAge;
+        this.uncacheable = uncacheable;
         this.session = session;
     }
 
@@ -150,14 +228,16 @@ public final class CrawlResponseReuse {
     /**
      * Prepares a message about to be sent.
      *
-     * <p>A request with a method that can change the server state removes the entries for its host.
-     * A crawl {@code GET} that can be answered from, or added to, the inventory returns a request
-     * to pass to {@link #serve(Request, HttpMessage)} and {@link #afterSend(Request, HttpMessage)}.
+     * <p>A request with a method that can change the server state removes the entries for its host,
+     * and a WebSocket upgrade stops reuse for its host. A crawl {@code GET} that can be answered
+     * from, or added to, the inventory returns a request to pass to {@link #lookup(Request)} and
+     * {@link #afterSend(Request, HttpMessage, Response)}.
      *
      * @param initiator the initiator of the sender.
      * @param message the message, might be {@code null}.
-     * @param plainState whether the sender adds no cookies or credentials of its own, that is, no
-     *     user and no global HTTP state; only asked for a crawl {@code GET}.
+     * @param plainState whether the sender adds no cookies or credentials of its own (no user, no
+     *     global HTTP state) and the request is not sent from within another; only asked for a
+     *     crawl {@code GET}.
      * @return the crawl request, or {@code null} if the message is not eligible.
      */
     public Request beforeSend(int initiator, HttpMessage message, BooleanSupplier plainState) {
@@ -166,136 +246,231 @@ public final class CrawlResponseReuse {
         }
         HttpRequestHeader header = message.getRequestHeader();
         String method = header.getMethod();
+        String host = hostOf(header);
         if (method == null || !SAFE_METHODS.contains(method.toUpperCase(Locale.ROOT))) {
-            invalidateHost(hostOf(header), null);
+            invalidate(host, List.of());
+            return null;
+        }
+        if (isWebSocketUpgrade(header)) {
+            markLive(host);
             return null;
         }
         if (!CRAWL_INITIATORS.contains(initiator)
                 || !HttpRequestHeader.GET.equals(method)
                 || message.getRequestBody().length() != 0
                 || CONDITIONAL_HEADERS.stream().anyMatch(name -> header.getHeader(name) != null)
-                || hasRequestDirective(header, "no-store")) {
+                || directives(header.getHeaderValues(HttpHeader.CACHE_CONTROL))
+                        .containsKey("no-store")) {
             return null;
         }
-        String host = hostOf(header);
         if (host == null || maxAge.getAsInt() <= 0 || !plainState.getAsBoolean()) {
             return null;
         }
-        String uri = header.getURI().toString();
         // Copy the fields now: the sender's listeners can change the header while it is sent.
         Map<String, List<String>> fields = fields(header);
-        String key =
-                String.join(
-                        "\n",
-                        Integer.toString(initiator),
-                        method,
-                        comparableUri(header.getURI()),
-                        String.join("\n", fields.getOrDefault(HttpHeader.COOKIE, List.of())),
-                        String.join(
-                                "\n", fields.getOrDefault(HttpHeader.AUTHORIZATION, List.of())));
+        String key = String.join("\n", Integer.toString(initiator), method, wireKey(header));
+        String digest = digest(key);
         boolean servable =
                 initiator == HttpSender.SPIDER_INITIATOR && hasOnlyDefaultCacheFields(header)
                         || !asksForFreshResponse(header);
         boolean document =
                 fields.getOrDefault("sec-fetch-dest", List.of()).stream()
                         .anyMatch(value -> "document".equalsIgnoreCase(value));
-        return new Request(key, uri, host, fields, servable, document);
+        // A browser sends none for what the user (here, the crawler) starts, such as a typed URL.
+        boolean pageInitiated =
+                fields.getOrDefault("sec-fetch-site", List.of()).stream()
+                        .anyMatch(value -> !"none".equalsIgnoreCase(value));
+        synchronized (this) {
+            checkSession();
+            if (liveHosts.containsKey(host) || changingKeys.containsKey(digest)) {
+                return null;
+            }
+            return new Request(
+                    key,
+                    digest,
+                    header.getURI().toString(),
+                    host,
+                    fields,
+                    servable,
+                    document,
+                    pageInitiated,
+                    generation,
+                    hostGenerations.getOrDefault(host, 0L));
+        }
     }
 
     /**
-     * Answers the given crawl request from the inventory, if possible.
+     * Finds a stored response that can answer the given crawl request.
+     *
+     * <p>The copy is taken now, so the sender can notify its request listeners before it applies
+     * the response.
      *
      * @param request the request returned by {@link #beforeSend}, might be {@code null}.
-     * @param message the message to complete with the stored response.
-     * @return {@code true} if the message now has a reused response, {@code false} otherwise.
+     * @return the response to apply, or {@code null} if the request must be sent.
      */
-    public boolean serve(Request request, HttpMessage message) {
+    public Copy lookup(Request request) {
         if (request == null || !request.servable) {
-            return false;
+            return null;
         }
-        Entry entry;
         long now = clock.getAsLong();
         synchronized (this) {
             checkSession();
-            entry = find(request, now);
+            purgeExpired(now);
+            Entry entry = servableEntry(request, now);
             if (entry == null) {
-                return false;
+                return null;
             }
+            entry.serves++;
+            return new Copy(entry, now);
         }
-        HttpResponseHeader responseHeader;
-        try {
-            responseHeader = new HttpResponseHeader(entry.header);
-        } catch (HttpMalformedHeaderException e) {
-            LOGGER.debug("Discarding an unreadable stored response: {}", e.getMessage());
-            return false;
-        }
-        long age = entry.originAge + Math.max(0, (now - entry.receivedAt) / 1000);
-        // RFC 9111, section 5.1: a cache sends Age with a stored response.
-        responseHeader.setHeader("Age", Long.toString(age));
-        message.setResponseHeader(responseHeader);
-        // The body copies the bytes, so the stored entry stays unchanged.
-        message.setResponseBody(entry.body);
-        message.setTimeSentMillis(now);
-        message.setTimeElapsedMillis(0);
-        message.setResponseFromTargetHost(false);
-        message.setNote(note(entry.receivedAt, age));
-        Stats.incCounter(STATS_SERVED);
-        return true;
     }
 
     /**
-     * Updates the inventory with a message that was sent.
+     * Updates the inventory with a response that is not answered from it, such as one to a redirect
+     * the sender followed: a cookie removes the entries it applies to, and an event stream stops
+     * reuse for its host.
      *
-     * <p>A response that sets a cookie removes the entries the cookie applies to. A complete
-     * response to a crawl request is added to the inventory.
+     * @param message the message with the response, might be {@code null}.
+     */
+    public void observe(HttpMessage message) {
+        if (message != null) {
+            observe(hostOf(message.getRequestHeader()), message.getResponseHeader());
+        }
+    }
+
+    /**
+     * Updates the inventory with a message that was sent to the target.
+     *
+     * <p>Besides what {@link #observe(HttpMessage)} does, a request with an unsafe method removes
+     * the entries for its host again, as other spiders may have stored responses while it was in
+     * flight. A response to a crawl request is stored, confirms the stored one, or, if it differs
+     * from it, marks the request as changing.
      *
      * @param request the request returned by {@link #beforeSend}, might be {@code null}.
      * @param message the message sent, might be {@code null}.
+     * @param received the response as the target sent it, before the listeners changed it, or
+     *     {@code null} if it is not known: then the response is not stored.
      */
-    public void afterSend(Request request, HttpMessage message) {
+    public void afterSend(Request request, HttpMessage message, Response received) {
         if (message == null) {
             return;
         }
         HttpRequestHeader requestHeader = message.getRequestHeader();
-        HttpResponseHeader responseHeader = message.getResponseHeader();
+        String host = hostOf(requestHeader);
         String method = requestHeader.getMethod();
         if (method == null || !SAFE_METHODS.contains(method.toUpperCase(Locale.ROOT))) {
-            // Also drop what other crawlers stored while this request was in flight.
-            invalidateHost(hostOf(requestHeader), null);
+            invalidate(host, List.of());
         }
-        List<String> cookies = new ArrayList<>(responseHeader.getHeaderValues("Set-Cookie"));
-        cookies.addAll(responseHeader.getHeaderValues("Set-Cookie2"));
-        if (!cookies.isEmpty()) {
-            invalidateHost(hostOf(requestHeader), cookieDomains(cookies));
+        if (observe(host, message.getResponseHeader())
+                || request == null
+                || received == null
+                || observe(host, received.parsed)) {
             return;
         }
-        if (request == null || !isReusable(request, message)) {
-            return;
-        }
-        Entry entry =
-                new Entry(
-                        request,
-                        varyValues(request.fields, responseHeader),
-                        responseHeader.toString(),
-                        message.getResponseBody().getBytes().clone(),
-                        clock.getAsLong(),
-                        originAge(responseHeader));
+        long now = clock.getAsLong();
+        HttpResponseHeader responseHeader = received.parsed;
+        Freshness freshness = Freshness.of(responseHeader, now);
+        boolean storable =
+                isComplete(request, message, received)
+                        && (freshness.reusable || uncacheable.getAsBoolean());
+        Map<String, List<String>> vary = varyValues(request.fields, responseHeader);
+        String wire = wireKey(requestHeader);
         synchronized (this) {
             checkSession();
-            add(entry);
+            if (generation != request.generation
+                    || hostGenerations.getOrDefault(request.host, 0L) != request.hostGeneration) {
+                // The target's state or the session may have changed while it was in flight. This
+                // also covers a host marked live and a request marked changing in the meantime.
+                Stats.incCounter(STATS_DISCARDED);
+                return;
+            }
+            Entry existing = matchingEntry(request, now);
+            if (existing != null && !existing.sameResponse(received)) {
+                // A page that changes shows that the target's state changes, also for other pages.
+                track(changingKeys, request.digest);
+                invalidateLocked(request.host, List.of());
+                Stats.incCounter(STATS_CHANGED);
+                return;
+            }
+            if (!storable) {
+                remove(request.key);
+                return;
+            }
+            boolean confirmed = existing != null;
+            add(
+                    new Entry(
+                            request,
+                            vary,
+                            wire,
+                            received,
+                            now,
+                            confirmed ? Math.min(existing.stableSince, now) : now,
+                            freshness,
+                            confirmed || freshness.explicit,
+                            request.document || confirmed && existing.document));
+            Stats.incCounter(confirmed ? STATS_CONFIRMED : STATS_STORED);
         }
-        Stats.incCounter(STATS_STORED);
     }
 
-    /** Removes every entry. */
+    /** Removes every entry and every request and host marked as changing. */
     public synchronized void clear() {
         entries.clear();
+        changingKeys.clear();
+        liveHosts.clear();
+        hostGenerations.clear();
         entryCount = 0;
         totalBytes = 0;
+        generation++;
     }
 
     synchronized int size() {
         return entryCount;
+    }
+
+    synchronized long totalBytes() {
+        return totalBytes;
+    }
+
+    /** Tells whether the counts match the entries and stay within the limits. */
+    synchronized boolean isConsistent() {
+        int count = 0;
+        long bytes = 0;
+        for (List<Entry> variants : entries.values()) {
+            if (variants.isEmpty()) {
+                return false;
+            }
+            for (Entry entry : variants) {
+                count++;
+                bytes += entry.size;
+            }
+        }
+        return count == entryCount
+                && bytes == totalBytes
+                && count <= MAX_ENTRIES
+                && bytes <= MAX_TOTAL_BYTES;
+    }
+
+    synchronized int trackedCount() {
+        return changingKeys.size() + liveHosts.size() + hostGenerations.size();
+    }
+
+    /**
+     * Applies a response that sets a cookie or opens an event stream.
+     *
+     * @return {@code true} if it did, {@code false} otherwise.
+     */
+    private boolean observe(String host, HttpResponseHeader header) {
+        if (isEventStream(header)) {
+            markLive(host);
+            return true;
+        }
+        List<String> cookies = new ArrayList<>(header.getHeaderValues("Set-Cookie"));
+        cookies.addAll(header.getHeaderValues("Set-Cookie2"));
+        if (cookies.isEmpty()) {
+            return false;
+        }
+        invalidate(host, cookieDomains(cookies));
+        return true;
     }
 
     /**
@@ -304,10 +479,16 @@ public final class CrawlResponseReuse {
      * always sent to the target.
      */
     private static boolean asksForFreshResponse(HttpRequestHeader header) {
-        return hasRequestDirective(header, "no-cache")
-                || hasRequestDirective(header, "max-age=0")
-                || header.getHeaderValues("Pragma").stream()
-                        .anyMatch(value -> value.toLowerCase(Locale.ROOT).contains("no-cache"));
+        Map<String, String> directives =
+                directives(header.getHeaderValues(HttpHeader.CACHE_CONTROL));
+        return directives.containsKey("no-cache")
+                || "0".equals(directives.get("max-age"))
+                || hasPragmaNoCache(header);
+    }
+
+    private static boolean hasPragmaNoCache(HttpHeader header) {
+        return header.getHeaderValues(HttpHeader.PRAGMA).stream()
+                .anyMatch(value -> value.toLowerCase(Locale.ROOT).contains("no-cache"));
     }
 
     /**
@@ -326,22 +507,43 @@ public final class CrawlResponseReuse {
                 || values.size() == 1 && "no-cache".equalsIgnoreCase(values.get(0).trim());
     }
 
-    private static boolean hasRequestDirective(HttpRequestHeader header, String wanted) {
-        for (String value : header.getHeaderValues("Cache-Control")) {
-            String directives = value.toLowerCase(Locale.ROOT).replace(" ", "");
-            for (String directive : directives.split(",")) {
-                if (wanted.equals(directive)) {
-                    return true;
+    /** Parses Cache-Control values into lower-case directive names and unquoted arguments. */
+    static Map<String, String> directives(List<String> values) {
+        Map<String, String> directives = new HashMap<>();
+        for (String value : values) {
+            for (String directive : value.split(",")) {
+                String[] pair = directive.split("=", 2);
+                String name = pair[0].trim().toLowerCase(Locale.ROOT);
+                if (name.isEmpty()) {
+                    continue;
                 }
+                String argument = pair.length == 2 ? pair[1].trim() : "";
+                if (argument.length() >= 2
+                        && argument.startsWith("\"")
+                        && argument.endsWith("\"")) {
+                    argument = argument.substring(1, argument.length() - 1);
+                }
+                directives.putIfAbsent(name, argument);
             }
         }
-        return false;
+        return directives;
     }
 
-    private static boolean isReusable(Request request, HttpMessage message) {
+    private static boolean isWebSocketUpgrade(HttpRequestHeader header) {
+        return header.getHeaderValues("Upgrade").stream()
+                .anyMatch(value -> value.toLowerCase(Locale.ROOT).contains("websocket"));
+    }
+
+    private static boolean isEventStream(HttpResponseHeader header) {
+        String contentType = header.getHeader(HttpHeader.CONTENT_TYPE);
+        return contentType != null
+                && contentType.toLowerCase(Locale.ROOT).startsWith("text/event-stream");
+    }
+
+    private static boolean isComplete(Request request, HttpMessage message, Response response) {
         HttpRequestHeader requestHeader = message.getRequestHeader();
-        HttpResponseHeader header = message.getResponseHeader();
-        if (!message.isResponseFromTargetHost()
+        HttpResponseHeader header = response.parsed;
+        if (!response.fromTarget
                 || header.getStatusCode() != 200
                 || !HttpRequestHeader.GET.equals(requestHeader.getMethod())
                 || !request.uri.equals(requestHeader.getURI().toString())) {
@@ -351,15 +553,10 @@ public final class CrawlResponseReuse {
         if (vary != null && vary.contains("*")) {
             return false;
         }
-        String contentType = header.getHeader(HttpHeader.CONTENT_TYPE);
-        if (contentType != null
-                && contentType.toLowerCase(Locale.ROOT).startsWith("text/event-stream")) {
+        if (response.body == null) {
             return false;
         }
-        int length = message.getResponseBody().length();
-        if (length > MAX_BODY_BYTES) {
-            return false;
-        }
+        int length = response.length;
         // A body shorter than the announced length was cut off.
         String contentLength = header.getHeader(HttpHeader.CONTENT_LENGTH);
         if (contentLength != null) {
@@ -396,16 +593,13 @@ public final class CrawlResponseReuse {
         return values;
     }
 
-    private static long originAge(HttpResponseHeader header) {
-        String age = header.getHeader("Age");
-        if (age != null) {
-            try {
-                return Math.max(0, Long.parseLong(age.trim()));
-            } catch (NumberFormatException e) {
-                // Use the time in the inventory alone.
-            }
-        }
-        return 0;
+    /** Gets what identifies the response a request receives: its URL, cookies and credentials. */
+    private static String wireKey(HttpRequestHeader header) {
+        return String.join(
+                "\n",
+                comparableUri(header.getURI()),
+                String.join("\n", header.getHeaderValues(HttpHeader.COOKIE)),
+                String.join("\n", header.getHeaderValues(HttpHeader.AUTHORIZATION)));
     }
 
     /**
@@ -469,26 +663,58 @@ public final class CrawlResponseReuse {
         return domains;
     }
 
-    private void invalidateHost(String host, List<String> domains) {
-        if (host == null && (domains == null || domains.isEmpty())) {
+    /** Gets a fixed-size digest of a request key, so marking a request takes little memory. */
+    private static String digest(String key) {
+        try {
+            return HexFormat.of()
+                    .formatHex(
+                            MessageDigest.getInstance("SHA-256")
+                                    .digest(key.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private synchronized void markLive(String host) {
+        if (host == null) {
             return;
         }
-        int removed = 0;
-        synchronized (this) {
-            if (entries.isEmpty()) {
-                return;
+        checkSession();
+        track(liveHosts, host);
+        invalidateLocked(host, List.of());
+    }
+
+    private synchronized void invalidate(String host, List<String> domains) {
+        checkSession();
+        invalidateLocked(host, domains);
+    }
+
+    private void invalidateLocked(String host, List<String> domains) {
+        if (host == null && domains.isEmpty()) {
+            return;
+        }
+        if (host != null) {
+            if (hostGenerations.size() >= MAX_TRACKED && !hostGenerations.containsKey(host)) {
+                hostGenerations.clear();
+                generation++;
             }
-            Iterator<List<Entry>> keys = entries.values().iterator();
-            while (keys.hasNext()) {
-                List<Entry> variants = keys.next();
-                if (!variants.isEmpty() && appliesTo(variants.get(0).host, host, domains)) {
-                    for (Entry entry : variants) {
-                        totalBytes -= entry.size;
-                    }
-                    entryCount -= variants.size();
-                    removed += variants.size();
-                    keys.remove();
+            hostGenerations.merge(host, 1L, Long::sum);
+        }
+        if (!domains.isEmpty()) {
+            // A cookie for a domain applies to hosts no request in flight has named.
+            generation++;
+        }
+        int removed = 0;
+        Iterator<List<Entry>> keys = entries.values().iterator();
+        while (keys.hasNext()) {
+            List<Entry> variants = keys.next();
+            if (appliesTo(variants.get(0).host, host, domains)) {
+                for (Entry entry : variants) {
+                    totalBytes -= entry.size;
                 }
+                entryCount -= variants.size();
+                removed += variants.size();
+                keys.remove();
             }
         }
         if (removed > 0) {
@@ -500,14 +726,22 @@ public final class CrawlResponseReuse {
         if (entryHost.equals(host)) {
             return true;
         }
-        if (domains != null) {
-            for (String domain : domains) {
-                if (entryHost.equals(domain) || entryHost.endsWith("." + domain)) {
-                    return true;
-                }
+        for (String domain : domains) {
+            if (entryHost.equals(domain) || entryHost.endsWith("." + domain)) {
+                return true;
             }
         }
         return false;
+    }
+
+    private static void track(LinkedHashMap<String, Boolean> tracked, String value) {
+        tracked.remove(value);
+        tracked.put(value, Boolean.TRUE);
+        Iterator<String> oldest = tracked.keySet().iterator();
+        while (tracked.size() > MAX_TRACKED) {
+            oldest.next();
+            oldest.remove();
+        }
     }
 
     private void checkSession() {
@@ -518,34 +752,59 @@ public final class CrawlResponseReuse {
         }
     }
 
-    private Entry find(Request request, long now) {
+    private boolean expired(Entry entry, long now) {
+        long limit = Math.min(maxAge.getAsInt() * 1000L, entry.lifetimeMillis);
+        return now - entry.receivedAt >= limit || now < entry.receivedAt;
+    }
+
+    /** Gets the entry the request would be answered with, if it were servable. */
+    private Entry matchingEntry(Request request, long now) {
         List<Entry> variants = entries.get(request.key);
         if (variants == null) {
             return null;
         }
-        long limit = maxAge.getAsInt() * 1000L;
-        Entry match = null;
-        Iterator<Entry> iterator = variants.iterator();
-        while (iterator.hasNext()) {
-            Entry entry = iterator.next();
-            if (now - entry.receivedAt >= limit || now < entry.receivedAt) {
-                iterator.remove();
-                entryCount--;
-                totalBytes -= entry.size;
-            } else if (match == null
-                    && (entry.document || !request.document)
-                    && entry.matches(request.fields)) {
-                match = entry;
+        for (Entry entry : variants) {
+            if (!expired(entry, now) && entry.matches(request.fields)) {
+                return entry;
             }
         }
-        if (variants.isEmpty()) {
-            entries.remove(request.key);
+        return null;
+    }
+
+    private Entry servableEntry(Request request, long now) {
+        Entry entry = matchingEntry(request, now);
+        if (entry == null
+                || !entry.confirmed
+                || entry.serves >= SERVES_BEFORE_CONFIRMATION
+                || request.document && !entry.document) {
+            return null;
         }
-        return match;
+        if (!entry.lifetimeGiven
+                && (request.pageInitiated
+                        || now - entry.receivedAt > entry.receivedAt - entry.stableSince)) {
+            // Without a lifetime from the target, only the crawler's own repeats, and only for as
+            // long as the target was seen to keep the response unchanged.
+            return null;
+        }
+        return entry;
+    }
+
+    private void remove(String key) {
+        List<Entry> variants = entries.remove(key);
+        if (variants != null) {
+            for (Entry entry : variants) {
+                totalBytes -= entry.size;
+            }
+            entryCount -= variants.size();
+        }
     }
 
     private void add(Entry entry) {
-        List<Entry> variants = entries.computeIfAbsent(entry.key, key -> new ArrayList<>());
+        // Move the key to the end, so the map stays in the order entries were last stored.
+        List<Entry> variants = entries.remove(entry.key);
+        if (variants == null) {
+            variants = new ArrayList<>();
+        }
         Iterator<Entry> iterator = variants.iterator();
         while (iterator.hasNext()) {
             Entry existing = iterator.next();
@@ -556,15 +815,33 @@ public final class CrawlResponseReuse {
             }
         }
         variants.add(entry);
+        entries.put(entry.key, variants);
         entryCount++;
         totalBytes += entry.size;
-        Iterator<Map.Entry<String, List<Entry>>> oldest = entries.entrySet().iterator();
-        while ((entryCount > MAX_ENTRIES || totalBytes > MAX_TOTAL_BYTES) && oldest.hasNext()) {
-            Map.Entry<String, List<Entry>> next = oldest.next();
-            for (Entry evicted : next.getValue()) {
+        Iterator<List<Entry>> oldest = entries.values().iterator();
+        while (entryCount > MAX_ENTRIES || totalBytes > MAX_TOTAL_BYTES) {
+            for (Entry evicted : oldest.next()) {
                 totalBytes -= evicted.size;
+                entryCount--;
             }
-            entryCount -= next.getValue().size();
+            oldest.remove();
+        }
+    }
+
+    /** Drops expired entries from the start of the map, which holds the least recently stored. */
+    private void purgeExpired(long now) {
+        Iterator<List<Entry>> oldest = entries.values().iterator();
+        while (oldest.hasNext()) {
+            List<Entry> variants = oldest.next();
+            for (Entry entry : variants) {
+                if (!expired(entry, now)) {
+                    return;
+                }
+            }
+            for (Entry entry : variants) {
+                totalBytes -= entry.size;
+            }
+            entryCount -= variants.size();
             oldest.remove();
         }
     }
@@ -578,10 +855,14 @@ public final class CrawlResponseReuse {
         return MessageFormat.format(pattern, time, Long.toString(age));
     }
 
+    private static FileConfiguration configuration() {
+        OptionsParam options = Model.getSingleton().getOptionsParam();
+        return options == null ? null : options.getConfig();
+    }
+
     private static int configuredMaxAge() {
         try {
-            OptionsParam options = Model.getSingleton().getOptionsParam();
-            FileConfiguration config = options == null ? null : options.getConfig();
+            FileConfiguration config = configuration();
             return config == null
                     ? DEFAULT_MAX_AGE_SECONDS
                     : config.getInt(MAX_AGE_KEY, DEFAULT_MAX_AGE_SECONDS);
@@ -591,37 +872,252 @@ public final class CrawlResponseReuse {
         }
     }
 
+    private static boolean configuredUncacheable() {
+        try {
+            FileConfiguration config = configuration();
+            return config != null && config.getBoolean(UNCACHEABLE_KEY, false);
+        } catch (RuntimeException e) {
+            LOGGER.warn("Unreadable {}, reusing only responses that allow it.", UNCACHEABLE_KEY);
+            return false;
+        }
+    }
+
     private static Object currentSession() {
         Session current = Model.getSingleton().getSession();
         // Opening a session file loads it into the same object, with the file's ID.
         return new SessionKey(current, current.getSessionId());
     }
 
+    private static long originAge(HttpResponseHeader header) {
+        String age = header.getHeader("Age");
+        if (age != null) {
+            try {
+                return Math.max(0, Long.parseLong(age.trim()));
+            } catch (NumberFormatException e) {
+                // Count the time in the inventory alone.
+            }
+        }
+        return 0;
+    }
+
     /** Equal while the same session object holds the same session. */
     private record SessionKey(Session session, long id) {}
+
+    /**
+     * Whether and how long the target lets a response be reused without asking it again (RFC 9111,
+     * sections 4.2 and 5.2.2).
+     *
+     * @param reusable whether the response may be reused now.
+     * @param explicit whether the target gave the response a lifetime.
+     * @param lifetimeMillis how long the response stays fresh, from when it was received.
+     */
+    private record Freshness(boolean reusable, boolean explicit, long lifetimeMillis) {
+
+        private static final Freshness NOT_REUSABLE = new Freshness(false, false, Long.MAX_VALUE);
+        private static final Freshness NO_LIFETIME = new Freshness(true, false, Long.MAX_VALUE);
+
+        static Freshness of(HttpResponseHeader header, long now) {
+            Map<String, String> directives =
+                    directives(header.getHeaderValues(HttpHeader.CACHE_CONTROL));
+            if (directives.containsKey("no-store")
+                    || directives.containsKey("no-cache")
+                    || hasPragmaNoCache(header)) {
+                return NOT_REUSABLE;
+            }
+            Long lifetime = explicitLifetime(header, directives, now);
+            if (lifetime == null) {
+                return NO_LIFETIME;
+            }
+            long remaining = lifetime - originAge(header);
+            return remaining > 0 ? new Freshness(true, true, remaining * 1000) : NOT_REUSABLE;
+        }
+
+        /** Gets the lifetime in seconds, or {@code null} if the target did not give one. */
+        private static Long explicitLifetime(
+                HttpResponseHeader header, Map<String, String> directives, long now) {
+            if (directives.containsKey("max-age")) {
+                try {
+                    return Math.max(0, Long.parseLong(directives.get("max-age")));
+                } catch (NumberFormatException e) {
+                    // RFC 9111, section 4.2.1: an invalid lifetime makes the response stale.
+                    return 0L;
+                }
+            }
+            String dateValue = header.getHeader("Date");
+            Instant date = dateValue == null ? Instant.ofEpochMilli(now) : httpDate(dateValue);
+            String expires = header.getHeader("Expires");
+            if (expires != null) {
+                Instant expiry = httpDate(expires);
+                if (expiry == null || date == null) {
+                    // RFC 9111, section 5.3: an invalid date, such as 0, is in the past.
+                    return 0L;
+                }
+                return Math.max(0, expiry.getEpochSecond() - date.getEpochSecond());
+            }
+            String lastModified = header.getHeader("Last-Modified");
+            Instant modified = lastModified == null ? null : httpDate(lastModified);
+            if (modified == null || date == null) {
+                return null;
+            }
+            // RFC 9111, section 4.2.2: a tenth of the time since it last changed, as browsers do.
+            // A change at or after the response's date gives none.
+            long heuristic = (date.getEpochSecond() - modified.getEpochSecond()) / 10;
+            return heuristic > 0 ? heuristic : null;
+        }
+
+        private static Instant httpDate(String value) {
+            try {
+                return ZonedDateTime.parse(value.trim(), DateTimeFormatter.RFC_1123_DATE_TIME)
+                        .toInstant();
+            } catch (DateTimeParseException e) {
+                return null;
+            }
+        }
+    }
 
     /** A crawl {@code GET} that may be answered from, or added to, the inventory. */
     public static final class Request {
         private final String key;
+        private final String digest;
         private final String uri;
         private final String host;
         private final Map<String, List<String>> fields;
         private final boolean servable;
         private final boolean document;
+        private final boolean pageInitiated;
+        private final long generation;
+        private final long hostGeneration;
 
         private Request(
                 String key,
+                String digest,
                 String uri,
                 String host,
                 Map<String, List<String>> fields,
                 boolean servable,
-                boolean document) {
+                boolean document,
+                boolean pageInitiated,
+                long generation,
+                long hostGeneration) {
             this.key = key;
+            this.digest = digest;
             this.uri = uri;
             this.host = host;
             this.fields = fields;
             this.servable = servable;
             this.document = document;
+            this.pageInitiated = pageInitiated;
+            this.generation = generation;
+            this.hostGeneration = hostGeneration;
+        }
+    }
+
+    /** A response as the target sent it, before the sender's listeners changed it. */
+    public static final class Response {
+        private final String header;
+        private final HttpResponseHeader parsed;
+
+        /** The body in pieces, {@code null} if it is over the limit. */
+        private final byte[][] body;
+
+        private final int length;
+        private final boolean fromTarget;
+
+        private Response(HttpMessage message) throws HttpMalformedHeaderException {
+            this.header = message.getResponseHeader().toString();
+            // Parse a copy, so later changes to the message do not reach it.
+            this.parsed = new HttpResponseHeader(header);
+            this.length = message.getResponseBody().length();
+            // A body over the limit is not stored, so it is not copied.
+            this.body =
+                    length > MAX_BODY_BYTES
+                            ? null
+                            : chunks(message.getResponseBody().getBytes(), length);
+            this.fromTarget = message.isResponseFromTargetHost();
+        }
+
+        /**
+         * Copies the response of the given message.
+         *
+         * @param message the message, must not be {@code null}.
+         * @return the copy, or {@code null} if the response header cannot be read.
+         */
+        public static Response of(HttpMessage message) {
+            try {
+                return new Response(message);
+            } catch (HttpMalformedHeaderException e) {
+                return null;
+            }
+        }
+    }
+
+    private static byte[][] chunks(byte[] bytes, int length) {
+        byte[][] chunks = new byte[(length + CHUNK_BYTES - 1) / CHUNK_BYTES][];
+        for (int i = 0; i < chunks.length; i++) {
+            int from = i * CHUNK_BYTES;
+            chunks[i] = Arrays.copyOfRange(bytes, from, Math.min(length, from + CHUNK_BYTES));
+        }
+        return chunks;
+    }
+
+    private static byte[] join(byte[][] chunks, int length) {
+        byte[] bytes = new byte[length];
+        int at = 0;
+        for (byte[] chunk : chunks) {
+            System.arraycopy(chunk, 0, bytes, at, chunk.length);
+            at += chunk.length;
+        }
+        return bytes;
+    }
+
+    /** A stored response chosen to answer a request. */
+    public static final class Copy {
+        private final Entry entry;
+        private final long now;
+
+        private Copy(Entry entry, long now) {
+            this.entry = entry;
+            this.now = now;
+        }
+
+        /**
+         * Tells whether the given message, as the sender's listeners left its request, asks for the
+         * URL with the cookies and credentials the stored response was received for.
+         *
+         * @param message the message to send.
+         * @return {@code true} if it does, {@code false} otherwise.
+         */
+        public boolean answers(HttpMessage message) {
+            return HttpRequestHeader.GET.equals(message.getRequestHeader().getMethod())
+                    && entry.wire.equals(wireKey(message.getRequestHeader()));
+        }
+
+        /**
+         * Sets the stored response on the given message.
+         *
+         * @param message the message to complete.
+         * @return {@code true} if the message now has the response, {@code false} if the stored
+         *     header could not be read.
+         */
+        public boolean applyTo(HttpMessage message) {
+            HttpResponseHeader responseHeader;
+            try {
+                responseHeader = new HttpResponseHeader(entry.header);
+            } catch (HttpMalformedHeaderException e) {
+                LOGGER.debug("Discarding an unreadable stored response: {}", e.getMessage());
+                return false;
+            }
+            long age = entry.originAge + Math.max(0, (now - entry.receivedAt) / 1000);
+            // RFC 9111, section 5.1: a cache sends Age with a stored response.
+            responseHeader.setHeader("Age", Long.toString(age));
+            message.setResponseHeader(responseHeader);
+            message.setResponseBody(join(entry.body, entry.length));
+            message.setTimeSentMillis(now);
+            message.setTimeElapsedMillis(0);
+            message.setResponseFromTargetHost(false);
+            message.setNote(note(entry.receivedAt, age));
+            Stats.incCounter(STATS_SERVED);
+            return true;
         }
     }
 
@@ -629,31 +1125,73 @@ public final class CrawlResponseReuse {
         private final String key;
         private final String host;
         private final Map<String, List<String>> vary;
+
+        /** The URL, cookies and credentials of the request as sent. */
+        private final String wire;
+
         private final String header;
-        private final byte[] body;
+        private final byte[][] body;
+        private final int length;
+        private final String contentType;
         private final long receivedAt;
+
+        /** When the target first sent the response it has kept sending since. */
+        private final long stableSince;
+
         private final long originAge;
+        private final long lifetimeMillis;
         private final long size;
+
+        /** Whether the target gave the response a lifetime. */
+        private final boolean lifetimeGiven;
+
+        /** Whether the target sent the response twice or gave it a lifetime. */
+        private final boolean confirmed;
 
         /** Whether a document request received it; only such an entry answers one. */
         private final boolean document;
 
+        /** How many times it was reused; guarded by the inventory. */
+        private int serves;
+
         private Entry(
                 Request request,
                 Map<String, List<String>> vary,
-                String header,
-                byte[] body,
+                String wire,
+                Response response,
                 long receivedAt,
-                long originAge) {
+                long stableSince,
+                Freshness freshness,
+                boolean confirmed,
+                boolean document) {
             this.key = request.key;
             this.host = request.host;
             this.vary = vary;
-            this.header = header;
-            this.body = body;
+            this.wire = wire;
+            this.header = response.header;
+            this.body = response.body;
+            this.length = response.length;
+            this.contentType = response.parsed.getHeader(HttpHeader.CONTENT_TYPE);
             this.receivedAt = receivedAt;
-            this.originAge = originAge;
-            this.size = (long) header.length() + body.length + request.key.length();
-            this.document = request.document;
+            this.stableSince = stableSince;
+            this.originAge = originAge(response.parsed);
+            this.lifetimeMillis = freshness.lifetimeMillis;
+            this.lifetimeGiven = freshness.explicit;
+            this.confirmed = confirmed;
+            this.document = document;
+            long varyChars = 0;
+            for (Map.Entry<String, List<String>> field : vary.entrySet()) {
+                varyChars += field.getKey().length();
+                for (String value : field.getValue()) {
+                    varyChars += value.length();
+                }
+            }
+            // Count text as UTF-16, the most a String takes.
+            this.size =
+                    2L * (key.length() + wire.length() + header.length() + varyChars)
+                            + length
+                            + (long) CHUNK_OVERHEAD * body.length
+                            + ENTRY_OVERHEAD;
         }
 
         private boolean matches(Map<String, List<String>> requestFields) {
@@ -664,6 +1202,14 @@ public final class CrawlResponseReuse {
                 }
             }
             return true;
+        }
+
+        private boolean sameResponse(Response response) {
+            return response.parsed.getStatusCode() == 200
+                    && response.body != null
+                    && Objects.equals(
+                            contentType, response.parsed.getHeader(HttpHeader.CONTENT_TYPE))
+                    && Arrays.deepEquals(body, response.body);
         }
     }
 }

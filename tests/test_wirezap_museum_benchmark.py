@@ -29,9 +29,11 @@ def visit(site, origin, path, *, method="GET", headers=None):
     return exchange(endpoint, path, method=method, headers={"Host": address.netloc, **(headers or {})})
 
 
-def measure(site, entries, *, engine="spider", scope="both", omitted=False, stop="finished", code=0, chrome=False):
+def measure(site, entries, *, engine="spider", scope="both", omitted=False, stop="finished", code=0, chrome=False,
+            cache_control="no-store", config=()):
     def launch(plan, *args, **kwargs):
         assert kwargs["chrome"] is chrome
+        assert kwargs["config"] == config
         job = plan["jobs"][0]["parameters"]
         assert job.get("browserId", "chrome-headless" if chrome else "firefox-headless") == (
             "chrome-headless" if chrome else "firefox-headless")
@@ -42,8 +44,9 @@ def measure(site, entries, *, engine="spider", scope="both", omitted=False, stop
 
     with patch.object(benchmark, "museum_site", return_value=nullcontext(site)) as factory, \
             patch.object(benchmark, "launch_fixture_plan", side_effect=launch):
-        result = benchmark.measure(Path("installation"), Path("firefox"), engine, scope, omitted, chrome)
-    factory.assert_called_once_with(named_hosts=True, omit_object_link=omitted)
+        result = benchmark.measure(Path("installation"), Path("firefox"), engine, scope, omitted, chrome,
+                                   cache_control, config)
+    factory.assert_called_once_with(named_hosts=True, omit_object_link=omitted, cache_control=cache_control)
     return result
 
 
@@ -52,6 +55,19 @@ def _field_value(entry, name):
 
 
 class MuseumBenchmarkTest(unittest.TestCase):
+    def test_serves_pages_with_or_without_no_store_and_passes_options_to_the_run(self):
+        for cache_control in ("no-store", None):
+            with self.subTest(cache_control=cache_control), museum_site(cache_control=cache_control) as site:
+                response = visit(site, "museum", "/")
+                fields = [h["value"] for h in response["response"]["headers"] if h["name"].lower() == "cache-control"]
+                self.assertEqual(fields, [cache_control] if cache_control else [])
+                row = measure(site, [response], cache_control=cache_control,
+                              config=("wirezap.crawl.reuse.uncacheable=true",))
+                self.assertEqual(row["cache_control"], cache_control)
+                self.assertEqual(row["config"], ["wirezap.crawl.reuse.uncacheable=true"])
+        with self.assertRaises(ValueError), museum_site(cache_control="no-cache"):
+            pass
+
     def test_allowing_the_second_origin_does_not_seed_it(self):
         with museum_site(named_hosts=True) as site:
             for engine in ("spider", "spiderClient", "spiderAjax"):
@@ -276,9 +292,9 @@ class MuseumBenchmarkTest(unittest.TestCase):
                 current_site = None
 
                 @contextmanager
-                def local_site(*, named_hosts, omit_object_link=False):
+                def local_site(*, named_hosts, omit_object_link=False, cache_control="no-store"):
                     nonlocal current_site
-                    with museum_site(omit_object_link=omit_object_link) as current_site:
+                    with museum_site(omit_object_link=omit_object_link, cache_control=cache_control) as current_site:
                         yield current_site
 
                 chrome = reason == "terminated"

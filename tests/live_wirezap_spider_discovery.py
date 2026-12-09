@@ -373,8 +373,12 @@ def fixture_spider_job(engine, base, *, native_ajax, chrome=False):
     return job
 
 
-def launch_fixture_plan(plan, installation, browser, work, timeout, *, stdout=None, stderr=None, chrome=False):
-    """Run a plan with the given Firefox executable, or a Chrome one with chrome=True."""
+def launch_fixture_plan(plan, installation, browser, work, timeout, *, stdout=None, stderr=None, chrome=False,
+                        config=()):
+    """Run a plan with the given Firefox executable, or a Chrome one with chrome=True.
+
+    Each item of config is a further ``key=value`` option for ZAP.
+    """
     plan_file = work / "fixture.yaml"
     plan_file.write_text(json.dumps(plan))
     env = {**os.environ, "SE_OFFLINE": "true"}
@@ -393,7 +397,8 @@ def launch_fixture_plan(plan, installation, browser, work, timeout, *, stdout=No
     return run_fixture_job([
         str(installation / "zap.sh"), "-cmd", "-silent", "-dir", str(work / "profile"),
         "-config", "view.locale=en_GB", "-config", "network.localServers.mainProxy.port=0",
-        "-config", setting, *sandbox, "-autorun", str(plan_file),
+        "-config", setting, *sandbox, *(arg for option in config for arg in ("-config", option)),
+        "-autorun", str(plan_file),
     ], cwd=installation, env=env, timeout=timeout, stdout=stdout, stderr=stderr)
 
 

@@ -161,9 +161,11 @@ def _require_loopback(site):
             raise ValueError("The museum fixture must resolve exclusively to loopback.")
 
 
-def measure_session(installation, browser, scope="both", omit_link=False, chrome=False):
+def measure_session(installation, browser, scope="both", omit_link=False, chrome=False, cache_control="no-store",
+                    config=()):
     allowed = SCOPES[scope]
-    with museum_site(named_hosts=True, omit_object_link=omit_link) as site, TemporaryDirectory() as tmp:
+    with (museum_site(named_hosts=True, omit_object_link=omit_link, cache_control=cache_control) as site,
+          TemporaryDirectory() as tmp):
         _require_loopback(site)
         work = Path(tmp)
         state, stopped = {}, Event()
@@ -172,7 +174,7 @@ def measure_session(installation, browser, scope="both", omit_link=False, chrome
         try:
             with (work / "automation.log").open("wb") as log:
                 stop, code = launch_fixture_plan(_plan_session(site, scope, work, chrome), installation, browser,
-                                                 work, TIMEOUT, stdout=log, chrome=chrome)
+                                                 work, TIMEOUT, stdout=log, chrome=chrome, config=config)
         except KeyboardInterrupt as interruption:
             stop, code = ("terminated", 143) if interruption.args == (signal.SIGTERM,) else ("cancelled", 130)
         finally:
@@ -181,6 +183,7 @@ def measure_session(installation, browser, scope="both", omit_link=False, chrome
         arrivals = site.arrivals()
         result = {"session": ["spider", "spiderClient"], "browser": "chrome" if chrome else "firefox",
                   "scope": scope, "removed_object_link": omit_link,
+                  "cache_control": cache_control, "config": list(config),
                   "runner_stop": stop, "exit_code": code, "status": "incomplete",
                   **_scope_results(arrivals, allowed, omit_link)}
         if stop in ("terminated", "cancelled"):
@@ -207,9 +210,13 @@ def main():
     parser.add_argument("--scope", choices=SCOPES, default="both")
     parser.add_argument("--omit-object-link", action="store_true")
     parser.add_argument("--chrome", action="store_true", help="drive the Client Spider with Chrome")
+    parser.add_argument("--no-cache-control", action="store_true",
+                        help="serve pages without Cache-Control: no-store, as many sites do")
+    parser.add_argument("--config", action="append", default=[], metavar="KEY=VALUE",
+                        help="a further ZAP option, such as wirezap.crawl.reuse.uncacheable=true")
     args = parser.parse_args()
     result = measure_session(args.installation.resolve(), args.firefox.resolve(), args.scope, args.omit_object_link,
-                             args.chrome)
+                             args.chrome, None if args.no_cache_control else "no-store", tuple(args.config))
     print(json.dumps(result, sort_keys=True), flush=True)
     if result["runner_stop"] in ("terminated", "cancelled"):
         return result["exit_code"]

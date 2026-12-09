@@ -20,25 +20,37 @@
 package org.parosproxy.paros.network;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
-import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import org.apache.commons.httpclient.URI;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.zaproxy.zap.network.CrawlResponseReuse;
+import org.zaproxy.zap.network.HttpRequestConfig;
 import org.zaproxy.zap.network.HttpSenderContext;
 import org.zaproxy.zap.network.HttpSenderImpl;
+import org.zaproxy.zap.network.HttpSenderListener;
 import org.zaproxy.zap.users.User;
 
 /** Unit test for {@link HttpSender}. */
@@ -112,114 +124,714 @@ class HttpSenderUnitTest {
     @Test
     void shouldAnswerARepeatedCrawlRequestWithoutSendingIt() throws Exception {
         // Given
-        HttpSenderContext createdCtx = mock(HttpSenderContext.class);
-        given(impl.createContext(any(), anyInt())).willReturn(createdCtx);
-        willAnswer(
-                        invocation -> {
-                            HttpMessage sent = invocation.getArgument(2);
-                            sent.setResponseHeader("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n");
-                            sent.setResponseBody("page");
-                            sent.setResponseFromTargetHost(true);
-                            return null;
-                        })
-                .given(impl)
-                .sendAndReceive(eq(createdCtx), any(), any(), any());
-        String url = "http://reuse.example/" + UUID.randomUUID();
+        FakeImpl fake = useFake();
+        String url = url();
         HttpSender spider = new HttpSender(HttpSender.SPIDER_INITIATOR);
         HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
         HttpMessage spiderRepeat = new HttpMessage(new URI(url, true));
-        HttpMessage[] navigations = new HttpMessage[3];
+        HttpMessage[] navigations = new HttpMessage[4];
         for (int i = 0; i < navigations.length; i++) {
-            // A browser navigation, unlike a request built by ZAP, does not ask to revalidate.
-            navigations[i] = new HttpMessage(new URI(url, true));
-            navigations[i].getRequestHeader().setHeader("Pragma", null);
-            navigations[i].getRequestHeader().setHeader("Cache-Control", null);
+            navigations[i] = navigation(url);
         }
+        fake.explicitLifetime = true;
+        // When
+        spider.sendAndReceive(new HttpMessage(new URI(url, true)));
+        spider.sendAndReceive(spiderRepeat);
+        crawler.sendAndReceive(navigations[0]);
+        crawler.sendAndReceive(navigations[1]);
+        new HttpSender(HttpSender.PROXY_INITIATOR)
+                .sendAndReceive(new HttpMessage(new URI(url, true)));
+        // The sender writes a download to the file itself, so it always asks the target.
+        crawler.sendAndReceive(navigations[2], Path.of("download"));
+        // Then
+        assertThat(fake.sent.get(), is(4));
+        assertThat(spiderRepeat.getResponseBody().toString(), is("page"));
+        assertThat(spiderRepeat.isResponseFromTargetHost(), is(false));
+        assertThat(navigations[0].isResponseFromTargetHost(), is(true));
+        assertThat(navigations[1].getResponseBody().toString(), is("page"));
+        assertThat(navigations[1].isResponseFromTargetHost(), is(false));
+        assertThat(navigations[2].isResponseFromTargetHost(), is(true));
+    }
+
+    @Test
+    void shouldNotifyTheListenersOfAReusedExchangeInTheirOrder() throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        List<String> events = new ArrayList<>();
+        HttpSenderListener late = recorder("late", 5, events);
+        HttpSenderListener early = recorder("early", -5, events);
+        HttpSenderListener failing = listener(0, msg -> fail(), msg -> fail());
+        String url = url();
+        HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
         try {
+            HttpSender.addListener(late);
+            HttpSender.addListener(failing);
+            HttpSender.addListener(early);
+            fake.explicitLifetime = true;
+            crawler.sendAndReceive(navigation(url));
+            events.clear();
+            HttpMessage reused = navigation(url);
             // When
-            spider.sendAndReceive(new HttpMessage(new URI(url, true)));
-            spider.sendAndReceive(spiderRepeat);
-            crawler.sendAndReceive(navigations[0]);
-            crawler.sendAndReceive(navigations[1]);
-            new HttpSender(HttpSender.PROXY_INITIATOR)
-                    .sendAndReceive(new HttpMessage(new URI(url, true)));
-            // The sender writes a download to the file itself, so it always asks the target.
-            crawler.sendAndReceive(navigations[2], Path.of("download"));
+            crawler.sendAndReceive(reused);
             // Then
-            verify(impl, times(4)).sendAndReceive(eq(createdCtx), any(), any(), any());
-            assertThat(spiderRepeat.getResponseBody().toString(), is("page"));
-            assertThat(spiderRepeat.isResponseFromTargetHost(), is(false));
-            assertThat(navigations[0].isResponseFromTargetHost(), is(true));
-            assertThat(navigations[1].getResponseBody().toString(), is("page"));
-            assertThat(navigations[1].isResponseFromTargetHost(), is(false));
+            assertThat(fake.sent.get(), is(1));
+            assertThat(
+                    events,
+                    contains(
+                            "early request 18",
+                            "late request 18",
+                            "early response page target=false age=0",
+                            "late response page target=false age=0"));
+            assertThat(reused.getResponseBody().toString(), is("page"));
         } finally {
-            CrawlResponseReuse.getInstance().clear();
+            HttpSender.removeListener(late);
+            HttpSender.removeListener(failing);
+            HttpSender.removeListener(early);
+        }
+    }
+
+    @Test
+    void shouldStoreTheResponseBeforeTheListenersChangeIt() throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        HttpSenderListener appender =
+                listener(
+                        0,
+                        msg -> {},
+                        msg -> msg.setResponseBody(msg.getResponseBody().toString() + "+"));
+        String url = url();
+        HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
+        try {
+            HttpSender.addListener(appender);
+            fake.explicitLifetime = true;
+            HttpMessage first = navigation(url);
+            crawler.sendAndReceive(first);
+            HttpMessage reused = navigation(url);
+            // When
+            crawler.sendAndReceive(reused);
+            // Then
+            assertThat(fake.sent.get(), is(1));
+            assertThat(first.getResponseBody().toString(), is("page+"));
+            assertThat(reused.getResponseBody().toString(), is("page+"));
+        } finally {
+            HttpSender.removeListener(appender);
+        }
+    }
+
+    @Test
+    void shouldSendARequestTheListenersChangedAndNotifyThemOnce() throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        AtomicInteger token = new AtomicInteger();
+        AtomicInteger requests = new AtomicInteger();
+        AtomicInteger responses = new AtomicInteger();
+        HttpSenderListener tokens =
+                listener(
+                        0,
+                        msg -> {
+                            requests.incrementAndGet();
+                            // The third request carries a new token.
+                            msg.getRequestHeader()
+                                    .setHeader(
+                                            "Authorization",
+                                            "Bearer " + Math.max(1, token.incrementAndGet() - 1));
+                        },
+                        msg -> responses.incrementAndGet());
+        String url = url();
+        HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
+        try {
+            HttpSender.addListener(tokens);
+            fake.explicitLifetime = true;
+            crawler.sendAndReceive(navigation(url));
+            HttpMessage same = navigation(url);
+            crawler.sendAndReceive(same);
+            HttpMessage changed = navigation(url);
+            // When
+            crawler.sendAndReceive(changed);
+            // Then
+            assertThat(same.isResponseFromTargetHost(), is(false));
+            assertThat(fake.sent.get(), is(2));
+            assertThat(fake.configs.get(1).isNotifyListeners(), is(false));
+            assertThat(changed.isResponseFromTargetHost(), is(true));
+            assertThat(changed.getRequestHeader().getHeader("Authorization"), is("Bearer 2"));
+            assertThat(requests.get(), is(3));
+            assertThat(responses.get(), is(3));
+        } finally {
+            HttpSender.removeListener(tokens);
+        }
+    }
+
+    @Test
+    void shouldTellTheListenersOfAFailureOfARequestTheyChanged() throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        AtomicInteger token = new AtomicInteger();
+        List<String> events = new ArrayList<>();
+        HttpSenderListener tokens =
+                new HttpSenderListener() {
+                    @Override
+                    public int getListenerOrder() {
+                        return 0;
+                    }
+
+                    @Override
+                    public void onHttpRequestSend(HttpMessage msg, int initiator, HttpSender s) {
+                        msg.getRequestHeader()
+                                .setHeader("Authorization", "Bearer " + token.incrementAndGet());
+                    }
+
+                    @Override
+                    public void onHttpResponseReceive(
+                            HttpMessage msg, int initiator, HttpSender s) {
+                        events.add("response");
+                    }
+
+                    @Override
+                    public void onHttpSendFailed(
+                            HttpMessage msg, int initiator, HttpSender s, IOException cause) {
+                        events.add("failed " + cause.getMessage());
+                    }
+                };
+        String url = url();
+        HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
+        try {
+            HttpSender.addListener(tokens);
+            fake.explicitLifetime = true;
+            crawler.sendAndReceive(navigation(url));
+            events.clear();
+            fake.failure = new IOException("reset");
+            // When
+            IOException thrown =
+                    assertThrows(IOException.class, () -> crawler.sendAndReceive(navigation(url)));
+            // Then
+            assertThat(thrown.getMessage(), is("reset"));
+            assertThat(events, contains("failed reset", "response"));
+        } finally {
+            HttpSender.removeListener(tokens);
+        }
+    }
+
+    @Test
+    void shouldNotNotifyTheListenersOfWhatTheySendWhileToldOfAReusedExchange() throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        AtomicInteger notified = new AtomicInteger();
+        HttpSender proxy = new HttpSender(HttpSender.PROXY_INITIATOR);
+        proxy.setFollowRedirect(true);
+        String url = url();
+        // Sends another request each time it is told of one: without care, this never ends.
+        HttpSenderListener chatty =
+                listener(
+                        0,
+                        msg -> {
+                            notified.incrementAndGet();
+                            try {
+                                proxy.sendAndReceive(new HttpMessage(new URI(url + "/log", true)));
+                            } catch (IOException e) {
+                                throw new AssertionError(e);
+                            }
+                        },
+                        msg -> {});
+        HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
+        try {
+            HttpSender.addListener(chatty);
+            fake.explicitLifetime = true;
+            crawler.sendAndReceive(navigation(url));
+            // When
+            crawler.sendAndReceive(navigation(url));
+            // Then
+            assertThat(notified.get(), is(2));
+            // One crawl request and two of the listener's.
+            assertThat(fake.sent.get(), is(3));
+            assertThat(fake.configs.get(1).isNotifyListeners(), is(true));
+            assertThat(fake.configs.get(2).isNotifyListeners(), is(false));
+            // It keeps the sender's other settings.
+            assertThat(fake.configs.get(2).isFollowRedirects(), is(true));
+        } finally {
+            HttpSender.removeListener(chatty);
+        }
+    }
+
+    @Test
+    void shouldSendACrawlRequestAListenerSendsWhileToldOfAnotherExchange() throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        fake.explicitLifetime = true;
+        String url = url();
+        String other = url + "/other";
+        HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
+        HttpSender nested = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
+        crawler.sendAndReceive(navigation(other));
+        List<String> told = new ArrayList<>();
+        List<Boolean> nestedFromTarget = new ArrayList<>();
+        HttpSenderListener listener =
+                listener(
+                        0,
+                        msg -> {
+                            String uri = msg.getRequestHeader().getURI().toString();
+                            told.add(uri);
+                            if (uri.equals(url)) {
+                                try {
+                                    HttpMessage inner = navigation(other);
+                                    nested.sendAndReceive(inner);
+                                    nestedFromTarget.add(inner.isResponseFromTargetHost());
+                                } catch (IOException e) {
+                                    throw new AssertionError(e);
+                                }
+                            }
+                        },
+                        msg -> {});
+        try {
+            HttpSender.addListener(listener);
+            // When
+            crawler.sendAndReceive(navigation(url));
+            // Then
+            assertThat(told, contains(url));
+            assertThat(nestedFromTarget, contains(true));
+            assertThat(fake.sent.get(), is(3));
+        } finally {
+            HttpSender.removeListener(listener);
+        }
+    }
+
+    @Test
+    void shouldNotTellListenersOfAReusedExchangeWhenTheRequestSaysNotTo() throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        List<String> events = new ArrayList<>();
+        HttpSenderListener recording = recorder("only", 0, events);
+        String url = url();
+        HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
+        try {
+            HttpSender.addListener(recording);
+            fake.explicitLifetime = true;
+            crawler.sendAndReceive(navigation(url));
+            events.clear();
+            HttpMessage quiet = navigation(url);
+            // When
+            crawler.sendAndReceive(
+                    quiet, HttpRequestConfig.builder().setNotifyListeners(false).build());
+            // Then
+            assertThat(fake.sent.get(), is(1));
+            assertThat(quiet.getResponseBody().toString(), is("page"));
+            assertThat(events, is(List.of()));
+        } finally {
+            HttpSender.removeListener(recording);
+        }
+    }
+
+    @Test
+    void shouldNotStoreWhatTheListenersWereNotToldOf() throws Exception {
+        FakeImpl fake = useFake();
+        fake.explicitLifetime = true;
+        String url = url();
+        HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
+        HttpRequestConfig quiet = HttpRequestConfig.builder().setNotifyListeners(false).build();
+        for (int i = 0; i < 3; i++) {
+            crawler.sendAndReceive(navigation(url), quiet);
+        }
+        assertThat(fake.sent.get(), is(3));
+    }
+
+    @Test
+    void shouldNotStoreTheFinalResponseOfAFollowedRedirect() throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        fake.redirect = true;
+        fake.explicitLifetime = true;
+        String url = url();
+        HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
+        crawler.setFollowRedirect(true);
+        // When
+        for (int i = 0; i < 3; i++) {
+            crawler.sendAndReceive(navigation(url));
+        }
+        crawler.sendAndReceive(navigation(url), true);
+        // Then
+        assertThat(fake.sent.get(), is(4));
+    }
+
+    @Test
+    void shouldForgetAHostWhoseRedirectSetACookie() throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        fake.explicitLifetime = true;
+        String url = url();
+        HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
+        crawler.sendAndReceive(navigation(url));
+        crawler.sendAndReceive(navigation(url));
+        fake.redirect = true;
+        fake.redirectCookie = true;
+        // When
+        crawler.sendAndReceive(navigation(url + "/login"), true);
+        fake.redirect = false;
+        crawler.sendAndReceive(navigation(url));
+        // Then
+        assertThat(fake.sent.get(), is(3));
+    }
+
+    @Test
+    void shouldNotifyTheListenersTheCurrentImplementationHas() throws Exception {
+        // Given
+        List<String> events = new ArrayList<>();
+        HttpSenderListener carried = recorder("carried", 0, events);
+        HttpSenderListener stranded = recorder("stranded", 0, events);
+        HttpSenderListener removed = recorder("removed", 0, events);
+        FakeImpl first = useFake();
+        try {
+            HttpSender.addListener(carried);
+            HttpSender.addListener(removed);
+            HttpSender.removeListener(removed);
+            // The state of an implementation carries its listeners to the next one.
+            FakeImpl second = useFake();
+            assertThat(second.listeners, hasItem(carried));
+            // Listeners added to the built-in implementation stay with it.
+            HttpSender.setImpl(null);
+            HttpSender.addListener(stranded);
+            FakeImpl third = new FakeImpl();
+            HttpSender.setImpl(third);
+            assertThat(third.listeners, hasItem(carried));
+            assertThat(third.listeners, not(hasItem(stranded)));
+            // Only one recorder each, however the state carries it.
+            for (FakeImpl impl : List.of(first, second, third)) {
+                assertThat(
+                        impl.listeners.stream()
+                                .filter(l -> l.getListenerOrder() == Integer.MIN_VALUE)
+                                .count(),
+                        is(1L));
+            }
+            String url = url();
+            HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
+            third.explicitLifetime = true;
+            crawler.sendAndReceive(navigation(url));
+            events.clear();
+            // When
+            crawler.sendAndReceive(navigation(url));
+            // Then
+            assertThat(third.sent.get(), is(1));
+            assertThat(
+                    events,
+                    contains("carried request 18", "carried response page target=false age=0"));
+        } finally {
+            HttpSender.removeListener(carried);
+            HttpSender.setImpl(null);
+            HttpSender.removeListener(stranded);
         }
     }
 
     @Test
     void shouldSendACrawlRequestForAUser() throws Exception {
         // Given
-        HttpSenderContext createdCtx = mock(HttpSenderContext.class);
-        given(impl.createContext(any(), anyInt())).willReturn(createdCtx);
-        given(createdCtx.getUser(any())).willReturn(mock(User.class));
-        willAnswer(
-                        invocation -> {
-                            HttpMessage sent = invocation.getArgument(2);
-                            sent.setResponseHeader("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n");
-                            sent.setResponseBody("page");
-                            sent.setResponseFromTargetHost(true);
-                            return null;
-                        })
-                .given(impl)
-                .sendAndReceive(eq(createdCtx), any(), any(), any());
-        String url = "http://reuse.example/" + UUID.randomUUID();
+        FakeImpl fake = useFake();
+        fake.explicitLifetime = true;
+        fake.user = mock(User.class);
+        String url = url();
         HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
-        try {
-            // When
-            for (int i = 0; i < 2; i++) {
-                HttpMessage navigation = new HttpMessage(new URI(url, true));
-                navigation.getRequestHeader().setHeader("Pragma", null);
-                navigation.getRequestHeader().setHeader("Cache-Control", null);
-                crawler.sendAndReceive(navigation);
-            }
-            // Then
-            verify(impl, times(2)).sendAndReceive(eq(createdCtx), any(), any(), any());
-        } finally {
-            CrawlResponseReuse.getInstance().clear();
+        // When
+        for (int i = 0; i < 3; i++) {
+            crawler.sendAndReceive(navigation(url));
         }
+        // Then
+        assertThat(fake.sent.get(), is(3));
     }
 
     @Test
     void shouldSendACrawlRequestThatUsesTheGlobalHttpState() throws Exception {
         // Given
-        HttpSenderContext createdCtx = mock(HttpSenderContext.class);
-        given(impl.createContext(any(), anyInt())).willReturn(createdCtx);
-        given(impl.isGlobalStateEnabled()).willReturn(true);
-        willAnswer(
-                        invocation -> {
-                            HttpMessage sent = invocation.getArgument(2);
-                            sent.setResponseHeader("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n");
-                            sent.setResponseBody("page");
-                            sent.setResponseFromTargetHost(true);
-                            return null;
-                        })
-                .given(impl)
-                .sendAndReceive(eq(createdCtx), any(), any(), any());
-        String url = "http://reuse.example/" + UUID.randomUUID();
+        FakeImpl fake = useFake();
+        fake.explicitLifetime = true;
+        fake.globalState = true;
+        String url = url();
         HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
-        try {
-            // When
-            for (int i = 0; i < 2; i++) {
-                HttpMessage navigation = new HttpMessage(new URI(url, true));
-                navigation.getRequestHeader().setHeader("Pragma", null);
-                navigation.getRequestHeader().setHeader("Cache-Control", null);
-                crawler.sendAndReceive(navigation);
+        // When
+        for (int i = 0; i < 3; i++) {
+            crawler.sendAndReceive(navigation(url));
+        }
+        // Then
+        assertThat(fake.sent.get(), is(3));
+    }
+
+    @AfterEach
+    void cleanUp() {
+        HttpSender.setImpl(null);
+        CrawlResponseReuse.getInstance().clear();
+    }
+
+    private static String url() {
+        return "http://reuse.example/" + UUID.randomUUID();
+    }
+
+    /** A browser navigation, which unlike a request built by ZAP does not ask to revalidate. */
+    private static HttpMessage navigation(String url) throws IOException {
+        HttpMessage navigation = new HttpMessage(new URI(url, true));
+        navigation.getRequestHeader().setHeader("Pragma", null);
+        navigation.getRequestHeader().setHeader("Cache-Control", null);
+        return navigation;
+    }
+
+    private static FakeImpl useFake() {
+        FakeImpl fake = new FakeImpl();
+        HttpSender.setImpl(fake);
+        return fake;
+    }
+
+    private static HttpSenderListener listener(
+            int order, Consumer<HttpMessage> onRequest, Consumer<HttpMessage> onResponse) {
+        return new HttpSenderListener() {
+            @Override
+            public int getListenerOrder() {
+                return order;
             }
-            // Then
-            verify(impl, times(2)).sendAndReceive(eq(createdCtx), any(), any(), any());
-        } finally {
-            CrawlResponseReuse.getInstance().clear();
+
+            @Override
+            public void onHttpRequestSend(HttpMessage msg, int initiator, HttpSender sender) {
+                onRequest.accept(msg);
+            }
+
+            @Override
+            public void onHttpResponseReceive(HttpMessage msg, int initiator, HttpSender sender) {
+                onResponse.accept(msg);
+            }
+        };
+    }
+
+    private static HttpSenderListener recorder(String name, int order, List<String> events) {
+        return new HttpSenderListener() {
+            @Override
+            public int getListenerOrder() {
+                return order;
+            }
+
+            @Override
+            public void onHttpRequestSend(HttpMessage msg, int initiator, HttpSender sender) {
+                events.add(name + " request " + initiator);
+            }
+
+            @Override
+            public void onHttpResponseReceive(HttpMessage msg, int initiator, HttpSender sender) {
+                events.add(
+                        name
+                                + " response "
+                                + msg.getResponseBody()
+                                + " target="
+                                + msg.isResponseFromTargetHost()
+                                + " age="
+                                + msg.getResponseHeader().getHeader("Age"));
+            }
+        };
+    }
+
+    private static void fail() {
+        throw new IllegalStateException("A listener failed.");
+    }
+
+    /**
+     * Sends as the network add-on does: tells the listeners in order of each exchange, not of what
+     * they send while told, and tells them of the message again after following redirects.
+     */
+    private static class FakeImpl implements HttpSenderImpl<HttpSenderContext> {
+
+        private static final ThreadLocal<Boolean> IN_LISTENER = new ThreadLocal<>();
+
+        private final List<HttpSenderListener> listeners = new CopyOnWriteArrayList<>();
+        private final AtomicInteger sent = new AtomicInteger();
+        private final List<HttpRequestConfig> configs = new CopyOnWriteArrayList<>();
+        private boolean globalState;
+        private User user;
+        private boolean redirect;
+        private boolean redirectCookie;
+        private boolean explicitLifetime;
+        private IOException failure;
+
+        @Override
+        public boolean isGlobalStateEnabled() {
+            return globalState;
+        }
+
+        @Override
+        public void addListener(HttpSenderListener listener) {
+            listeners.add(listener);
+            List<HttpSenderListener> sorted = new ArrayList<>(listeners);
+            sorted.sort(Comparator.comparingInt(HttpSenderListener::getListenerOrder));
+            listeners.clear();
+            listeners.addAll(sorted);
+        }
+
+        @Override
+        public void removeListener(HttpSenderListener listener) {
+            listeners.remove(listener);
+        }
+
+        @Override
+        public Object saveState() {
+            return new ArrayList<>(listeners);
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public void restoreState(Object implState) {
+            if (implState != null) {
+                listeners.addAll((List<HttpSenderListener>) implState);
+            }
+        }
+
+        @Override
+        public HttpSenderContext createContext(HttpSender parent, int initiator) {
+            return new FakeContext(parent, initiator, this);
+        }
+
+        @Override
+        public void sendAndReceive(
+                HttpSenderContext ctx, HttpRequestConfig config, HttpMessage msg, Path file)
+                throws IOException {
+            FakeContext context = (FakeContext) ctx;
+            HttpRequestConfig effective =
+                    config != null
+                            ? config
+                            : HttpRequestConfig.builder()
+                                    .setFollowRedirects(context.isFollowRedirects())
+                                    .build();
+            configs.add(effective);
+            sent.incrementAndGet();
+            boolean notify = effective.isNotifyListeners();
+            if (notify) {
+                notify(context, l -> l.onHttpRequestSend(msg, context.initiator, context.parent));
+            }
+            try {
+                if (failure != null) {
+                    if (notify) {
+                        notify(
+                                context,
+                                l ->
+                                        l.onHttpSendFailed(
+                                                msg, context.initiator, context.parent, failure));
+                    }
+                    throw failure;
+                }
+                if (redirect && effective.isFollowRedirects()) {
+                    respond(msg, 302, "", "Location: /landing");
+                    if (redirectCookie) {
+                        msg.getResponseHeader().addHeader("Set-Cookie", "session=1");
+                    }
+                    if (notify) {
+                        notify(
+                                context,
+                                l ->
+                                        l.onHttpResponseReceive(
+                                                msg, context.initiator, context.parent));
+                    }
+                    HttpMessage landing = msg.cloneAll();
+                    respond(
+                            landing,
+                            200,
+                            "landing",
+                            explicitLifetime ? "Cache-Control: max-age=60" : "X-Fake: 1");
+                    if (notify) {
+                        notify(
+                                context,
+                                l ->
+                                        l.onHttpResponseReceive(
+                                                landing, context.initiator, context.parent));
+                    }
+                    msg.setResponseHeader(landing.getResponseHeader());
+                    msg.setResponseBody(landing.getResponseBody());
+                } else {
+                    respond(
+                            msg,
+                            200,
+                            "page",
+                            explicitLifetime ? "Cache-Control: max-age=60" : "X-Fake: 1");
+                }
+            } finally {
+                if (notify) {
+                    notify(
+                            context,
+                            l -> l.onHttpResponseReceive(msg, context.initiator, context.parent));
+                }
+            }
+        }
+
+        private void notify(FakeContext context, Consumer<HttpSenderListener> notification) {
+            if (IN_LISTENER.get() != null) {
+                return;
+            }
+            IN_LISTENER.set(true);
+            try {
+                for (HttpSenderListener listener : listeners) {
+                    try {
+                        notification.accept(listener);
+                    } catch (Exception e) {
+                        // Logged by the add-on.
+                    }
+                }
+            } finally {
+                IN_LISTENER.remove();
+            }
+        }
+
+        private static void respond(HttpMessage msg, int status, String body, String... fields) {
+            StringBuilder header =
+                    new StringBuilder("HTTP/1.1 ")
+                            .append(status)
+                            .append(" Reason\r\nContent-Length: ")
+                            .append(body.length())
+                            .append("\r\n");
+            for (String field : fields) {
+                header.append(field).append("\r\n");
+            }
+            try {
+                msg.setResponseHeader(header.append("\r\n").toString());
+            } catch (HttpMalformedHeaderException e) {
+                throw new AssertionError(e);
+            }
+            msg.setResponseBody(body);
+            msg.setResponseFromTargetHost(true);
+        }
+    }
+
+    private static class FakeContext implements HttpSenderContext {
+        private final HttpSender parent;
+        private final int initiator;
+        private final FakeImpl impl;
+        private boolean followRedirects;
+
+        FakeContext(HttpSender parent, int initiator, FakeImpl impl) {
+            this.parent = parent;
+            this.initiator = initiator;
+            this.impl = impl;
+        }
+
+        @Override
+        public void setUseGlobalState(boolean use) {}
+
+        @Override
+        public void setUseCookies(boolean use) {}
+
+        @Override
+        public void setFollowRedirects(boolean followRedirects) {
+            this.followRedirects = followRedirects;
+        }
+
+        @Override
+        public boolean isFollowRedirects() {
+            return followRedirects;
+        }
+
+        @Override
+        public void setMaxRedirects(int max) {}
+
+        @Override
+        public void setMaxRetriesOnIoError(int max) {}
+
+        @Override
+        public void setRemoveUserDefinedAuthHeaders(boolean remove) {}
+
+        @Override
+        public void setUser(User user) {}
+
+        @Override
+        public User getUser(HttpMessage msg) {
+            return impl.user;
         }
     }
 }

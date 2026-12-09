@@ -40,4 +40,14 @@ public interface HttpSenderContext {
     void setUser(User user);
 
     User getUser(HttpMessage msg);
+
+    /**
+     * Tells whether redirects are followed when a request has no configuration of its own.
+     *
+     * @return {@code true} if they are followed, {@code false} otherwise.
+     * @since 2.18.0
+     */
+    default boolean isFollowRedirects() {
+        return false;
+    }
 }

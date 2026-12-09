@@ -112,13 +112,21 @@
 // ZAP: 2022/12/09 Allow to restore HttpSenderImpl state.
 // ZAP: 2023/03/31 Deprecate CFU initiator and add file download with configs.
 // WireZap: 2026/12/08 Answer repeated crawl requests from the shared crawl response inventory.
+// WireZap: 2026/12/09 Notify the listeners of reused crawl responses and store responses as the
+// target sent them.
 package org.parosproxy.paros.network;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.function.Consumer;
 import org.apache.commons.httpclient.HttpClient;
 import org.apache.commons.httpclient.HttpMethod;
 import org.apache.commons.httpclient.HttpState;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.zaproxy.zap.network.CrawlResponseReuse;
 import org.zaproxy.zap.network.HttpRedirectionValidator;
 import org.zaproxy.zap.network.HttpRequestConfig;
@@ -171,6 +179,52 @@ public class HttpSender {
 
     private static Object implState;
 
+    /** The implementation whose listeners {@link #implState} holds. */
+    private static Object implStateOwner;
+
+    private static final Logger LOGGER = LogManager.getLogger(HttpSender.class);
+
+    /**
+     * The listeners added through this class, with the implementation each was added to, in the
+     * order they were added. Used to notify them of reused crawl responses.
+     */
+    private static final List<AddedListener> LISTENERS = new ArrayList<>();
+
+    /** The send in progress on the thread, or {@link #LISTENER_REPLAY} while listeners are told. */
+    private static final ThreadLocal<Object> IN_SEND = new ThreadLocal<>();
+
+    private static final Object LISTENER_REPLAY = new Object();
+
+    /**
+     * Notified first of each response, so it records the response as the target sent it, before
+     * other listeners change it.
+     */
+    private static final HttpSenderListener RESPONSE_RECORDER =
+            new HttpSenderListener() {
+
+                @Override
+                public int getListenerOrder() {
+                    return Integer.MIN_VALUE;
+                }
+
+                @Override
+                public void onHttpRequestSend(HttpMessage msg, int initiator, HttpSender sender) {
+                    // Nothing to do.
+                }
+
+                @Override
+                public void onHttpResponseReceive(
+                        HttpMessage msg, int initiator, HttpSender sender) {
+                    if (IN_SEND.get() instanceof PendingSend pending) {
+                        pending.record(msg);
+                    }
+                }
+            };
+
+    static {
+        PAROS_IMPL.addListener(RESPONSE_RECORDER);
+    }
+
     private HttpSenderContext ctx;
 
     private final int initiator;
@@ -179,13 +233,28 @@ public class HttpSender {
     public static <T extends HttpSenderContext> void setImpl(HttpSenderImpl<T> impl) {
         if (HttpSender.impl != PAROS_IMPL) {
             implState = HttpSender.impl.saveState();
+            implStateOwner = HttpSender.impl;
         }
 
         HttpSender.impl = impl == null ? PAROS_IMPL : impl;
 
         if (HttpSender.impl != PAROS_IMPL) {
             HttpSender.impl.restoreState(implState);
+            if (implState != null) {
+                // The state carries the listeners to the new implementation.
+                synchronized (LISTENERS) {
+                    LISTENERS.replaceAll(
+                            added ->
+                                    added.impl() == implStateOwner
+                                            ? new AddedListener(added.listener(), HttpSender.impl)
+                                            : added);
+                }
+            }
             implState = null;
+            implStateOwner = null;
+            // The state may carry the recorder too: keep one.
+            HttpSender.impl.removeListener(RESPONSE_RECORDER);
+            HttpSender.impl.addListener(RESPONSE_RECORDER);
         }
     }
 
@@ -420,6 +489,9 @@ public class HttpSender {
      */
     public static void addListener(HttpSenderListener listener) {
         impl.addListener(listener);
+        synchronized (LISTENERS) {
+            LISTENERS.add(new AddedListener(listener, impl));
+        }
     }
 
     /**
@@ -431,6 +503,24 @@ public class HttpSender {
      */
     public static void removeListener(HttpSenderListener listener) {
         impl.removeListener(listener);
+        synchronized (LISTENERS) {
+            LISTENERS.remove(new AddedListener(listener, impl));
+        }
+    }
+
+    /** Gets the listeners the implementation notifies, in the order it notifies them. */
+    private static List<HttpSenderListener> currentListeners() {
+        List<HttpSenderListener> listeners = new ArrayList<>();
+        synchronized (LISTENERS) {
+            for (AddedListener added : LISTENERS) {
+                if (added.impl() == impl) {
+                    listeners.add(added.listener());
+                }
+            }
+        }
+        // Stable, as the implementations' sort on each addition.
+        listeners.sort(Comparator.comparingInt(HttpSenderListener::getListenerOrder));
+        return listeners;
     }
 
     /**
@@ -534,21 +624,173 @@ public class HttpSender {
     @SuppressWarnings("unchecked")
     private void sendImpl(HttpRequestConfig requestConfig, HttpMessage message, Path file)
             throws IOException {
+        Object outer = IN_SEND.get();
+        if (outer == LISTENER_REPLAY) {
+            // A listener sends it while told of a reused response. The implementations do not
+            // notify the listeners of what they send while notified, so neither does this.
+            requestConfig = withoutListeners(requestConfig);
+        }
+        boolean notify = requestConfig == null || requestConfig.isNotifyListeners();
         CrawlResponseReuse reuse = CrawlResponseReuse.getInstance();
         // Cookies or credentials the sender adds itself are not visible here, so skip those.
         CrawlResponseReuse.Request crawlRequest =
                 reuse.beforeSend(
                         initiator,
                         message,
-                        () -> file == null && getUser(message) == null && !isGlobalStateEnabled());
-        if (reuse.serve(crawlRequest, message)) {
+                        () ->
+                                outer == null
+                                        && file == null
+                                        && getUser(message) == null
+                                        && !isGlobalStateEnabled());
+        CrawlResponseReuse.Copy copy = reuse.lookup(crawlRequest);
+        if (copy == null) {
+            send(requestConfig, message, file, crawlRequest, outer);
             return;
         }
-        if (ctx == null) {
-            impl.sendAndReceive(this, requestConfig, message, file);
-        } else {
-            impl.sendAndReceive(ctx, requestConfig, message, file);
+
+        List<HttpSenderListener> listeners = notify ? currentListeners() : List.of();
+        notifyRequestListeners(listeners, message);
+        if (copy.answers(message) && copy.applyTo(message)) {
+            notifyResponseListeners(listeners, message);
+            return;
         }
-        reuse.afterSend(crawlRequest, message);
+        // The listeners changed what is sent. They were told of the request, so tell them of the
+        // response, as the implementations do, but not of the request again.
+        try {
+            send(withoutListeners(requestConfig), message, file, null, outer);
+        } catch (IOException e) {
+            notifySendFailedListeners(listeners, message, e);
+            throw e;
+        } finally {
+            notifyResponseListeners(listeners, message);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void send(
+            HttpRequestConfig requestConfig,
+            HttpMessage message,
+            Path file,
+            CrawlResponseReuse.Request crawlRequest,
+            Object outer)
+            throws IOException {
+        PendingSend pending = new PendingSend(message, crawlRequest != null);
+        IN_SEND.set(pending);
+        try {
+            if (ctx == null) {
+                impl.sendAndReceive(this, requestConfig, message, file);
+            } else {
+                impl.sendAndReceive(ctx, requestConfig, message, file);
+            }
+        } finally {
+            restoreInSend(outer);
+        }
+        CrawlResponseReuse.getInstance().afterSend(crawlRequest, message, pending.received());
+    }
+
+    private HttpRequestConfig withoutListeners(HttpRequestConfig requestConfig) {
+        HttpRequestConfig.Builder builder =
+                requestConfig == null
+                        ? HttpRequestConfig.builder()
+                                .setFollowRedirects(getContext().isFollowRedirects())
+                        : HttpRequestConfig.builder(requestConfig);
+        return builder.setNotifyListeners(false).build();
+    }
+
+    private void notifyRequestListeners(List<HttpSenderListener> listeners, HttpMessage message) {
+        notifyListeners(
+                listeners, listener -> listener.onHttpRequestSend(message, initiator, this));
+    }
+
+    private void notifyResponseListeners(List<HttpSenderListener> listeners, HttpMessage message) {
+        notifyListeners(
+                listeners, listener -> listener.onHttpResponseReceive(message, initiator, this));
+    }
+
+    private void notifySendFailedListeners(
+            List<HttpSenderListener> listeners, HttpMessage message, IOException cause) {
+        notifyListeners(
+                listeners, listener -> listener.onHttpSendFailed(message, initiator, this, cause));
+    }
+
+    private static void notifyListeners(
+            List<HttpSenderListener> listeners, Consumer<HttpSenderListener> notification) {
+        if (listeners.isEmpty()) {
+            return;
+        }
+        Object outer = IN_SEND.get();
+        IN_SEND.set(LISTENER_REPLAY);
+        try {
+            for (HttpSenderListener listener : listeners) {
+                try {
+                    notification.accept(listener);
+                } catch (Exception e) {
+                    LOGGER.error(
+                            "An error occurred while notifying {}: {}",
+                            listener.getClass().getCanonicalName(),
+                            e.getMessage(),
+                            e);
+                }
+            }
+        } finally {
+            restoreInSend(outer);
+        }
+    }
+
+    private static void restoreInSend(Object outer) {
+        if (outer == null) {
+            IN_SEND.remove();
+        } else {
+            IN_SEND.set(outer);
+        }
+    }
+
+    /** A listener added through this class and the implementation it was added to. */
+    private record AddedListener(HttpSenderListener listener, Object impl) {
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof AddedListener added
+                    && added.listener == listener
+                    && added.impl == impl;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(listener);
+        }
+    }
+
+    /** A message being sent by the implementation on this thread. */
+    private static final class PendingSend {
+        private final HttpMessage message;
+        private final boolean capture;
+        private int responses;
+        private CrawlResponseReuse.Response received;
+
+        private PendingSend(HttpMessage message, boolean capture) {
+            this.message = message;
+            this.capture = capture;
+        }
+
+        private void record(HttpMessage msg) {
+            // Also the redirects the implementation follows: the first comes in this message.
+            CrawlResponseReuse.getInstance().observe(msg);
+            if (msg != message) {
+                return;
+            }
+            responses++;
+            if (capture) {
+                received = CrawlResponseReuse.Response.of(msg);
+            }
+        }
+
+        /**
+         * Gets the response as the target sent it, if the listeners were told of exactly one: they
+         * are told of the message again when the implementation follows redirects.
+         */
+        private CrawlResponseReuse.Response received() {
+            return responses == 1 ? received : null;
+        }
     }
 }

@@ -152,7 +152,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header(RECEIPT_HEADER, receipt)
         self.send_header("Content-Type", media_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        if self.server.cache_control:
+            self.send_header("Cache-Control", self.server.cache_control)
         self.send_header("Content-Security-Policy", csp)
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "same-origin")
@@ -200,6 +201,8 @@ class _Handler(BaseHTTPRequestHandler):
 class _Site(ThreadingHTTPServer):
     def __init__(self, variant, handler=_Handler):
         self.variant = variant
+        # Every response is no-store unless an experiment omits it.
+        self.cache_control = "no-store"
         self.token = secrets.token_hex(24)
         self._arrivals = []
         self._lock = Lock()

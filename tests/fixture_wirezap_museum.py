@@ -224,12 +224,19 @@ class MuseumSite:
 
 
 @contextmanager
-def museum_site(*, named_hosts=False, omit_object_link=False):
-    """Serve either numeric loopback URLs or the closed pair of museum.localhost hostnames."""
+def museum_site(*, named_hosts=False, omit_object_link=False, cache_control="no-store"):
+    """Serve either numeric loopback URLs or the closed pair of museum.localhost hostnames.
+
+    Pass cache_control=None to send no Cache-Control field, as many sites do.
+    """
     if type(named_hosts) is not bool or type(omit_object_link) is not bool:
         raise ValueError("Expected boolean museum fixture settings")
+    if cache_control not in ("no-store", None):
+        raise ValueError("Expected no-store or no Cache-Control field")
     with _Site("good", _MuseumHandler) as museum, _Site("good", _MuseumHandler) as collection:
         servers = {"museum": museum, "collection": collection}
+        for server in servers.values():
+            server.cache_control = cache_control
         if named_hosts:
             for server, host in ((museum, "museum.localhost"), (collection, "collections.museum.localhost")):
                 server.authority = f"{host}:{server.server_port}"

@@ -134,14 +134,15 @@ def measure_capture(entries, site, arrivals, allowed_origins):
             "reused_page_gets": sum(reused.values()), "out_of_scope_requests": outside}
 
 
-def measure(installation, browser, engine, scope, omit_link, chrome=False):
-    with museum_site(named_hosts=True, omit_object_link=omit_link) as site, TemporaryDirectory() as tmp:
+def measure(installation, browser, engine, scope, omit_link, chrome=False, cache_control="no-store", config=()):
+    with (museum_site(named_hosts=True, omit_object_link=omit_link, cache_control=cache_control) as site,
+          TemporaryDirectory() as tmp):
         work = Path(tmp)
         capture = work / "museum.har"
         with (work / "automation.log").open("wb") as log:
             try:
                 stop, code = launch_fixture_plan(_plan(site, engine, scope, capture, chrome), installation, browser,
-                                                 work, 160, stdout=log, chrome=chrome)
+                                                 work, 160, stdout=log, chrome=chrome, config=config)
             except KeyboardInterrupt as interruption:
                 stop, code = ("terminated", 143) if interruption.args == (signal.SIGTERM,) else ("cancelled", 130)
         arrivals = site.arrivals()
@@ -150,6 +151,7 @@ def measure(installation, browser, engine, scope, omit_link, chrome=False):
         outside = sum(origin not in SCOPES[scope] for origin, _ in arrivals)
         unexpected = sorted({ROUTES.get((origin, arrival.path)) for origin, arrival in arrivals} & forbidden)
         row = {"engine": engine, "browser": "chrome" if chrome else "firefox", "scope": scope,
+               "cache_control": cache_control, "config": list(config),
                "removed_object_link": omit_link,
                "runner_stop": stop, "exit_code": code, "origin_requests": len(arrivals),
                "provider_budget_seconds": 60, "provider_stop_reason": "unobserved",
@@ -241,6 +243,10 @@ def main():
     parser.add_argument("--scope", choices=SCOPES, default="both")
     parser.add_argument("--omit-object-link", action="store_true")
     parser.add_argument("--chrome", action="store_true", help="drive the browser spiders with Chrome")
+    parser.add_argument("--no-cache-control", action="store_true",
+                        help="serve pages without Cache-Control: no-store, as many sites do")
+    parser.add_argument("--config", action="append", default=[], metavar="KEY=VALUE",
+                        help="a further ZAP option, such as wirezap.crawl.reuse.uncacheable=true")
     args = parser.parse_args()
     if os.environ.get("WIREZAP_LOOPBACK_NETNS") != os.readlink("/proc/self/ns/net"):
         parser.error("Run through the museum loopback launcher.")
@@ -254,7 +260,7 @@ def main():
     for engine in ENGINES:
         install = args.native_installation if engine == "spiderAjax" else args.installation
         row = measure(install.resolve(), args.firefox.resolve(), engine, args.scope, args.omit_object_link,
-                      args.chrome)
+                      args.chrome, None if args.no_cache_control else "no-store", tuple(args.config))
         rows.append(row)
         print(json.dumps(row, sort_keys=True), flush=True)
         if row["runner_stop"] in ("terminated", "cancelled"):
