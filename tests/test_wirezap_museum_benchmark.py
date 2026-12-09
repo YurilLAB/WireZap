@@ -444,6 +444,30 @@ class MuseumBenchmarkTest(unittest.TestCase):
         for malformed in (None, [], [None] * 3):
             self.assertEqual(benchmark.summarize_team(malformed), {"status": "incomplete"})
 
+    def test_browser_read_trial_records_are_consistent_pairs(self):
+        record = Path(__file__).resolve().parents[1] / "docs/benchmarks/browser-reads-trial-2026-12-09.jsonl"
+        rows = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
+        eligible = benchmark._eligible_pages("both", False)
+        pairs = {}
+        for row in rows:
+            with self.subTest(pair=row["pair"], arm=row["arm"]):
+                self.assertTrue(benchmark._consistent_measurement(row, eligible))
+                self.assertEqual(row["config"], ["wirezap.crawl.reuse.browserReads=true"] if row["arm"] == "on" else [])
+                self.assertEqual(row["provider_budget_seconds"], 60 * row["minutes"])
+                self.assertEqual(row["request_kinds"]["cors"] == 0, row["arm"] == "on")
+                pairs.setdefault(row["pair"], []).append(row)
+        self.assertEqual(len(pairs), 46)
+        for pair, runs in pairs.items():
+            with self.subTest(pair=pair):
+                self.assertEqual(sorted(r["arm"] for r in runs), ["off", "on"])
+                self.assertEqual(sorted(r["position"] for r in runs), [0, 1])
+                self.assertEqual(runs[0]["minutes"], runs[1]["minutes"])
+        # The means the browser evidence plan reports.
+        for minutes, off, on in ((1, 15.7, 15.625), (3, 16, 16)):
+            arms = {arm: [len(r["http"]) for r in rows if r["minutes"] == minutes and r["arm"] == arm]
+                    for arm in ("off", "on")}
+            self.assertEqual((sum(arms["off"]) / len(arms["off"]), sum(arms["on"]) / len(arms["on"])), (off, on))
+
     def test_team_overlap_requires_all_three_engines_in_order_with_the_same_scope_and_edition(self):
         rows = []
         for engine, destination in (("spider", "/visit"), ("spiderClient", "/visit"),

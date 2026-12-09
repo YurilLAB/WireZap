@@ -87,7 +87,7 @@ import org.zaproxy.zap.utils.Stats;
  *       Sec-Fetch-Site} absent or {@code none}), and the response is not older than the time the
  *       target was seen to keep it unchanged. So a link a crawler clicks, or a request a page
  *       makes, always reaches the target, unless the target allowed its response to be reused. One
- *       exception, if {@link #BROWSER_READS_KEY} is {@code true}: within {@value
+ *       exception, unless {@link #BROWSER_READS_KEY} is {@code false}: within {@value
  *       #READ_AFTER_DOCUMENT_MILLIS} milliseconds of a browser spider receiving a page for a
  *       document request, a read of the same page that the browser itself starts ({@code
  *       Sec-Fetch-Site: none} and {@code Sec-Fetch-Dest: empty}), as a browser extension does to
@@ -123,10 +123,14 @@ public final class CrawlResponseReuse {
     public static final String UNCACHEABLE_KEY = "wirezap.crawl.reuse.uncacheable";
 
     /**
-     * The configuration key that, when {@code true}, answers a browser's own read of a page it has
-     * just loaded with the response to that load. Off by default.
+     * The configuration key that, when {@code false}, sends a browser's own read of a page it has
+     * just loaded to the target, instead of answering it with the response to that load. On by
+     * default, see {@link #DEFAULT_BROWSER_READS}.
      */
     public static final String BROWSER_READS_KEY = "wirezap.crawl.reuse.browserReads";
+
+    /** Whether a browser's own read of a page it has just loaded is answered from that load. */
+    public static final boolean DEFAULT_BROWSER_READS = true;
 
     /** The default longest reuse, in seconds. */
     public static final int DEFAULT_MAX_AGE_SECONDS = 60;
@@ -971,9 +975,22 @@ public final class CrawlResponseReuse {
     }
 
     private static boolean configuredBrowserReads() {
+        return browserReads(configuration());
+    }
+
+    /**
+     * Tells whether the given configuration has the browser's reads answered.
+     *
+     * @param config the configuration, or {@code null} for the default.
+     * @return {@code true} unless the configuration turns it off; {@code false} also if the value
+     *     cannot be read, so that the reads go to the target.
+     */
+    static boolean browserReads(FileConfiguration config) {
+        if (config == null) {
+            return DEFAULT_BROWSER_READS;
+        }
         try {
-            FileConfiguration config = configuration();
-            return config != null && config.getBoolean(BROWSER_READS_KEY, false);
+            return config.getBoolean(BROWSER_READS_KEY, DEFAULT_BROWSER_READS);
         } catch (RuntimeException e) {
             LOGGER.warn("Unreadable {}, sending the browser's reads.", BROWSER_READS_KEY);
             return false;

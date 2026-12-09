@@ -51,6 +51,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.parosproxy.paros.network.HttpMessage;
 import org.parosproxy.paros.network.HttpRequestHeader;
 import org.parosproxy.paros.network.HttpSender;
+import org.zaproxy.zap.utils.ZapXmlConfiguration;
 
 /** Unit test for {@link CrawlResponseReuse}. */
 class CrawlResponseReuseUnitTest {
@@ -454,6 +455,29 @@ class CrawlResponseReuseUnitTest {
     private static final String[] READ = {
         "Sec-Fetch-Site: none", "Sec-Fetch-Mode: cors", "Sec-Fetch-Dest: empty"
     };
+
+    @Test
+    void shouldAnswerTheBrowsersReadsByDefault() {
+        assertThat(CrawlResponseReuse.DEFAULT_BROWSER_READS, is(true));
+        assertThat(CrawlResponseReuse.browserReads(null), is(true));
+        assertThat(CrawlResponseReuse.browserReads(new ZapXmlConfiguration()), is(true));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "true, true",
+        "false, false",
+        "FALSE, false",
+        "off, false",
+        "on, true",
+        "not a switch, false"
+    })
+    void shouldReadWhetherTheBrowsersReadsAreAnswered(String value, boolean answered) {
+        ZapXmlConfiguration config = new ZapXmlConfiguration();
+        config.setProperty(CrawlResponseReuse.BROWSER_READS_KEY, value);
+
+        assertThat(CrawlResponseReuse.browserReads(config), is(answered));
+    }
 
     @Test
     void shouldLeaveTheBrowsersReadToTheTargetUnlessBrowserReadsAreOn() {
