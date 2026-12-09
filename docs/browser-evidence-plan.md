@@ -249,6 +249,27 @@ The changing site above is written for the test. Two further sites use real fram
 
 The benchmark signs in three ways. With `forms`, the crawler signs in or up through the forms it finds. With `bearer`, ZAP sends a token the Flask site issued on every request, through `ZAP_AUTH_HEADER_VALUE`, as a packaged API scan does. With `user`, a ZAP context user signs in through Django's login form, CSRF token included, and both spiders crawl as that user; sign-out is left out of the context, as a scan with a user does. CI installs both frameworks from hash-pinned wheels and runs the sites' tests in a job of its own.
 
+On 9 December 2026 each combination ran once with reuse off, by default and with the opt-in, with Chrome for Testing 158 and a one-minute budget for each spider, on the core JAR with SHA-256 `b736513a5756bd788908fb41c90f5efae60acd7aa1c3e7249697ebc1ee9145c6`. [Recorded results](benchmarks/frameworks-2026-12-09.jsonl)
+
+| Site | Sign-in | Spider | Page GETs: off, default, opt-in | Reused: default, opt-in | Pages reached | Signed-in page responses | Refused forms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Flask | forms | Traditional | 27, 27, 27 | 0, 0 | 10, 10, 10 of 15 | 0, 0, 0 | 0, 0, 0 |
+| Flask | forms | Client | 59, 59, 58 | 1, 1 | 11, 11, 11 of 15 | 3, 3, 3 | 0, 0, 0 |
+| Flask | forms | Traditional then Client | 117, 117, 120 | 0, 0 | 11, 11, 11 of 15 | 1, 1, 2 | 0, 0, 0 |
+| Flask | bearer token | Traditional | 25, 27, 27 | 0, 0 | 10, 12, 12 of 15 | 1, 1, 1 | 3, 0, 0 |
+| Flask | bearer token | Client | 59, 58, 54 | 1, 2 | 11, 11, 11 of 15 | 4, 4, 4 | 0, 0, 0 |
+| Flask | bearer token | Traditional then Client | 129, 127, 129 | 0, 0 | 12, 12, 12 of 15 | 3, 3, 3 | 0, 0, 0 |
+| Django | forms | Traditional | 35, 35, 35 | 0, 0 | 7, 7, 7 of 9 | 0, 0, 0 | 3, 3, 2 |
+| Django | forms | Client | 62, 61, 61 | 1, 1 | 8, 8, 8 of 9 | 2, 3, 2 | 0, 0, 0 |
+| Django | forms | Traditional then Client | 169, 169, 169 | 0, 0 | 8, 8, 8 of 9 | 1, 1, 1 | 4, 2, 1 |
+| Django | ZAP user | Traditional | 37, 37, 32 | 0, 0 | 9, 9, 9 of 9 | 2, 2, 2 | 1, 0, 1 |
+| Django | ZAP user | Client | 61, 60, 60 | 1, 1 | 8, 8, 8 of 9 | 2, 2, 2 | 0, 0, 0 |
+| Django | ZAP user | Traditional then Client | 232, 223, 230 | 0, 0 | 8, 9, 9 of 9 | 3, 4, 4 | 0, 3, 1 |
+
+None of the 36 runs produced a stale copy, a copy of a page whose request changes the site or a disagreement with the site's record. Refused forms came with reuse off too, 11 in all against 8 by default and 5 with the opt-in: the Traditional Spider posts forms it read before a sign-in or a new session changed their CSRF token. Each spider reached the same pages in all three settings, apart from one Traditional run with a bearer token that also had three refused forms with reuse off, and one shared session with a ZAP user. The inventory reused at most two responses in a run. Both frameworks send `Vary: Cookie` and set or change a cookie on many responses, and Django's masked CSRF token makes each signed-in page differ, so a page is rarely received twice unchanged.
+
+Two things the runs showed about signing in. The Traditional Spider signs in through a form but neither follows the redirect after it nor fetches pages it has already seen, so it reaches signed-in pages only with a bearer token or a ZAP user. And ZAP's form authentication replaces the anti-CSRF value in the login body wherever that text appears: a placeholder of `token` in `csrfmiddlewaretoken=token` also rewrote the field's name, and Django refused all 21 sign-ins. Give the placeholder a value that appears nowhere else in the body.
+
 ##### Vulnerability findings
 
 A third site checks that reuse does not change what a scan finds. It is a small clinic with 15 seeded issues: nine for passive rules (missing anti-clickjacking, `X-Content-Type-Options` and CSP fields, a server version and `X-Powered-By`, a cookie without `HttpOnly` or `SameSite`, a form without an anti-CSRF token, and a private IP address), four for active rules on a named parameter (reflected XSS, SQL injection, path traversal and command injection), and two for PTK (a DOM-based XSS sink and the same internal address). Every vulnerable page has a fixed twin, and every other page is a negative. A scan runs the Traditional and Client Spiders for up to a minute each with Chrome, the passive scan, an active scan of the four rules and PTK's rule, and a JSON report. An alert that names a seeded issue (rule, page and, for active rules, parameter) is a true positive; one that names a scored rule anywhere else is a false positive. [Site](../tests/fixture_wirezap_detection.py), [benchmark and scoring](../tests/benchmark_wirezap_detection.py), [recorded results](benchmarks/detection-2026-12-09.jsonl)
