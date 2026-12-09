@@ -302,8 +302,9 @@ public final class CrawlResponseReuse {
     /**
      * Finds a stored response that can answer the given crawl request.
      *
-     * <p>The copy is taken now, so the sender can notify its request listeners before it applies
-     * the response.
+     * <p>The response is chosen now, so the sender can notify its request listeners before it
+     * applies the response. The copy checks again when it is applied, because the inventory may
+     * have changed while the listeners were told.
      *
      * @param request the request returned by {@link #beforeSend}, might be {@code null}.
      * @return the response to apply, or {@code null} if the request must be sent.
@@ -320,8 +321,32 @@ public final class CrawlResponseReuse {
             if (entry == null) {
                 return null;
             }
+            return new Copy(this, entry);
+        }
+    }
+
+    /**
+     * Claims one serve of the given entry for a copy about to be applied.
+     *
+     * @return the time of the claim, or {@code -1} if the entry was removed, replaced or expired,
+     *     or was served as often as it may be, since the copy was chosen.
+     */
+    private long claim(Entry entry) {
+        long now = clock.getAsLong();
+        synchronized (this) {
+            // A change of session, an invalidation, a changed or newer response and expiry all
+            // remove the entry, so a copy of it is applied only while it is still stored.
+            checkSession();
+            purgeExpired(now);
+            List<Entry> variants = entries.get(entry.key);
+            if (variants == null
+                    || variants.stream().noneMatch(stored -> stored == entry)
+                    || expired(entry, now)
+                    || entry.serves >= SERVES_BEFORE_CONFIRMATION) {
+                return -1;
+            }
             entry.serves++;
-            return new Copy(entry, now);
+            return now;
         }
     }
 
@@ -1072,12 +1097,12 @@ public final class CrawlResponseReuse {
 
     /** A stored response chosen to answer a request. */
     public static final class Copy {
+        private final CrawlResponseReuse inventory;
         private final Entry entry;
-        private final long now;
 
-        private Copy(Entry entry, long now) {
+        private Copy(CrawlResponseReuse inventory, Entry entry) {
+            this.inventory = inventory;
             this.entry = entry;
-            this.now = now;
         }
 
         /**
@@ -1093,11 +1118,15 @@ public final class CrawlResponseReuse {
         }
 
         /**
-         * Sets the stored response on the given message.
+         * Sets the stored response on the given message, if the inventory still holds it.
+         *
+         * <p>The message is not changed if the response was removed, replaced or expired since the
+         * copy was chosen, for example because a request the listeners sent changed the target's
+         * state or the session changed, or if the response was reused as often as it may be.
          *
          * @param message the message to complete.
-         * @return {@code true} if the message now has the response, {@code false} if the stored
-         *     header could not be read.
+         * @return {@code true} if the message now has the response, {@code false} if it must be
+         *     sent.
          */
         public boolean applyTo(HttpMessage message) {
             HttpResponseHeader responseHeader;
@@ -1105,6 +1134,10 @@ public final class CrawlResponseReuse {
                 responseHeader = new HttpResponseHeader(entry.header);
             } catch (HttpMalformedHeaderException e) {
                 LOGGER.debug("Discarding an unreadable stored response: {}", e.getMessage());
+                return false;
+            }
+            long now = inventory.claim(entry);
+            if (now < 0) {
                 return false;
             }
             long age = entry.originAge + Math.max(0, (now - entry.receivedAt) / 1000);

@@ -1445,6 +1445,239 @@ class CrawlResponseReuseUnitTest {
         assertThat(reuse.size(), is(lessThanOrEqualTo(hosts * 6 * 3)));
     }
 
+    /** Selects a copy for the request, as the sender does before it tells its listeners. */
+    private CrawlResponseReuse.Copy select(int initiator, HttpMessage msg) {
+        return reuse.lookup(reuse.beforeSend(initiator, msg, () -> true));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(
+            strings = {
+                "unsafe request",
+                "cookie",
+                "domain cookie",
+                "websocket",
+                "event stream",
+                "session",
+                "changed response",
+                "same response again",
+                "expiry",
+                "clear"
+            })
+    void shouldNotApplyACopyWhoseEntryChangedAfterItWasSelected(String change) {
+        // Given
+        send(CLIENT, get(PAGE), "page", "Cache-Control: max-age=60");
+        HttpMessage repeat = get(PAGE);
+        CrawlResponseReuse.Copy copy = select(CLIENT, repeat);
+        assertThat(copy, is(notNullValue()));
+        // When, while the request listeners are told
+        switch (change) {
+            case "unsafe request" -> reuse.beforeSend(
+                    HttpSender.PROXY_INITIATOR, request("POST", OTHER_PAGE), () -> true);
+            case "cookie" -> {
+                HttpMessage other = get(OTHER_PAGE);
+                respond(other, 200, "", "Set-Cookie: session=1");
+                reuse.afterSend(null, other, null);
+            }
+            case "domain cookie" -> {
+                HttpMessage other = get("http://shop.museum.example/");
+                respond(other, 200, "", "Set-Cookie: session=1; Domain=museum.example");
+                reuse.afterSend(null, other, null);
+            }
+            case "websocket" -> reuse.beforeSend(
+                    HttpSender.PROXY_INITIATOR, get(OTHER_PAGE, "Upgrade: websocket"), () -> true);
+            case "event stream" -> {
+                HttpMessage other = get(OTHER_PAGE);
+                respond(other, 200, "", "Content-Type: text/event-stream");
+                reuse.afterSend(null, other, null);
+            }
+            case "session" -> session.set(new Object());
+            case "changed response" -> send(
+                    CLIENT,
+                    get(PAGE, "Cache-Control: no-cache"),
+                    "changed",
+                    "Cache-Control: max-age=60");
+            case "same response again" -> send(
+                    CLIENT,
+                    get(PAGE, "Cache-Control: no-cache"),
+                    "page",
+                    "Cache-Control: max-age=60");
+            case "expiry" -> clock.addAndGet(60_000);
+            case "clear" -> reuse.clear();
+            default -> throw new IllegalArgumentException(change);
+        }
+        boolean applied = copy.applyTo(repeat);
+        // Then
+        assertThat(applied, is(false));
+        assertThat(repeat.getResponseHeader().isEmpty(), is(true));
+        assertThat(repeat.getResponseBody().length(), is(0));
+        assertThat(reuse.isConsistent(), is(true));
+    }
+
+    @Test
+    void shouldNotApplyACopyThatExpiredBehindALongerLivedEntry() {
+        // Given an older entry that lives longer, so removing the oldest expired entries stops
+        // before the copy's entry.
+        send(CLIENT, get(OTHER_PAGE), "plan", "Cache-Control: max-age=60");
+        clock.addAndGet(1_000);
+        send(CLIENT, get(PAGE), "page", "Cache-Control: max-age=10");
+        HttpMessage repeat = get(PAGE);
+        CrawlResponseReuse.Copy copy = select(CLIENT, repeat);
+        // When
+        clock.addAndGet(10_000);
+        // Then
+        assertThat(copy.applyTo(repeat), is(false));
+        assertThat(served(CLIENT, get(OTHER_PAGE)), is(true));
+    }
+
+    @Test
+    void shouldApplyACopyWhenAnotherHostChangedAfterItWasSelected() {
+        // Given
+        send(CLIENT, get(PAGE), "page", "Cache-Control: max-age=60");
+        HttpMessage repeat = get(PAGE);
+        CrawlResponseReuse.Copy copy = select(CLIENT, repeat);
+        // When
+        reuse.beforeSend(HttpSender.PROXY_INITIATOR, request("POST", OTHER_HOST), () -> true);
+        // Then
+        assertThat(copy.applyTo(repeat), is(true));
+        assertThat(repeat.getResponseBody().toString(), is("page"));
+    }
+
+    @Test
+    void shouldCountAServeWhenTheCopyIsAppliedNotWhenItIsSelected() {
+        // Given
+        send(CLIENT, get(PAGE), "page", "Cache-Control: max-age=60");
+        // When copies are selected but the listeners change each request, so none is applied
+        for (int i = 0; i < 2 * CrawlResponseReuse.SERVES_BEFORE_CONFIRMATION; i++) {
+            assertThat(select(CLIENT, get(PAGE)), is(notNullValue()));
+        }
+        // Then the entry can still be served as often as before
+        for (int i = 0; i < CrawlResponseReuse.SERVES_BEFORE_CONFIRMATION; i++) {
+            assertThat(served(CLIENT, get(PAGE)), is(true));
+        }
+        assertThat(served(CLIENT, get(PAGE)), is(false));
+    }
+
+    @Test
+    void shouldNotApplyMoreCopiesSelectedTogetherThanTheServeBudget() {
+        // Given
+        send(CLIENT, get(PAGE), "page", "Cache-Control: max-age=60");
+        int selected = 2 * CrawlResponseReuse.SERVES_BEFORE_CONFIRMATION;
+        List<HttpMessage> repeats = new ArrayList<>();
+        List<CrawlResponseReuse.Copy> copies = new ArrayList<>();
+        for (int i = 0; i < selected; i++) {
+            repeats.add(get(PAGE));
+            copies.add(select(CLIENT, repeats.get(i)));
+        }
+        // When
+        int applied = 0;
+        for (int i = 0; i < selected; i++) {
+            if (copies.get(i).applyTo(repeats.get(i))) {
+                applied++;
+            }
+        }
+        // Then
+        assertThat(applied, is(CrawlResponseReuse.SERVES_BEFORE_CONFIRMATION));
+    }
+
+    @Test
+    void shouldNeverApplyAPageOlderThanAStateChangeThatEndedBeforeItWasApplied() throws Exception {
+        // Given a target whose pages show how many state changes each host had, and listeners
+        // that take a while, sometimes changing the state themselves.
+        int threads = 8;
+        int rounds = 400;
+        int hosts = 3;
+        AtomicInteger[] versions = new AtomicInteger[hosts];
+        AtomicInteger[] completed = new AtomicInteger[hosts];
+        for (int h = 0; h < hosts; h++) {
+            versions[h] = new AtomicInteger();
+            completed[h] = new AtomicInteger();
+        }
+        CyclicBarrier start = new CyclicBarrier(threads);
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        AtomicInteger stale = new AtomicInteger();
+        AtomicInteger servedCount = new AtomicInteger();
+        AtomicInteger refused = new AtomicInteger();
+        List<Future<?>> tasks = new ArrayList<>();
+        try {
+            // When
+            for (int t = 0; t < threads; t++) {
+                int seed = 100 + t;
+                tasks.add(
+                        executor.submit(
+                                () -> {
+                                    Random random = new Random(seed);
+                                    start.await();
+                                    for (int i = 0; i < rounds; i++) {
+                                        int h = random.nextInt(hosts);
+                                        String host = "http://h" + h + ".example";
+                                        String url = host + "/" + random.nextInt(3);
+                                        if (random.nextInt(30) == 0) {
+                                            changeState(host, versions[h], completed[h]);
+                                            continue;
+                                        }
+                                        HttpMessage msg = get(url);
+                                        CrawlResponseReuse.Request request =
+                                                reuse.beforeSend(CLIENT, msg, () -> true);
+                                        CrawlResponseReuse.Copy copy = reuse.lookup(request);
+                                        if (copy == null) {
+                                            respond(
+                                                    msg,
+                                                    200,
+                                                    "page " + url + " v" + versions[h].get(),
+                                                    "Cache-Control: max-age=60");
+                                            complete(request, msg);
+                                            continue;
+                                        }
+                                        // The listeners are told of the request.
+                                        int pause = random.nextInt(4);
+                                        if (pause == 0) {
+                                            changeState(host, versions[h], completed[h]);
+                                        } else if (pause == 1) {
+                                            Thread.sleep(0, 200_000);
+                                        } else if (pause == 2) {
+                                            Thread.yield();
+                                        }
+                                        int least = completed[h].get();
+                                        if (!copy.applyTo(msg)) {
+                                            refused.incrementAndGet();
+                                            continue;
+                                        }
+                                        servedCount.incrementAndGet();
+                                        String body = msg.getResponseBody().toString();
+                                        int version =
+                                                Integer.parseInt(
+                                                        body.substring(body.lastIndexOf('v') + 1));
+                                        if (version < least) {
+                                            stale.incrementAndGet();
+                                        }
+                                    }
+                                    return null;
+                                }));
+            }
+            for (Future<?> task : tasks) {
+                task.get(60, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+        // Then
+        assertThat(stale.get(), is(0));
+        assertThat(servedCount.get(), is(greaterThan(0)));
+        assertThat(refused.get(), is(greaterThan(0)));
+        assertThat(reuse.isConsistent(), is(true));
+    }
+
+    /** Sends a request that changes the host's state, as a form post does. */
+    private void changeState(String host, AtomicInteger version, AtomicInteger completed) {
+        HttpMessage post = request("POST", host + "/form");
+        reuse.beforeSend(HttpSender.PROXY_INITIATOR, post, () -> true);
+        version.incrementAndGet();
+        respond(post, 200, "done");
+        reuse.afterSend(null, post, null);
+        completed.incrementAndGet();
+    }
+
     @Test
     void shouldIgnoreMissingMessagesAndRequests() {
         assertThat(reuse.beforeSend(CLIENT, null, () -> true), is(nullValue()));

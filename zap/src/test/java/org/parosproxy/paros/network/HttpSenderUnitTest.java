@@ -395,6 +395,49 @@ class HttpSenderUnitTest {
     }
 
     @Test
+    void shouldSendARequestWhoseCopyAListenerMadeStaleWhileTold() throws Exception {
+        // Given a stored page, and a listener that signs in when told of the next request.
+        FakeImpl fake = useFake();
+        fake.explicitLifetime = true;
+        String url = url();
+        HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
+        HttpSender proxy = new HttpSender(HttpSender.PROXY_INITIATOR);
+        crawler.sendAndReceive(navigation(url));
+        List<String> told = new ArrayList<>();
+        HttpSenderListener signIn =
+                listener(
+                        0,
+                        msg -> {
+                            told.add("request " + msg.getRequestHeader().getMethod());
+                            if (told.size() == 1) {
+                                try {
+                                    HttpMessage post =
+                                            new HttpMessage(new URI(url + "/sign-in", true));
+                                    post.getRequestHeader().setMethod(HttpRequestHeader.POST);
+                                    fake.body = "signed in";
+                                    proxy.sendAndReceive(post);
+                                } catch (IOException e) {
+                                    throw new AssertionError(e);
+                                }
+                            }
+                        },
+                        msg -> told.add("response " + msg.getResponseBody()));
+        HttpMessage repeat = navigation(url);
+        try {
+            HttpSender.addListener(signIn);
+            // When
+            crawler.sendAndReceive(repeat);
+        } finally {
+            HttpSender.removeListener(signIn);
+        }
+        // Then the request reached the target after the change, and the listeners were told once.
+        assertThat(repeat.getResponseBody().toString(), is("signed in"));
+        assertThat(repeat.isResponseFromTargetHost(), is(true));
+        assertThat(told, contains("request GET", "response signed in"));
+        assertThat(fake.sent.get(), is(3));
+    }
+
+    @Test
     void shouldNotTellListenersOfAReusedExchangeWhenTheRequestSaysNotTo() throws Exception {
         // Given
         FakeImpl fake = useFake();
@@ -643,6 +686,9 @@ class HttpSenderUnitTest {
         private boolean explicitLifetime;
         private IOException failure;
 
+        /** What the target sends for a page. */
+        private volatile String body = "page";
+
         @Override
         public boolean isGlobalStateEnabled() {
             return globalState;
@@ -739,7 +785,7 @@ class HttpSenderUnitTest {
                     respond(
                             msg,
                             200,
-                            "page",
+                            body,
                             explicitLifetime ? "Cache-Control: max-age=60" : "X-Fake: 1");
                 }
             } finally {
