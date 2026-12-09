@@ -14,6 +14,7 @@ WireZap can now summarize a private recording of which screens a particular brow
 - [Signing in during a Traditional Spider crawl](#signing-in-during-a-traditional-spider-crawl)
 - [Seeded detection corpus](#seeded-detection-corpus)
 - [Stock ZAP and WireZap on the corpus](#stock-zap-and-wirezap-on-the-corpus)
+- [Larger workloads](#larger-workloads)
 - [Crawler measurement research and checks](#crawler-measurement-research-and-checks)
 - [Repeat a paired package comparison](#repeat-a-paired-package-comparison)
 - [Review a recorded browser map](#review-a-recorded-browser-map)
@@ -460,6 +461,26 @@ WireZap's server scans took 27 seconds longer and sent 55% more requests. Its sc
 ```sh
 unshare --net -- python3 tests/with_loopback_only.py --inside "$(readlink /proc/self/ns/net)"     python3 tests/benchmark_wirezap_stock_comparison.py measure <stock> <wirezap> <firefox> rows.jsonl     --edition server --edition browser --repeats 2
 python3 tests/benchmark_wirezap_stock_comparison.py summarize rows.jsonl
+```
+
+### Larger workloads
+
+A workload is one or more complete copies of the corpus's server edition, each on its own origin with its own state, scanned in one plan: a Traditional Spider job for each copy, the passive scan, one active scan of the corpus's rules over every copy, and the report. While the plan runs, the benchmark samples the resident memory of ZAP's Java process every second, and sends a request through ZAP's proxy every second to a separate origin outside the scan, which measures how quickly ZAP still answers a person's own traffic. Each size ran once on 9 December 2026, with the package `a4274c4a`, ZAP's default settings and loopback only. [Benchmark](../tests/benchmark_wirezap_scale.py), [recorded results](benchmarks/scale-2026-12-09.jsonl)
+
+| Copies | Cases | Seconds | Spider, active scan seconds | Requests at the sites | Requests a second | Peak, mean memory MiB | Proxy latency median, 95th percentile, slowest ms |
+| ---: | ---: | ---: | --- | ---: | ---: | --- | --- |
+| 1 | 319 | 119 | 1, 105 | 34,653 | 291 | 1,556, 1,430 | 3.1, 8.9, 52 |
+| 2 | 638 | 130 | 4, 110 | 72,008 | 555 | 1,685, 1,583 | 3.2, 10.3, 110 |
+| 4 | 1,276 | 261 | 20, 222 | 144,837 | 556 | 1,907, 1,824 | 3.0, 10.3, 78 |
+| 8 | 2,552 | 598 | 115, 441 | 309,123 | 517 | 1,818, 1,752 | 2.7, 18.0, 186 |
+
+Detection held at every size. Each copy's case pages were all requested, and each copy found the same cases with the same 16 false positives as a single copy, with active recall 0.941.
+
+Two copies took about as long as one, four took twice as long and eight five times. ZAP's active scan works on two hosts at a time by default (`scanner.hostPerScan`), so the copies were scanned in pairs, and from two copies on the scan sent about 520 to 560 requests a second. With eight copies the spider jobs, which run one after another, took 115 seconds, and the passive scan needed 28 more seconds at the end. Memory did not grow with the workload: the peak was 1.5 GiB for one copy and 1.8 GiB for eight. The proxy's median answer stayed near 3 ms at every size, and its 95th percentile rose from 9 to 18 ms with eight copies. No probe failed while the plan ran; the three or four failures in each run came after ZAP began to shut down. To repeat the runs:
+
+```sh
+unshare --net -- python3 tests/with_loopback_only.py --inside "$(readlink /proc/self/ns/net)"     python3 tests/benchmark_wirezap_scale.py measure <installation> <firefox> rows.jsonl --copies 1,2,4,8
+python3 tests/benchmark_wirezap_scale.py summarize rows.jsonl
 ```
 
 ### Five-page discovery check
