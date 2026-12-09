@@ -3,6 +3,7 @@ All notable changes to the docker containers will be documented in this file.
 
 ### 2026-12-09
 
+- The full and API scans check PTK's browser analysis whenever their scan policy runs PTK's active scan rule. Before ZAP starts in the scan's container, they check that PTK's browser is installed, keep a browser that `-z` names with `ptk.activescan.browserId`, and otherwise pick Firefox, or Chrome where Firefox is missing. After the active scan, they warn when PTK analysed no page or only some: no Client Spider run (the full scan suggests `-j`), a browser that did not start, a skipped rule, failed browser tasks or a time limit. Before, PTK's rule ended silently in each case and the scan looked complete. [Warnings](../docs/error-codes.md#warnings-with-category-codes)
 - The baseline and full scans warn when the Traditional Spider signed in through a form partway through its crawl. The Spider fetches each page once, so pages that had asked for a sign-in before then stay unfetched while signed in, and their signed-in content goes unscanned. The warning gives their number and recommends a context file with a user (`-n` and `-U`). A Spider that crawls as a user is not checked. The exit status is unchanged. The baseline's Automation Framework plan runs the same check as a warning-level test on the Spider job: `Spider revisited the pages it found before signing in`. [Signing in during a Traditional Spider crawl](../docs/browser-evidence-plan.md#signing-in-during-a-traditional-spider-crawl)
 
 ### 2026-12-08

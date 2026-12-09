@@ -303,6 +303,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
         try:
             params = ['-config', 'spider.maxDuration=' + str(mins), '-config', 'stats.pkg.fullscan-api=1']
             params.extend(install_options)
+            params.extend(ptk_browser_params(zap_options, client_spider_option='-j'))
             add_zap_options(params, zap_options)
 
             process = start_zap_in_own_session(port, params)
@@ -315,6 +316,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
         # Not running in docker, so start one
         params = ['-config', 'spider.maxDuration=' + str(mins), '-config', 'stats.pkg.fullscan-api=1']
         params.extend(install_options)
+        ptk_browser_params(zap_options, local=False, client_spider_option='-j')
         add_zap_options(params, zap_options)
 
         try:

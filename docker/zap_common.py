@@ -29,6 +29,7 @@ import re
 import secrets
 import shlex
 import select
+import shutil
 import signal
 import socket
 import stat
@@ -85,6 +86,8 @@ context_id = None
 context_name = None
 context_users = None
 scan_user = None
+# Whether this scan ran the Client Spider, so its Client Map holds pages for PTK's active rule to revisit.
+client_map_crawled = False
 
 def load_custom_hooks(hooks_file=None):
     """ Loads a custom python module which modifies zap scripts behaviour
@@ -1231,6 +1234,10 @@ def _client_spider_outcome(before, after):
 
 def _report_ajax_spider_outcome(before, after):
     outcome = _client_spider_outcome(before, after)
+    if outcome in ('completed', 'time_limit'):
+        # The stand-in ran the Client Spider, which filled the Client Map. The AJAX Spider add-on does not.
+        global client_map_crawled
+        client_map_crawled = True
     if outcome == 'browser_failed':
         raise BrowserError(AJAX_SPIDER_BROWSER_FAILURE)
     if outcome == 'time_limit':
@@ -1270,11 +1277,181 @@ def zap_client_spider(zap, target, max_time):
     if outcome == 'unknown':
         zap_errors.log_warning(zap_errors.BROWSER,
                                'Client Spider run health is unknown because its statistics are unavailable.')
+    global client_map_crawled
+    client_map_crawled = True
     return outcome
+
+
+# PTK's active scan rule revisits, in a browser, the pages the Client Spider loaded into the Client Map. It
+# runs an existing-only Client Spider with the browser that ptk.activescan.browserId names, Firefox unless
+# set. Without those pages, or without a browser that starts, it ends at once and reports nothing.
+PTK_ACTIVE_RULE = '230000'
+PTK_BROWSER_OPTION = 'ptk.activescan.browserId'
+PTK_DEFAULT_BROWSER = 'firefox-headless'
+# The browsers PTK can use, in order of preference, and the programs and options that provide them.
+_PTK_BROWSERS = ('firefox-headless', 'chrome-headless')
+_BROWSER_PROGRAMS = {'firefox': ('firefox', 'firefox-esr'),
+                     'chrome': ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser')}
+_BROWSER_BINARY_OPTIONS = {'firefox': 'selenium.firefoxBinary', 'chrome': 'selenium.chromeBinary'}
+# Selenium counts browser launches by requester. 2 is the active scanner, which PTK's crawl reports as; the
+# DOM XSS rule launches browsers as it too.
+_ACTIVE_SCAN_LAUNCHES = 'stats.selenium.launch.2.'
+_CLIENT_SPIDER_STATS = 'stats.client.spider.'
+# PTK's browser for this scan: its Selenium ID, whether it is installed (None where this script cannot see),
+# and the scan script's option that runs the Client Spider, if it has one.
+ptk_browser = {'id': PTK_DEFAULT_BROWSER, 'installed': None, 'client_spider_option': None}
+
+
+def _zap_config_values(zap_options):
+    """The ``-config key=value`` settings in ZAP command line options."""
+    try:
+        words = shlex.split(zap_options or '')
+    except ValueError:
+        return {}
+    return dict(setting.partition('=')[::2] for flag, setting in zip(words, words[1:])
+                if flag == '-config' and '=' in setting)
+
+
+def browser_installed(browser_id, config=None):
+    """Whether this machine has the browser for a Selenium browser ID: True, False, or None if unknown."""
+    family = browser_id.split('-', 1)[0]
+    if family not in _BROWSER_PROGRAMS:
+        return None
+    binary = (config or {}).get(_BROWSER_BINARY_OPTIONS[family])
+    if binary:
+        return os.path.isfile(binary) and os.access(binary, os.X_OK)
+    return any(shutil.which(name) for name in _BROWSER_PROGRAMS[family])
+
+
+def ptk_browser_params(zap_options, local=True, client_spider_option=None):
+    """Choose PTK's browser before ZAP starts, and return the ZAP options that choice needs.
+
+    For ZAP in this container, a browser the options name is kept and checked, and otherwise the first one
+    installed is used. Nothing here can see the browsers of ZAP in a separate container.
+    ``client_spider_option`` is the scan script's option that runs the Client Spider, for its advice.
+    """
+    ptk_browser['client_spider_option'] = client_spider_option
+    config = _zap_config_values(zap_options)
+    named = config.get(PTK_BROWSER_OPTION)
+    if named or not local:
+        browser_id = named or PTK_DEFAULT_BROWSER
+        ptk_browser.update(id=browser_id, installed=browser_installed(browser_id, config) if local else None)
+        return []
+    browser_id = next((browser for browser in _PTK_BROWSERS if browser_installed(browser, config)), None)
+    ptk_browser.update(id=browser_id or PTK_DEFAULT_BROWSER, installed=browser_id is not None)
+    if browser_id in (None, PTK_DEFAULT_BROWSER):
+        return []
+    return ['-config', PTK_BROWSER_OPTION + '=' + browser_id]
+
+
+def _ptk_rule_enabled(zap, policy):
+    """Whether the scan policy runs PTK's active rule. False if PTK is absent or the policy cannot be read."""
+    try:
+        with _spider_control_timeout(_SPIDER_CONTROL_SECONDS):
+            scanners = zap.ascan.scanners(scanpolicyname=policy)
+    except Exception as err:
+        logging.debug('Could not read the scan policy %s: %s', policy, err)
+        return False
+    for scanner in scanners if isinstance(scanners, list) else ():
+        if isinstance(scanner, dict) and str(scanner.get('id')) == PTK_ACTIVE_RULE:
+            return (str(scanner.get('enabled')).lower() == 'true'
+                    and str(scanner.get('alertThreshold')).upper() != 'OFF')
+    return False
+
+
+def _stat_counters(zap, prefix):
+    """The global statistics under a prefix as integers, or None if they cannot be read."""
+    try:
+        with _spider_control_timeout(_CLIENT_SPIDER_STATS_SECONDS):
+            raw = zap.stats.stats(keyprefix=prefix)
+    except Exception as err:
+        logging.debug('Could not read the statistics under %s: %s', prefix, err)
+        return None
+    if isinstance(raw, dict) and list(raw) == ['stats'] and isinstance(raw['stats'], dict):
+        raw = raw['stats']
+    if not isinstance(raw, dict) or not all(re.fullmatch(r'[0-9]{1,18}', str(value)) for value in raw.values()):
+        return None
+    return {str(key): int(value) for key, value in raw.items()}
+
+
+def _ptk_counters(zap):
+    return {'client': _stat_counters(zap, _CLIENT_SPIDER_STATS), 'launch': _stat_counters(zap, _ACTIVE_SCAN_LAUNCHES)}
+
+
+def _ptk_outcome(before, after):
+    """How PTK's browser analysis went during one active scan, from the statistics before and after it."""
+    if before['client'] is None or after['client'] is None:
+        return 'unknown', {}
+
+    def grew(group, key):
+        return after[group].get(key, 0) - before[group].get(key, 0)
+    details = {'tasks': grew('client', _CLIENT_SPIDER_STATS + 'task.finished'),
+               'failed_tasks': grew('client', _CLIENT_SPIDER_STATS + 'task.failed'),
+               'failed_launches': 0}
+    if before['launch'] is not None and after['launch'] is not None:
+        details['failed_launches'] = sum(grew('launch', key) for key in after['launch'] if key.endswith('.failure'))
+    if grew('client', _CLIENT_SPIDER_STATS + 'started') < 1:
+        return 'not_run', details
+    if details['tasks'] < 1:
+        return ('browser_failed' if details['failed_launches'] else 'no_pages'), details
+    if details['failed_tasks'] or grew('client', _CLIENT_SPIDER_STATS + 'event.max.time'):
+        return 'partial', details
+    return 'completed', details
+
+
+def _ptk_skip_reason(progress):
+    """The reason the active scan gives for skipping PTK's rule, or None."""
+    try:
+        for host in progress if isinstance(progress, list) else ():
+            for entry in host.get('HostProcess', ()) if isinstance(host, dict) else ():
+                plugin = entry.get('Plugin') if isinstance(entry, dict) else None
+                if isinstance(plugin, list) and len(plugin) > 3 and str(plugin[1]) == PTK_ACTIVE_RULE:
+                    status = str(plugin[3])
+                    return status if status.lower().startswith('skipped') else None
+    except (AttributeError, TypeError):
+        pass
+    return None
+
+
+def _report_ptk_outcome(outcome, details, skip_reason=None, browser_reported=False):
+    browser = ptk_browser['id']
+    if outcome == 'unknown':
+        zap_errors.log_warning(zap_errors.BROWSER, 'PTK browser analysis health is unknown because the Client '
+                               'Spider statistics are unavailable.')
+    elif outcome == 'not_run':
+        zap_errors.log_warning(zap_errors.BROWSER, 'PTK browser analysis did not run: its active scan rule '
+                               'started no browser crawl%s.', ' (%s)' % skip_reason if skip_reason else '')
+    elif outcome == 'browser_failed' and not browser_reported:
+        zap_errors.log_warning(zap_errors.BROWSER, 'PTK browser analysis did not run: its browser %s did not '
+                               'start (%d failed launches). Install it, or name an installed browser with '
+                               '-z "-config %s=..."', browser, details['failed_launches'], PTK_BROWSER_OPTION)
+    elif outcome == 'no_pages' and not client_map_crawled:
+        logging.warning('WARNING PTK browser analysis had no pages to visit: its active scan rule revisits the '
+                        'pages the Client Spider loaded, and this scan did not run the Client Spider.%s',
+                        ' Add %s to run it first.' % ptk_browser['client_spider_option']
+                        if ptk_browser['client_spider_option'] else '')
+    elif outcome == 'no_pages':
+        logging.warning('WARNING PTK browser analysis visited no page: the Client Spider loaded no page in scope '
+                        'for it to revisit.')
+    elif outcome == 'partial':
+        zap_errors.log_warning(zap_errors.BROWSER, 'PTK browser analysis is incomplete: %d of its %d browser '
+                               'tasks failed or it stopped at its time limit.', details['failed_tasks'],
+                               details['tasks'] + details['failed_tasks'])
+    else:
+        logging.debug('PTK browser analysis completed %d browser tasks.', details.get('tasks', 0))
 
 
 @hook(wrap=True)
 def zap_active_scan(zap, target, policy):
+    ptk_before = None
+    browser_reported = False
+    if _ptk_rule_enabled(zap, policy):
+        if ptk_browser['installed'] is False:
+            browser_reported = True
+            zap_errors.log_warning(zap_errors.BROWSER, 'PTK browser analysis cannot run: no browser for %s is '
+                                   'installed. Install one, or name an installed browser with -z "-config %s=..."',
+                                   ptk_browser['id'], PTK_BROWSER_OPTION)
+        ptk_before = _ptk_counters(zap)
     if scan_user:
         logging.debug('Active Scan %s with policy %s as user %s', target, policy, scan_user['name'])
         ascan_scan_id = zap.ascan.scan_as_user(target, recurse=True, scanpolicyname=policy, contextid=context_id, userid=scan_user['id'])
@@ -1289,7 +1466,11 @@ def zap_active_scan(zap, target, policy):
         logging.debug('Active Scan progress %: ' + zap.ascan.status(ascan_scan_id))
         time.sleep(5)
     logging.debug('Active Scan complete')
-    logging.debug(zap.ascan.scan_progress(ascan_scan_id))
+    progress = zap.ascan.scan_progress(ascan_scan_id)
+    logging.debug(progress)
+    if ptk_before is not None:
+        outcome, details = _ptk_outcome(ptk_before, _ptk_counters(zap))
+        _report_ptk_outcome(outcome, details, _ptk_skip_reason(progress), browser_reported)
 
 
 def zap_wait_for_passive_scan(zap, timeout_in_secs=0):
