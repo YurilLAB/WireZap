@@ -10,6 +10,7 @@ WireZap can now summarize a private recording of which screens a particular brow
 - [Live handoff on a shared reading list](#live-handoff-on-a-shared-reading-list)
 - [Museum coverage and shared-session history](#museum-coverage-and-shared-session-history)
 - [Repeat crawl requests](#repeat-crawl-requests)
+- [Client Spider requests](#client-spider-requests)
 - [Crawler measurement research and checks](#crawler-measurement-research-and-checks)
 - [Repeat a paired package comparison](#repeat-a-paired-package-comparison)
 - [Review a recorded browser map](#review-a-recorded-browser-map)
@@ -239,6 +240,31 @@ unshare --net -- python3 tests/with_loopback_only.py --inside "$(readlink /proc/
   /path/to/chrome --chrome --minutes 3
 ```
 
+##### Flask and Django sites
+
+The changing site above is written for the test. Two further sites use real frameworks as they ship, with the same state record and grader, and the grader also counts forms the site refused, which a reused page with an old CSRF token or one-time value would cause. [Flask site](../tests/fixture_wirezap_flask.py), [Django site](../tests/fixture_wirezap_django.py), [benchmark](../tests/benchmark_wirezap_frameworks.py)
+
+- **Flask 3.1.3** keeps the visitor, the sign-in and a CSRF token in its signed cookie session, as Flask-WTF and Flask-Login do, so every page carries `Vary: Cookie` and signing in sends a new cookie. Its sign-in and sign-out are forms with the token. A bearer token signs in on pages and on a JSON API, and the account page revokes the visitor's tokens. A script page asks for a token and reads the API with it. The catalogue answers `If-None-Match` through Werkzeug, the board form takes a one-time value, a deals page turns every eight seconds, and a link removes items from the cart.
+- **Django 6.1.4** uses `django.contrib.auth`'s login and logout views, which send `Cache-Control: no-store` and its companions, a sign-up form that signs the new reader in, and `login_required` pages. Signing in starts a new session, and signing out is a form. The session, CSRF, messages, `ConditionalGetMiddleware` and `CommonMiddleware` layers run as configured by default. Django masks its CSRF token differently in each response, so a signed-in page with a form is never the same twice, and its `ETag` never repeats.
+
+The benchmark signs in three ways. With `forms`, the crawler signs in or up through the forms it finds. With `bearer`, ZAP sends a token the Flask site issued on every request, through `ZAP_AUTH_HEADER_VALUE`, as a packaged API scan does. With `user`, a ZAP context user signs in through Django's login form, CSRF token included, and both spiders crawl as that user; sign-out is left out of the context, as a scan with a user does. CI installs both frameworks from hash-pinned wheels and runs the sites' tests in a job of its own.
+
+##### Vulnerability findings
+
+A third site checks that reuse does not change what a scan finds. It is a small clinic with 15 seeded issues: nine for passive rules (missing anti-clickjacking, `X-Content-Type-Options` and CSP fields, a server version and `X-Powered-By`, a cookie without `HttpOnly` or `SameSite`, a form without an anti-CSRF token, and a private IP address), four for active rules on a named parameter (reflected XSS, SQL injection, path traversal and command injection), and two for PTK (a DOM-based XSS sink and the same internal address). Every vulnerable page has a fixed twin, and every other page is a negative. A scan runs the Traditional and Client Spiders for up to a minute each with Chrome, the passive scan, an active scan of the four rules and PTK's rule, and a JSON report. An alert that names a seeded issue (rule, page and, for active rules, parameter) is a true positive; one that names a scored rule anywhere else is a false positive. [Site](../tests/fixture_wirezap_detection.py), [benchmark and scoring](../tests/benchmark_wirezap_detection.py), [recorded results](benchmarks/detection-2026-12-09.jsonl)
+
+| Setting | Runs | Passive found, false, missed | Active | PTK | Alert instances | Reused responses | Requests at the site | Seconds |
+| --- | ---: | --- | --- | --- | --- | --- | --- | --- |
+| Reuse off | 2 | 9, 0, 0 | 4, 0, 0 | 2, 0, 0 | 62, 62 | 0, 0 | 1,101, 1,103 | 126, 127 |
+| Reuse by default | 2 | 9, 0, 0 | 4, 0, 0 | 2, 0, 0 | 62, 62 | 8, 9 | 1,098, 1,094 | 128, 128 |
+| Opt-in | 2 | 9, 0, 0 | 4, 0, 0 | 2, 0, 0 | 62, 62 | 9, 9 | 1,095, 1,094 | 129, 129 |
+| Default, PTK SAST in the active scan | 2 | 9, 0, 0 | 4, 0, 0 | 2, 0, 0 | 62, 62 | 9, 8 | 1,143, 1,144 | 129, 129 |
+| Traditional Spider only, off and default | 2 | 9, 0, 0 | 4, 0, 0 | | 59, 59 | 0, 1 | 936, 935 | 20, 24 |
+
+Precision and recall were 1.0 in every category of every run. The eight runs with both spiders reported the same alerts, down to the number of instances of each of 23 rules, unscored ones included; the two without the Client Spider reported the same 20 rules without PTK's three. Reuse answers only the spiders' requests, never the active scan's, and passive rules skip a reused response because they checked it when it first arrived. On this site the spiders were given 8 or 9 responses from the inventory, so the comparison is not empty, but the site is small and each rule finds its issue at once. It shows that reuse hid nothing here, not that it never could.
+
+An earlier round of the same runs showed why PTK needs its own browser setting. PTK's active scan rule runs its DAST and IAST engines in a crawl of its own, with the browser `ptk.activescan.browserId` names, `firefox-headless` by default, whatever browser the spiders use. On a machine without Firefox that crawl does not start and reports nothing: PTK then found only the DOM sink, through the SAST engine in the Client Spider, and nothing at all with SAST moved to the active scan. The benchmark now passes the spiders' browser to PTK. A packaged scan should have the browser it names, or set the option.
+
 ##### Checks of the code
 
 - 174 unit tests cover the inventory, and 19 cover the sender. These include two concurrent tests in which eight threads crawl while other requests change the hosts' state. The first checks that no response older than a change completed before the request is reused. The second pauses between choosing a response and applying it, as listeners do, and sometimes changes the state in that pause. It checks that no response older than a change completed before it was applied is used. Before the check at application, that test applied 742 stale copies in one run, and a listener that signed in got the signed-out page.
@@ -259,6 +285,23 @@ Text in Latin script takes one byte a character in Java, so the count overstates
 The first measurement of the 2 MiB bodies, with each body in one array, retained 93.4 MiB with a 512 MiB heap and 124.4 MiB with the default heap. The G1 collector puts an array of half a heap region or more in whole regions of its own, and its regions are 1 to 4 MiB at heap sizes up to 8 GiB. Kept in 64 KiB pieces, the same bodies retained between 62.5 and 66.0 MiB with G1 at a 512 MiB, 4 GiB and the default heap, and with the Parallel, Z and Shenandoah collectors.
 
 The spiders still share only their responses and the Sites tree. A list of verified routes or browser states cannot yet pass from one spider to the next: the Client Spider job takes one starting URL and rebuilds its own state graph, and the native AJAX Spider does the same. Both are pinned upstream add-ons.
+
+### Client Spider requests
+
+On 9 December 2026 the museum benchmark split each Client Spider run's page GETs by the `Sec-Fetch-Mode` the browser sent: `navigate` for its own page loads and `cors` for a script reading a page. Each run is a fresh session with Chrome for Testing 158, both origins in scope, pages marked `no-store` and a one-minute budget, on the core JAR with SHA-256 `b736513a5756bd788908fb41c90f5efae60acd7aa1c3e7249697ebc1ee9145c6`. PTK's static analysis (SAST) normally runs in the Client Spider; `-config ptk.engine.SAST.runLocation=ACTIVE_SCAN_RULE` moves it to PTK's active scan rule, where PTK's DAST and IAST engines already run. [Recorded results](benchmarks/client-spider-requests-2026-12-09.jsonl)
+
+| Setting | Browsers | Page GETs | `navigate` | `cors` | Repeat page GETs | Pages opened as documents, of 16 | Seconds |
+| --- | ---: | --- | --- | --- | --- | --- | --- |
+| SAST in the Client Spider | 1 | 51, 51, 50 | 34, 34, 35 | 17, 17, 15 | 35, 35, 36 | 16, 16, 14 | 72, 73, 71 |
+| SAST in the active scan | 1 | 36, 37, 34 | 36, 37, 34 | 0, 0, 0 | 21, 22, 18 | 15, 15, 16 | 73, 72, 73 |
+| SAST in the Client Spider | 2 | 60, 60 | 36, 36 | 24, 24 | 44, 44 | 16, 16 | 51, 52 |
+| SAST in the active scan | 2 | 37, 36 | 37, 36 | 0, 0 | 21, 20 | 16, 16 | 50, 51 |
+| Shared session, SAST in the Client Spider | 1 | 57, 54 | 30, 27 | 27, 27 | 41, 38 | 13, 13 | 73, 65 |
+| Shared session, SAST in the active scan | 1 | 37, 34 | 37, 34 | 0, 0 | 22, 18 | 15, 16 | 74, 73 |
+
+Every `cors` page GET came from the PTK extension: with SAST moved, none remained. On average that cut the Client Spider's page GETs by 30% with one browser, 39% with two and 36% in the shared session. Each independent run opened as documents every page it reached, and the counts stayed within the spread of earlier trials. In the shared session the Client stage opened 15 and 16 pages as documents with SAST moved, every page it reached, against 13 of 16 in both runs with SAST in place. A second browser finished about 20 seconds sooner and, with SAST in place, added 9 page GETs, because each browser's PTK extension read the pages it loaded. The remaining repeats are the Client Spider's own navigations: it loads its starting page again before each click path. Only the pinned Client add-on can change that. The shared-session rows count only the Client stage, the requests whose receipts the first stage's export did not hold.
+
+Moving SAST is not free, so WireZap keeps PTK's default. A baseline scan has no active scan, so with SAST moved it would lose PTK's static findings, such as the DOM-based XSS sink on the detection site below. A full scan keeps them, because PTK's active rule then runs SAST in its own crawl, but that crawl reads the pages again: the detection scans sent 1,143 and 1,144 requests with SAST moved against 1,094 to 1,098 without, with the same findings. Set `-config ptk.engine.SAST.runLocation=ACTIVE_SCAN_RULE` for a crawl whose request count matters more than PTK's static findings. More browsers finish sooner but, with SAST in the Client Spider, read more pages, so WireZap leaves the Client Spider's default of half the processors, up to eight. [Vulnerability findings](#vulnerability-findings)
 
 ### Five-page discovery check
 
