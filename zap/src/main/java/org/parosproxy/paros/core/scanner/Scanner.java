@@ -291,8 +291,7 @@ public class Scanner implements Runnable {
                     hostProcess = createHostProcess(hostAndPort, child);
                     this.hostProcesses.add(hostProcess);
                     do {
-                        thread = pool.getFreeThreadAndRun(hostProcess);
-                        if (thread == null) Util.sleep(500);
+                        thread = pool.getFreeThreadAndRun(hostProcess, 500);
                     } while (thread == null && !isStop());
                     if (thread != null) {
                         notifyHostNewScan(hostAndPort, hostProcess);
@@ -312,11 +311,16 @@ public class Scanner implements Runnable {
                     }
                 }
 
-                // Now start them all off
+                // Now start them all off, each as soon as one of the host threads is free. Hosts
+                // beyond the number of host threads were never started before.
                 for (Entry<String, HostProcess> pmSet : processMap.entrySet()) {
                     this.hostProcesses.add(pmSet.getValue());
-                    thread = pool.getFreeThreadAndRun(pmSet.getValue());
-                    notifyHostNewScan(pmSet.getKey(), pmSet.getValue());
+                    do {
+                        thread = pool.getFreeThreadAndRun(pmSet.getValue(), 500);
+                    } while (thread == null && !isStop());
+                    if (thread != null) {
+                        notifyHostNewScan(pmSet.getKey(), pmSet.getValue());
+                    }
                 }
             }
         } else if (target.getContext() != null || target.isInScopeOnly()) {
@@ -340,8 +344,7 @@ public class Scanner implements Runnable {
                         createHostProcess(hostAndPort, new StructuralSiteNode(node));
                 this.hostProcesses.add(hostProcess);
                 do {
-                    thread = pool.getFreeThreadAndRun(hostProcess);
-                    if (thread == null) Util.sleep(500);
+                    thread = pool.getFreeThreadAndRun(hostProcess, 500);
                 } while (thread == null && !isStop());
                 if (thread != null) {
                     notifyHostNewScan(hostAndPort, hostProcess);
@@ -350,7 +353,7 @@ public class Scanner implements Runnable {
         }
     }
 
-    private HostProcess createHostProcess(String hostAndPort, StructuralNode node) {
+    HostProcess createHostProcess(String hostAndPort, StructuralNode node) {
         HostProcess hostProcess =
                 new HostProcess(hostAndPort, this, scannerParam, scanPolicy, ruleConfigParam);
         hostProcess.setStartNode(node);

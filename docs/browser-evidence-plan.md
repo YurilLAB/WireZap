@@ -15,6 +15,7 @@ WireZap can now summarize a private recording of which screens a particular brow
 - [Seeded detection corpus](#seeded-detection-corpus)
 - [Stock ZAP and WireZap on the corpus](#stock-zap-and-wirezap-on-the-corpus)
 - [Larger workloads](#larger-workloads)
+- [Starting active scan work without waiting](#starting-active-scan-work-without-waiting)
 - [Crawler measurement research and checks](#crawler-measurement-research-and-checks)
 - [Repeat a paired package comparison](#repeat-a-paired-package-comparison)
 - [Review a recorded browser map](#review-a-recorded-browser-map)
@@ -482,6 +483,22 @@ Two copies took about as long as one, four took twice as long and eight five tim
 unshare --net -- python3 tests/with_loopback_only.py --inside "$(readlink /proc/self/ns/net)"     python3 tests/benchmark_wirezap_scale.py measure <installation> <firefox> rows.jsonl --copies 1,2,4,8
 python3 tests/benchmark_wirezap_scale.py summarize rows.jsonl
 ```
+
+### Starting active scan work without waiting
+
+ZAP's active scan runs one rule at a time on each host and spreads that rule's nodes over its threads, `scanner.threadPerHost`, two for each processor by default. When every thread was busy, it waited 200 ms before it looked for a free one again, and a host waited 500 ms for a free host thread. A thread that finished sooner stayed idle until the next look, so on a site that answers quickly most rules spent most of their time waiting. WireZap now starts the next node as soon as a thread is free, and still checks at least as often as before whether the scan was stopped. The same change fixed a host that never started: when a scan was given start nodes on more hosts than `scanner.hostPerScan` allows at once, the hosts beyond that were added to the scan but never scanned, and the scan still finished. Scans that core starts through a context, the whole Sites tree or a single node take other paths and were not affected; only a caller that passes start nodes on several hosts was. [Thread pool](../zap/src/main/java/org/parosproxy/paros/common/ThreadPool.java), [recorded results](benchmarks/ascan-dispatch-2026-12-09.jsonl)
+
+On 9 December 2026 two packages scanned the seeded corpus in turn, alternating which went first: A, built from `d221895`, and B, the same package with the changed core JAR. The plan used six threads per host.
+
+| Workload | Runs each | A active scan seconds | B active scan seconds | A whole run seconds | B whole run seconds | Requests at the site, A and B |
+| --- | ---: | --- | --- | --- | --- | --- |
+| Server edition | 3 | 105, 106, 106 | 41, 41, 41 | 123, 123, 122 | 59, 57, 57 | 35,171 to 35,568; 34,658 to 35,313 |
+| Browser edition | 1 | 50 | 49 | 147 | 146 | 897; 899 |
+| Four copies of the server edition | 2 | 225, 219 | 95, 95 | 266, 257 | 140, 135 | 147,578, 144,650; 149,400, 148,483 |
+
+Every run of each workload found the same cases, false positives and reclassified findings, and the gate passed B's runs against the recorded baseline with nothing changed. ZAP ran the rules in the same order in every paired run. The rules that send a fixed number of requests sent exactly as many in A and B, such as 9,093 for the backup file rule, and the others varied by about 3% in both packages alike. Each rule that works through many nodes took a fraction of its time: the CORS rule 0.65 seconds instead of 13.6, the backup file rule 1.9 instead of 11.9, path traversal 0.7 instead of 4.8 and SQL injection 0.9 instead of 4.6. Most of B's 41 seconds is the time-based command injection rule (32 seconds), whose payloads make the blind page sleep. In the browser edition PTK's crawl takes most of the active scan, so B saved one second there.
+
+B sends the same requests in less time, so it puts more load on the site: about 850 requests a second instead of 330 on the server edition. Lower `scanner.threadPerHost` or set a delay between requests to scan a fragile site more gently. While four copies were scanned, a request of the person's own through ZAP's proxy took a median of 3.7 to 3.9 ms instead of 2.9, and 19 to 22 ms instead of 11 to 13 at the 95th percentile, and no probe failed during a scan. Unit tests cover waking a waiting caller when a task ends, the timeout, the pool's interrupt, a caller's interrupt and a failing task, and a scan with more start hosts than host threads; undoing each part of the change failed a test. The full core suite (3,272 tests, 7 skipped) passed in the lab except one test that cannot pass there: it expects a file to be unreadable, and the lab runs as root.
 
 ### Five-page discovery check
 

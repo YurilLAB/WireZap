@@ -710,11 +710,9 @@ public class HostProcess implements Runnable {
             if (this.isStop()) {
                 return false;
             }
-            thread = threadPool.getFreeThreadAndRun(test);
-            if (thread == null) {
-                Util.sleep(200);
-            }
-
+            // Wait for a thread, starting the test as soon as one is free. Polling every 200 ms
+            // left threads idle whenever tests took less than that.
+            thread = threadPool.getFreeThreadAndRun(test, 200);
         } while (thread == null);
 
         mapPluginStats.get(plugin.getId()).incProgress();
