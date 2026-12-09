@@ -159,6 +159,7 @@ public class HostProcess implements Runnable {
     private PluginFactory pluginFactory;
     private ScannerParam scannerParam = null;
     private HttpSender httpSender = null;
+    private final ThrottleBackOff throttleBackOff;
     private ThreadPool threadPool = null;
     private Scanner parentScanner = null;
     private String hostAndPort = "";
@@ -308,6 +309,7 @@ public class HostProcess implements Runnable {
 
         threadPool = new ThreadPool(scannerParam.getThreadPerHost(), "ZAP-ActiveScanner-");
         this.techSet = TechSet.getAllTech();
+        throttleBackOff = ThrottleBackOff.create(hostAndPort, scannerParam.getConfig());
     }
 
     /**
@@ -830,6 +832,15 @@ public class HostProcess implements Runnable {
     }
 
     /**
+     * Gets the back-off that makes the scan of this host wait when the site throttles it.
+     *
+     * @return the back-off, or {@code null} if it is turned off.
+     */
+    ThrottleBackOff getThrottleBackOff() {
+        return throttleBackOff;
+    }
+
+    /**
      * Check if the current host scan has been stopped
      *
      * @return true if the process has been stopped
@@ -902,6 +913,9 @@ public class HostProcess implements Runnable {
                 hostAndPort,
                 diffTimeString,
                 getAlertCount());
+        if (throttleBackOff != null) {
+            throttleBackOff.logSummary();
+        }
         parentScanner.notifyHostComplete(hostAndPort);
     }
 

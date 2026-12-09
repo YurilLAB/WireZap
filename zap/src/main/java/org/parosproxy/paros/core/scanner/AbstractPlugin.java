@@ -79,9 +79,12 @@
 // ZAP: 2023/07/06 Deprecate delayInMs.
 // ZAP: 2024/10/16 Remove isFileExist call from isSuccess and isPage200 - it results in too many
 // FPs.
+// WireZap: 2026/12/10 Back off when the site throttles the scan, and stop sending once the scan
+// stops during the request delay.
 package org.parosproxy.paros.core.scanner;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -340,6 +343,26 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
     }
 
     private void sendMessageImpl(HttpMessage message, boolean isFollowRedirect) throws IOException {
+        ThrottleBackOff backOff = parent.getThrottleBackOff();
+        if (backOff == null) {
+            sendOnce(message, isFollowRedirect);
+            return;
+        }
+        for (int attempt = 0; ; attempt++) {
+            backOff.await(parent::isStop);
+            sendOnce(message, isFollowRedirect);
+            if (!backOff.throttled(message) || parent.isStop()) {
+                return;
+            }
+            if (attempt >= ThrottleBackOff.RETRIES) {
+                backOff.refused();
+                return;
+            }
+            backOff.retrying();
+        }
+    }
+
+    private void sendOnce(HttpMessage message, boolean isFollowRedirect) throws IOException {
         if (isFollowRedirect) {
             parent.getHttpSender().sendAndReceive(message, getParent().getRedirectRequestConfig());
         } else {
@@ -357,12 +380,14 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
     protected void decodeResponseBody(HttpMessage message) {}
 
     @SuppressWarnings("removal")
-    private void delayRequest() {
+    private void delayRequest() throws InterruptedIOException {
         if (getDelayInMs() > 0) {
             try {
                 Thread.sleep(getDelayInMs());
             } catch (InterruptedException e) {
-                // Ignore
+                // The scan stopped: keep the interrupt and do not send.
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("Active scan stopped during the request delay");
             }
         }
     }

@@ -16,6 +16,8 @@ WireZap can now summarize a private recording of which screens a particular brow
 - [Stock ZAP and WireZap on the corpus](#stock-zap-and-wirezap-on-the-corpus)
 - [Larger workloads](#larger-workloads)
 - [Starting active scan work without waiting](#starting-active-scan-work-without-waiting)
+- [Load on the site and sites that throttle the scan](#load-on-the-site-and-sites-that-throttle-the-scan)
+- [Stopping, exiting and other checks of the active scan](#stopping-exiting-and-other-checks-of-the-active-scan)
 - [Crawler measurement research and checks](#crawler-measurement-research-and-checks)
 - [Repeat a paired package comparison](#repeat-a-paired-package-comparison)
 - [Review a recorded browser map](#review-a-recorded-browser-map)
@@ -525,7 +527,65 @@ On 9 December 2026 two packages scanned the seeded corpus in turn, alternating w
 
 Every run of each workload found the same cases, false positives and reclassified findings, and the runs with 24 threads found the same as those with six, and the gate passed B's runs against the recorded baseline with nothing changed. ZAP ran the rules in the same order in every paired run. The rules that send a fixed number of requests sent exactly as many in A and B, such as 9,093 for the backup file rule, and the others varied by about 3% in both packages alike. Each rule that works through many nodes took a fraction of its time: the CORS rule 0.65 seconds instead of 13.6, the backup file rule 1.9 instead of 11.9, path traversal 0.7 instead of 4.8 and SQL injection 0.9 instead of 4.6. Most of B's 41 seconds is the time-based command injection rule (32 seconds), whose payloads make the blind page sleep. In the browser edition PTK's crawl takes most of the active scan, so B saved one second there. The more threads a scan has, the smaller the share the old wait left idle: with 24 threads A already took 48 seconds, and B, at 40, was at the same floor as with six.
 
-B sends the same requests in less time, so it puts more load on the site: about 850 requests a second instead of 330 on the server edition. Lower `scanner.threadPerHost` or set a delay between requests to scan a fragile site more gently. While four copies were scanned, a request of the person's own through ZAP's proxy took a median of 3.7 to 3.9 ms instead of 2.9, and 19 to 22 ms instead of 11 to 13 at the 95th percentile, and no probe failed during a scan. Unit tests cover waking a waiting caller when a task ends, the timeout, the pool's interrupt, a caller's interrupt and a failing task, and a scan with more start hosts than host threads; undoing each part of the change failed a test. The full core suite (3,272 tests, 7 skipped) passed in the lab except one test that cannot pass there: it expects a file to be unreadable, and the lab runs as root.
+B sends the same requests in less time, so it puts more load on the site: about 850 requests a second instead of 330 on the server edition. To scan a fragile site more gently, lower `scanner.threadPerHost` or add a network rate limit rule, as [Load on the site and sites that throttle the scan](#load-on-the-site-and-sites-that-throttle-the-scan) shows. While four copies were scanned, a request of the person's own through ZAP's proxy took a median of 3.7 to 3.9 ms instead of 2.9, and 19 to 22 ms instead of 11 to 13 at the 95th percentile, and no probe failed during a scan. Unit tests cover waking a waiting caller when a task ends, the timeout, the pool's interrupt, a caller's interrupt and a failing task, and a scan with more start hosts than host threads; undoing each part of the change failed a test. The full core suite (3,272 tests, 7 skipped) passed in the lab except one test that cannot pass there: it expects a file to be unreadable, and the lab runs as root.
+
+### Load on the site and sites that throttle the scan
+
+Starting work at once does not open more connections. In both packages the site never handled more requests at once than the scan's threads per host, plus one. What changes is how much of the time the threads are busy. On 10 December 2026 a daemon scanned the corpus's server edition with each package, and the site counted the requests it received in the same 30 seconds of the active scan. [Recorded results](benchmarks/ascan-load-2026-12-10.jsonl)
+
+| Site answers in | Threads per host | A requests a second, mean and busiest second | B requests a second, mean and busiest second | Most requests at once, A and B |
+| --- | ---: | --- | --- | --- |
+| No time | 6 | 260, 520 | 888, 4,277 | 6, 7 |
+| No time | 24 | 963, 2,600 | 878, 4,237 | 24, 24 |
+| 50 ms | 6 | 100, 118 | 115, 121 | 7, 7 |
+| 50 ms | 24 | 269, 478 | 288, 480 | 25, 25 |
+
+On a site that answers at once, B's busiest seconds are much busier, because rules that send many quick requests finish in moments instead of seconds. When each answer takes 50 ms, both packages' threads spend most of their time waiting for the site, and B sends 7 to 15% more requests a second. Whole runs on that site took 339 to 344 seconds of active scanning with B instead of 405 to 408 with A, two runs each, and found the same cases and false positives. With one thread per host, B took 174 seconds on the instant site and also found the same.
+
+To cap the rate, add a network rate limit rule. ZAP's network add-on applies it to every request ZAP sends except update checks and spaces them out, so the cap holds however many threads the scan has. The packaged scans pass these options through `-z`:
+
+```
+-config network.ratelimit.rules.rule(0).description=site-cap
+-config network.ratelimit.rules.rule(0).matchStr=example.com
+-config network.ratelimit.rules.rule(0).regex=false
+-config network.ratelimit.rules.rule(0).reqsPerSec=100
+-config network.ratelimit.rules.rule(0).groupBy=HOST
+-config network.ratelimit.rules.rule(0).enabled=true
+```
+
+A rule of 100 a second for the corpus host held both packages, with 6 and with 24 threads, to 2,974 or 2,975 requests in the 30 seconds, never more than 100 in a second and one request at a time. `scanner.delayInMs`, the older delay before each thread's request, is deprecated upstream in favour of these rules.
+
+Many sites throttle a scanner themselves and answer `429 Too Many Requests` once it goes over their limit. ZAP's HTTP client stopped retrying 429 and 503 responses after a long `Retry-After` made scans look stuck ([zaproxy/zaproxy#8627](https://github.com/zaproxy/zaproxy/issues/8627)), so a scan rule gets the refusal instead of the page, and a refusal partway through a rule's comparison can look like a finding ([zaproxy/zaproxy#8652](https://github.com/zaproxy/zaproxy/issues/8652)). To measure this, the corpus answered 429 with `Retry-After: 1` once the active scan went over 300 requests a second, from a bucket of 30. Only requests that ZAP marked as active scan requests counted, so the crawl was the same in every run. Each setting ran once with six threads unless the table says otherwise.
+
+| Scheduler and setting | Whole run seconds | Refusals | Cases found of 147 | False positives (16 without a limit) |
+| --- | ---: | --- | ---: | ---: |
+| B, no back-off | 57 | 31,235 of 33,476 requests | 103 | 66 |
+| A, no back-off | 123 | 20,227 of 33,408 | 132 | 48 |
+| B, waiting only | 1,074 | 4,562 | 147 | 16 |
+| B, waiting only, no `Retry-After` | 1,217, at the scan's time limit | 521 | 91 | 14 |
+| WireZap now | 194 | 16 | 147 | 16 |
+| WireZap now, no `Retry-After` | 197 | 16 | 147 | 16 |
+| WireZap now, 100 a second from a bucket of 10 | 479 | 36 | 147 | 16 |
+| WireZap now, 24 threads | 195 | 32 | 147 | 16 |
+| B, no back-off, 24 threads | 55 | 31,647 of 33,712 | 105 | 62 |
+
+Without a limit, WireZap now took 59 seconds and found the same as the baseline. The old scheduler lost to a throttling site as well, only less: most of the new false positives in both are path traversal alerts raised on refused requests.
+
+When the site answers 429, or 503 with `Retry-After`, every thread scanning that host now waits as long as the site asks, at most 30 seconds (`wirezap.ascan.backoff.maxSeconds`), and the refused request is sent once more so that its rule sees the real page. Without `Retry-After` the wait starts at one second and doubles only when a request sent after the wait is refused again. The refusals that were already on their way when the site started refusing do not lengthen it. Waiting alone was not enough. After each wait every thread sent at once, the site's allowance was gone within milliseconds, and the scan averaged 36 requests a second against a limit of 300. So from the first refusal WireZap also paces the host's requests, spaced evenly, at half the rate it was sending at. It halves the pace at most once a second while the site keeps refusing and raises it by a twentieth each second the site does not, the additive increase and multiplicative decrease of TCP congestion control. Netflix's concurrency-limits library recommends a limit driven by refusals for clients, and only refusals slow the pace down, never slow answers, because time-based scan rules make the site answer slowly on purpose. Evenly spaced requests also do for one scan's threads what random jitter does for many independent clients ([Exponential Backoff and Jitter](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/)). A 503 without `Retry-After` is more often an error than a request to slow down, so it is left to the rule. The back-off covers the active scan; a network rate limit rule also covers the spiders. `-config wirezap.ascan.backoff.enabled=false` turns it off. The full and API scans note in their log how often the site throttled the active scan, and warn with `WZ-TARGET` when requests were still refused after the wait. 42 unit tests cover the waits, the cap, the pace, stopping during a wait and the request delay, and 13 deliberate changes to the back-off each failed a test. [Back-off](../zap/src/main/java/org/parosproxy/paros/core/scanner/ThrottleBackOff.java), [warning](error-codes.md#warnings-with-category-codes)
+
+### Stopping, exiting and other checks of the active scan
+
+Stopping a scan interrupts its threads. With `scanner.delayInMs` set, the delay before each request swallowed that interrupt, so each thread sent one more request after the scan stopped; it now keeps the interrupt and sends nothing. On a site that took 20 ms per answer, pausing a scan stopped its requests within 0.11 to 0.45 seconds in both packages, none arrived after 1.5 seconds, and resuming started them again. A stop was reported at once, with the last request 0.02 to 0.03 seconds later. Each package ran twice.
+
+A live daemon was given start nodes on three corpus hosts through ZAP's API, with ZAP's two host threads. A scanned two of the hosts (49 requests each, none to the third) and reported the scan finished; B scanned all three.
+
+A full scan of the corpus started 25,909 threads, one for each rule and node. In the lab, starting and finishing a thread took about 220 µs, against 60 µs for a task on a reused thread. Persistent threads would save about 4 seconds of thread time in a 60-second scan, around 1%. Virtual threads make a thread per task cheap, but they need Java 21 and stall inside `synchronized` blocks, which the pool and the network add-on's rate limiter both use. So the pool stays as it is.
+
+Every ZAP exit took 5.2 seconds from the end of the plan to termination, three runs. Netty's graceful shutdown waits for a two-second quiet period. With the network add-on's own Netty, each event loop group took 2.0 seconds to shut down, and none with a zero quiet period. The network add-on, version 0.33.0 and in upstream main, shuts its groups down with the default quiet period. That is upstream code that WireZap does not build, and how much of the 5.2 seconds it accounts for inside ZAP was not measured.
+
+The full scan's script polls the spider and the active scan every 5 seconds. After a spider that finished in 0.6 seconds, the script carried on 5.0 seconds after starting it, and after the active scan it carried on 0.2 to 4.3 seconds late, three runs each. Polling every half second cut both delays to under half a second. The scripts are upstream code with tests that count each wait, and the saving is a few seconds a scan, so they are unchanged.
+
+With the guestbook showing only its last 50 posts, as it did before `3129056`, all 12 alternating runs of A and B found its stored XSS. In each run the persistent XSS spider rule ran right after the prime rule, with no post between them. The miss logged earlier needed other rules between the two, and no run reproduced that order. The report review GUI tests passed five times in a row in the lab after `36c71ef`.
 
 ### Five-page discovery check
 

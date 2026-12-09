@@ -1374,6 +1374,31 @@ def _stat_counters(zap, prefix):
     return {str(key): int(value) for key, value in raw.items()}
 
 
+_BACKOFF_STATS = 'stats.ascan.backoff.'
+
+
+def _report_throttling(before, after):
+    """Warn when the site throttled the active scan and some requests were still refused after the wait."""
+    if before is None or after is None:
+        return
+
+    def grew(name):
+        return after.get(_BACKOFF_STATS + name, 0) - before.get(_BACKOFF_STATS + name, 0)
+    throttled = grew('throttled')
+    if throttled <= 0:
+        return
+    refused, waited = grew('refused'), grew('waitMillis') / 1000
+    if refused > 0:
+        zap_errors.log_warning(zap_errors.TARGET, 'The site throttled the active scan %d time(s) (HTTP 429, or 503 '
+                               'with Retry-After). WireZap waited %.0f seconds in all, but %d request(s) were still '
+                               'refused, so the rules that sent them may have missed findings. Scan more gently: '
+                               'fewer threads, for example -z "-config scanner.threadPerHost=2", or a network rate '
+                               'limit rule.', throttled, waited, refused)
+    else:
+        logging.info('The site throttled the active scan %d time(s). WireZap waited %.0f seconds in all and sent '
+                     'each refused request again.', throttled, waited)
+
+
 def _ptk_counters(zap):
     return {'client': _stat_counters(zap, _CLIENT_SPIDER_STATS), 'launch': _stat_counters(zap, _ACTIVE_SCAN_LAUNCHES)}
 
@@ -1452,6 +1477,7 @@ def zap_active_scan(zap, target, policy):
                                    'installed. Install one, or name an installed browser with -z "-config %s=..."',
                                    ptk_browser['id'], PTK_BROWSER_OPTION)
         ptk_before = _ptk_counters(zap)
+    backoff_before = _stat_counters(zap, _BACKOFF_STATS)
     if scan_user:
         logging.debug('Active Scan %s with policy %s as user %s', target, policy, scan_user['name'])
         ascan_scan_id = zap.ascan.scan_as_user(target, recurse=True, scanpolicyname=policy, contextid=context_id, userid=scan_user['id'])
@@ -1468,6 +1494,7 @@ def zap_active_scan(zap, target, policy):
     logging.debug('Active Scan complete')
     progress = zap.ascan.scan_progress(ascan_scan_id)
     logging.debug(progress)
+    _report_throttling(backoff_before, _stat_counters(zap, _BACKOFF_STATS))
     if ptk_before is not None:
         outcome, details = _ptk_outcome(ptk_before, _ptk_counters(zap))
         _report_ptk_outcome(outcome, details, _ptk_skip_reason(progress), browser_reported)

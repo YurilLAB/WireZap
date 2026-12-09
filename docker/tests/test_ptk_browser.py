@@ -164,9 +164,10 @@ class TestPtkBrowser(unittest.TestCase):
                       message)
         self.assertNotIn("did not start", message)
 
-    def test_a_policy_without_ptk_reads_no_statistics(self):
+    def test_a_policy_without_ptk_reads_no_ptk_statistics(self):
         zap = self.scan(client(), client(), scanners=({"id": "40012", "enabled": "true"},))
-        zap.stats.stats.assert_not_called()
+        prefixes = {call.kwargs["keyprefix"] for call in zap.stats.stats.call_args_list}
+        self.assertEqual(prefixes, {zap_common._BACKOFF_STATS})
 
     def test_a_client_spider_run_fills_the_client_map_unless_its_browser_failed(self):
         for after, crawled in ((client(started=1, finished=3), True), (client(started=1), False)):

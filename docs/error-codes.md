@@ -72,6 +72,7 @@ These warnings keep the exit status that the alerts produce:
 | `WARNING [WZ-BROWSER] PTK browser analysis did not run: its active scan rule started no browser crawl…` | The active scan skipped PTK's rule; the reason the scan gave follows in brackets. |
 | `WARNING [WZ-BROWSER] PTK browser analysis is incomplete…` | Some of PTK's browser tasks failed, or its crawl stopped at its time limit. |
 | `WARNING [WZ-BROWSER] PTK browser analysis health is unknown…` | ZAP's statistics were unavailable, so WireZap could not confirm what PTK analysed. |
+| `WARNING [WZ-TARGET] The site throttled the active scan…` | The site answered 429, or 503 with `Retry-After`, and some requests were still refused after WireZap waited and sent them again, so the rules that sent them may have missed findings. Scan with fewer threads, for example `-z "-config scanner.threadPerHost=2"`, or add a network rate limit rule. When every refused request succeeded on the second try, the log only notes the throttling. |
 | `WARNING [WZ-TARGET] No URLs found…` | The scan found no URLs under the target. Local services may not be reachable from the container. |
 | `WARNING [WZ-USAGE] WIREZAP_EXIT_CODES must be…` | The variable has an unsupported value, so the script uses status 3 for errors. |
 
