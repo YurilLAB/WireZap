@@ -13,6 +13,7 @@ WireZap can now summarize a private recording of which screens a particular brow
 - [Client Spider requests](#client-spider-requests)
 - [Signing in during a Traditional Spider crawl](#signing-in-during-a-traditional-spider-crawl)
 - [Seeded detection corpus](#seeded-detection-corpus)
+- [Stock ZAP and WireZap on the corpus](#stock-zap-and-wirezap-on-the-corpus)
 - [Crawler measurement research and checks](#crawler-measurement-research-and-checks)
 - [Repeat a paired package comparison](#repeat-a-paired-package-comparison)
 - [Review a recorded browser map](#review-a-recorded-browser-map)
@@ -429,6 +430,37 @@ python3 tests/check_wirezap_detection_gate.py --write rows.jsonl tests/fixtures/
 ```
 
 A new Retire.js release can list a twin's library version as vulnerable, so a bump of that add-on can need a newer twin. [Gate](../tests/check_wirezap_detection_gate.py), [baseline](../tests/fixtures/detection-baseline.json)
+
+### Stock ZAP and WireZap on the corpus
+
+Both products scanned both corpus editions with the same plan: the same spiders and time limits, the same list of active rules at medium strength and threshold, the same report template and `alert.systemicLimit=0`, Firefox 162, loopback only. Stock ZAP is the official 2.17.1 Linux archive, checked against the SHA-256 in the [roadmap](roadmap.md); WireZap is the package `a4274c4a`. Each product scanned each edition twice on 9 December 2026, and the one that went first alternated. A rule an installation does not have is reported by its plan as unrecognised and does not run. [Comparison](../tests/benchmark_wirezap_stock_comparison.py), [recorded results](benchmarks/stock-comparison-2026-12-09.jsonl)
+
+| Edition | Category | Seeded | Stock found, false | WireZap found, false | Stock precision, recall | WireZap precision, recall |
+| --- | --- | ---: | --- | --- | --- | --- |
+| Server | Passive | 84 | 77 and 79, 13 | 83, 12 | 0.857, 0.928 | 0.874, 0.988 |
+| Server | Active | 68 | 57, 4 | 64, 4 | 0.934, 0.838 | 0.941, 0.941 |
+| Browser | Active | 3 | 3, 0 | 3, 0 | 1.000, 1.000 | 1.000, 1.000 |
+| Browser | DOM | 10 | 8, 0 | 10, 1 | 1.000, 0.800 | 0.909, 1.000 |
+
+| Edition | Stock seconds | WireZap seconds | Stock requests at the site | WireZap requests at the site |
+| --- | --- | --- | --- | --- |
+| Server | 96, 96 | 123, 123 | 22,306, 22,815 | 34,653, 35,175 |
+| Browser | 163, 162 | 148, 146 | 712, 712 | 894, 900 |
+
+WireZap found 13 server cases in both runs that stock did not:
+
+- Nine come from rules stock does not ship. The backup file rule (10095, two cases) and the CORS rule (40040, three) are in the beta active rules add-on, and stock's plan reported both as unrecognised. The Permissions-Policy rule (one case) and the site isolation rules (three) are in the beta passive rules add-on. Stock's Linux archive has neither add-on.
+- Two come from WireZap's host-scan fix (`15682f3`). Stock has the hidden file and Spring Actuator rules and ran them, but on the last directory it found, so it never asked for `/.git/config` or `/actuator/health`.
+- Two are anti-clickjacking cases. Stock found two of the four in one run and all four in the other, all from the same rule (10020); WireZap found all four each time. The cause was not traced. Upstream changed how the alert tree stores alerts in `f052fa3f4`, after the 2.17.1 release branched; WireZap has that change.
+
+The one false positive only stock reported was the HttpOnly cookie rule on the decoy that signs out by clearing a cookie with `Max-Age=0`; WireZap, with passive rules release 80 against stock's 79, did not report it. In the browser edition, stock's DOM XSS rule (40026) found 8 of the 10 DOM sinks with no false positive. It missed the string passed to `setTimeout` from the fragment and the sink fed by `postMessage`. PTK found all 10, and flagged the fixed redirect page whose value an allow-list checks.
+
+WireZap's server scans took 27 seconds longer and sent 55% more requests. Its scans ran two active rules stock does not have, one of them the backup file rule, which asks for several name variants of every page; the time each rule took was not measured. In the browser edition, stock's DOM XSS rule took longer than PTK's. Besides those add-ons, stock ships the AJAX Spider and DOM XSS add-ons, which WireZap leaves out, and WireZap adds access control, custom payloads, HTTPS information, parameters and PTK; eight shared add-ons differ by one version, among them the active rules (85 against 84) and passive rules (80 against 79). To repeat the comparison:
+
+```sh
+unshare --net -- python3 tests/with_loopback_only.py --inside "$(readlink /proc/self/ns/net)"     python3 tests/benchmark_wirezap_stock_comparison.py measure <stock> <wirezap> <firefox> rows.jsonl     --edition server --edition browser --repeats 2
+python3 tests/benchmark_wirezap_stock_comparison.py summarize rows.jsonl
+```
 
 ### Five-page discovery check
 
