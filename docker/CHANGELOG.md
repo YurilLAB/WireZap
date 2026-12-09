@@ -1,6 +1,10 @@
 # Changelog
 All notable changes to the docker containers will be documented in this file.
 
+### 2026-12-09
+
+- The baseline and full scans warn when the Traditional Spider signed in through a form partway through its crawl. The Spider fetches each page once, so pages that had asked for a sign-in before then stay unfetched while signed in, and their signed-in content goes unscanned. The warning gives their number and recommends a context file with a user (`-n` and `-U`). A Spider that crawls as a user is not checked. The exit status is unchanged. The baseline's Automation Framework plan runs the same check as a warning-level test on the Spider job: `Spider revisited the pages it found before signing in`. [Signing in during a Traditional Spider crawl](../docs/browser-evidence-plan.md#signing-in-during-a-traditional-spider-crawl)
+
 ### 2026-12-08
 
 - Console summaries leave out alert URLs that leave the target once a server drops `;parameters` from each path segment. Under `/app`, this covers `/app/..;/admin` and its encoded forms such as `..%3B`, `%2e%2e;` and `..%253b`. Servlet containers such as Tomcat and Jetty resolve these paths outside the target.

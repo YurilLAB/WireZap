@@ -11,6 +11,7 @@ WireZap can now summarize a private recording of which screens a particular brow
 - [Museum coverage and shared-session history](#museum-coverage-and-shared-session-history)
 - [Repeat crawl requests](#repeat-crawl-requests)
 - [Client Spider requests](#client-spider-requests)
+- [Signing in during a Traditional Spider crawl](#signing-in-during-a-traditional-spider-crawl)
 - [Crawler measurement research and checks](#crawler-measurement-research-and-checks)
 - [Repeat a paired package comparison](#repeat-a-paired-package-comparison)
 - [Review a recorded browser map](#review-a-recorded-browser-map)
@@ -276,7 +277,7 @@ None of the 36 runs produced a stale copy, a copy of a page whose request change
 
 Later that day each combination ran once more by default for the Client Spider and the shared session, on a build that answered the browser's read of a page it had just loaded (core JAR SHA-256 `d9a6be48dd5dddc45d68557ee76ad60dd9cda9e807883f78cdd144ab451b4ec9`; the committed code does this only with `wirezap.crawl.reuse.browserReads=true`, see [Client Spider requests](#client-spider-requests)). Each of the eight runs reached the same pages as the default run before it, with no stale copy, no copy of a page whose request changes the site and no disagreement with the site's record. On its own, the Client Spider made 44 and 41 page GETs on Flask with forms and a bearer token, and 51 and 50 on Django with forms and a ZAP user, against 58 to 61 before: it got 15, 15, 4 and 9 responses from the inventory, every one for PTK's read of a page the browser had just loaded. The shared sessions made 118, 113, 166 and 228 page GETs, against 117, 127, 169 and 223. The forms refused in three of them, 3 on Flask with a bearer token and 1 and 3 on Django, were posted by the Traditional Spider or ZAP's own sign-in, which send no Fetch Metadata and got no copies; refused forms of this kind came with reuse off too.
 
-Two things the runs showed about signing in. The Traditional Spider signs in through a form but neither follows the redirect after it nor fetches pages it has already seen, so it reaches signed-in pages only with a bearer token or a ZAP user. And ZAP's form authentication replaces the anti-CSRF value in the login body wherever that text appears: a placeholder of `token` in `csrfmiddlewaretoken=token` also rewrote the field's name, and Django refused all 21 sign-ins. Give the placeholder a value that appears nowhere else in the body.
+Two things the runs showed about signing in. The Traditional Spider signs in through a form but neither follows the redirect after it nor fetches pages it has already seen, so it reaches signed-in pages only with a bearer token or a ZAP user. The packaged scans now warn when this happens ([Signing in during a Traditional Spider crawl](#signing-in-during-a-traditional-spider-crawl)). And ZAP's form authentication replaces the anti-CSRF value in the login body wherever that text appears: a placeholder of `token` in `csrfmiddlewaretoken=token` also rewrote the field's name, and Django refused all 21 sign-ins. Give the placeholder a value that appears nowhere else in the body.
 
 ##### Vulnerability findings
 
@@ -358,6 +359,32 @@ On 9 December 2026 ten pairs of runs compared the build before the rule (core JA
 Answering the reads removed every `cors` page GET, a third of the total, and the browser made as many page loads as before. Coverage, though, averaged 15.0 pages against 15.6. The pages missed were the river trail, which a button's script reveals, in 5 of 10 runs against 1 of 10, the teachers' pack in 4 against 3, and once the step-free arrival page, which the build before did not miss in these runs. The difference could be chance (a one-sided permutation test gives p = 0.10, and 0.07 for the river trail alone), and the rule only answers reads made after a page has loaded, so no mechanism for it is known. On the [changing site](#a-changing-signed-in-site) the Client Spider reached 11 and 11 of 13 pages in a minute with reads answered, against 12 and 12, and all 13 in two runs of three minutes. So the option made no page unreachable there; what it may change is which pages a short run opens before its time runs out. But the runs do not show that coverage is unchanged, so WireZap leaves the option off until more runs settle it.
 
 In a shared session the reads of pages the browser had just loaded were answered too: all six in a run with times recorded, 34 to 40 milliseconds after each load, the first, of the starting page, 0.74 seconds after it, inside the one-second window. Most of the Client stage's `cors` page GETs in a shared session have another cause. Half a second after the Client Spider's first load, PTK's extension read every page URL the session already held from the Traditional stage, twice each about 10 milliseconds apart, with `robots.txt`, `sitemap.xml` and addresses without their trailing slash. The browser never loaded those pages, so the option leaves them alone: 20 page GETs in that run, and 20 of 26 `cors` page GETs before the change. On the [changing site](#a-changing-signed-in-site), those reads also repeated at the site the links that sign in, sign out and add to the cart, in both builds. With SAST moved to the active scan, none of these reads happen.
+
+### Signing in during a Traditional Spider crawl
+
+The pinned Spider 0.20.0, the newest release, fetches each resource once. It identifies a resource by its method, its URL without the parameters it ignores, its request headers and its body, but not by whether the crawl has signed in. When it posts a sign-in form partway through a crawl, it keeps and sends the new session cookie. It does not fetch again the pages that asked for a sign-in before then, and it drops the redirect to such a page after the sign-in as already visited. Those pages are crawled and scanned only as a visitor who is not signed in sees them. WireZap keeps the upstream Spider and reports the gap instead. [Traditional Spider](https://www.zaproxy.org/docs/desktop/addons/spider/)
+
+WireZap's core watches the requests that the Traditional Spider sends without a context user:
+
+- A GET answered with 401 or 403, or with a 302, 303 or 307 redirect to another path on the same origin, asks for a sign-in.
+- A POST answered with a redirect that sets a cookie, whose body has a field whose name contains `pass` or `pwd`, signs in. Form, multipart and JSON bodies are read, and encoded form field names are decoded first.
+- At a sign-in, the pages that asked for one since the last sign-in, and have not been fetched successfully since, are added to the statistic `stats.wirezap.spider.signin.unrevisited`, and the sign-in to `stats.wirezap.spider.signin`. A later successful fetch of such a page takes it off the count. ZAP's log names up to five of the pages. A new session forgets them, and each list keeps at most 4,096 pages.
+
+The baseline and full scans read the count before and after a Spider run through ZAP's API and warn when it grew. The baseline's Automation Framework plan tests after its Spider job that the count is zero, as a warning, and the script prints the same warning when that test fails. The warning recommends a context file with a user (`-n` and `-U`), and the exit status is unchanged. [Error codes and warnings](error-codes.md#warnings-with-category-codes), [Sign-in watch](../zap/src/main/java/org/zaproxy/zap/network/SpiderSignInWatch.java)
+
+On 9 December 2026 the packaged Linux build (core JAR SHA-256 `9a3bb3e4bc820c43effe559c98eae3032af377165ac987b11c5561ac51528ec0`) ran the baseline script for one minute against the [Flask and Django sites](#flask-and-django-sites) and a five-page site without a sign-in:
+
+| Site | Mode | Result |
+| --- | --- | --- |
+| Flask shop | Plan | The test failed `[1 != 0]` and the script warned of one page. ZAP's log named `/account`, which the home page links to and which redirects a visitor who is not signed in to the sign-in page. |
+| Flask shop | API | Warned of one page. |
+| Django library | Plan | Warned of one page. ZAP's log named `/shelf/`. The Spider signed in through `/accounts/login/?next=/books/3/`, which a book page links to as "Sign in to borrow". |
+| Site without a sign-in | Plan and API | No warning. |
+| Django library with `-n` and `-U` | API | No warning. The Spider crawled as the context file's user, signed in by ZAP's form authentication, and `/shelf/` answered 200 twice. |
+| Django library without a user | API | No warning. Every sign-in and sign-up form the Spider posted failed, with 200 or 403, so it never signed in. `/shelf/` answered 302 once. |
+| Flask shop with `-I` | Plan | Warned of one page. The script exited 0, as `-I` asks when only warnings remain. |
+
+The rules are a heuristic, so the warning is advice. They miss a sign-in that answers 200 instead of redirecting, as JSON sign-in APIs often do, a password field with another name, and a page that shows its sign-in form with status 200 or sends the visitor to another origin, as single sign-on does. A form with a password field that is not a sign-in, such as a password change, counts as one when it redirects and sets a cookie. The 43 unit tests of the watch cover each rule and its edges. Of 30 changes to the code, 28 failed a test. In the other two, the pages that asked for a sign-in are kept after it, or a message without a response is read; neither changes what is counted.
 
 ### Five-page discovery check
 

@@ -630,6 +630,10 @@ def _run(argv, resources, deadlines, api_key):
                         continue
                     print(line)
 
+                advice = af_spider_signin_advice(out)
+                if advice:
+                    logging.warning('WARNING %s', advice)
+
             except subprocess.CalledProcessError as error:
                 if error.stdout:
                     print(error.stdout.rstrip())

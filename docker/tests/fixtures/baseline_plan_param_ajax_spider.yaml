@@ -15,6 +15,13 @@ jobs:
 - parameters:
     maxDuration: 1
     url: https://example.com/
+  tests:
+  - name: Spider revisited the pages it found before signing in
+    onFail: warn
+    operator: ==
+    statistic: stats.wirezap.spider.signin.unrevisited
+    type: stats
+    value: 0
   type: spider
 - parameters:
     maxDuration: 1

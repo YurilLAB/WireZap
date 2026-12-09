@@ -377,6 +377,73 @@ class TestSpiderPolling(unittest.TestCase):
             self.assertIn("run health is unknown", logs.output[-1])
             self.zap.stats.stats.assert_called_with(keyprefix="stats.client.spider")
 
+    @staticmethod
+    def signin_stats(unrevisited, wrapped=False):
+        counters = {zap_common.SPIDER_SIGNIN_UNREVISITED: unrevisited}
+        return {"stats": counters} if wrapped else counters
+
+    def test_spider_warns_of_pages_it_left_behind_a_sign_in_during_this_run(self):
+        # The count is global: an earlier crawl's pages do not count, only those this run added.
+        with self.assertLogs(level="WARNING") as logs:
+            self.run_spider("spider", ["50", "100"],
+                            stats=[self.signin_stats(2), self.signin_stats("5", wrapped=True)])
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("WARNING The Spider signed in through a form partway through its crawl", logs.output[0])
+        self.assertIn("so 3 page(s) that asked for a sign-in", logs.output[0])
+        self.assertIn("(-n and -U)", logs.output[0])
+        self.zap.stats.stats.assert_called_with(keyprefix=zap_common.SPIDER_SIGNIN_UNREVISITED)
+
+    def test_spider_is_quiet_without_new_pages_left_behind_a_sign_in(self):
+        good = self.signin_stats(1)
+        for before, after in ((good, self.signin_stats(1)), (self.signin_stats(0), {}),
+                              (OSError("control unavailable"), self.signin_stats(4)),
+                              (good, OSError("control unavailable")), (good, ["not", "a", "map"]),
+                              (good, self.signin_stats("-3")), (good, self.signin_stats("1e3")),
+                              (good, {"stats": "Does Not Exist"}), (good, self.signin_stats(0))):
+            with self.subTest(before=before, after=after), self.assertNoLogs(level="WARNING"):
+                self.run_spider("spider", ["100"], stats=[before, after])
+
+    def test_spider_crawling_as_a_user_is_not_checked_for_a_sign_in(self):
+        user = {"id": "4", "name": "reader"}
+        with patch.object(zap_common, "scan_user", user), patch.object(zap_common, "context_id", "2"), \
+                self.assertNoLogs(level="WARNING"):
+            self.engine = None
+            zap = Mock()
+            zap.spider.scan_as_user.return_value = "7"
+            zap.spider.option_max_duration = "0"
+            zap.spider.status.side_effect = ["100"]
+            zap.stats.stats.side_effect = AssertionError("statistics read for a user's crawl")
+            with patch.object(zap_common.time, "sleep"):
+                zap_common.zap_spider(zap, "http://fixture.invalid/")
+        zap.stats.stats.assert_not_called()
+
+    def test_spider_still_warns_after_stopping_at_its_time_limit(self):
+        with self.assertLogs(level="WARNING") as logs:
+            self.run_spider("spider", ["50"] * 40, minutes=1, stats=[self.signin_stats(0), self.signin_stats(1)])
+        self.assertTrue(self.result is None)
+        self.assertEqual(len(logs.output), 2)
+        self.assertIn("WZ-TIME-LIMIT", logs.output[0])
+        self.assertIn("so 1 page(s)", logs.output[1])
+
+    def test_plan_spider_job_warns_of_pages_left_behind_a_sign_in(self):
+        job = zap_common.get_af_spider("http://fixture.invalid/", 2)
+        self.assertEqual(job["parameters"], {"url": "http://fixture.invalid/", "maxDuration": 2})
+        self.assertEqual(job["tests"], [{"name": zap_common.SPIDER_SIGNIN_TEST, "type": "stats",
+                                         "statistic": "stats.wirezap.spider.signin.unrevisited",
+                                         "operator": "==", "value": 0, "onFail": "warn"}])
+
+    def test_plan_output_gives_the_sign_in_advice_only_when_its_test_failed(self):
+        failed = ("Job spider test of type stats failed: " + zap_common.SPIDER_SIGNIN_TEST + " [2 != 0]")
+        advice = zap_common.af_spider_signin_advice("Automation plan warnings:\n\t" + failed + "\n")
+        self.assertIn("so 2 page(s) that asked for a sign-in", advice)
+        self.assertIn("(-n and -U)", advice)
+        unreadable = zap_common.af_spider_signin_advice(failed.replace("[2 != 0]", "[two]"))
+        self.assertIn("so some page(s)", unreadable)
+        for output in (None, "", "Job spider test of type stats passed: " + zap_common.SPIDER_SIGNIN_TEST,
+                       "Job spiderClient test of type stats failed: Client Spider finished before its time limit [1 != 0]"):
+            with self.subTest(output=output):
+                self.assertIsNone(zap_common.af_spider_signin_advice(output))
+
     def test_invalid_budget_stops_an_active_run(self):
         for name in ("spider", "clientSpider"):
             with self.subTest(name=name):

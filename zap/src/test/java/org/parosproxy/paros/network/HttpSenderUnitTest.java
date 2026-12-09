@@ -27,9 +27,11 @@ import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -51,7 +53,10 @@ import org.zaproxy.zap.network.HttpRequestConfig;
 import org.zaproxy.zap.network.HttpSenderContext;
 import org.zaproxy.zap.network.HttpSenderImpl;
 import org.zaproxy.zap.network.HttpSenderListener;
+import org.zaproxy.zap.network.SpiderSignInWatch;
 import org.zaproxy.zap.users.User;
+import org.zaproxy.zap.utils.Stats;
+import org.zaproxy.zap.utils.StatsListener;
 
 /** Unit test for {@link HttpSender}. */
 class HttpSenderUnitTest {
@@ -594,10 +599,60 @@ class HttpSenderUnitTest {
         assertThat(fake.sent.get(), is(3));
     }
 
+    @Test
+    void shouldWatchOnlyTheSpiderWithoutAUserForPagesLeftBehindASignIn() throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        String base = url();
+        fake.responder =
+                message -> {
+                    String path = message.getRequestHeader().getURI().toString();
+                    if (path.endsWith("/account")) {
+                        FakeImpl.respond(message, 302, "", "Location: /login?next=/account");
+                    } else if (HttpRequestHeader.POST.equals(
+                            message.getRequestHeader().getMethod())) {
+                        FakeImpl.respond(
+                                message, 303, "", "Location: /account", "Set-Cookie: session=2");
+                    } else {
+                        FakeImpl.respond(message, 200, "page");
+                    }
+                };
+        StatsListener stats = mock(StatsListener.class);
+        Stats.addListener(stats);
+        try {
+            // When
+            crawlAndSignIn(new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR), base + "/client");
+            fake.user = mock(User.class);
+            crawlAndSignIn(new HttpSender(HttpSender.SPIDER_INITIATOR), base + "/user");
+            verify(stats, never()).counterInc(eq(SpiderSignInWatch.STATS_UNREVISITED), anyLong());
+            fake.user = null;
+            crawlAndSignIn(new HttpSender(HttpSender.SPIDER_INITIATOR), base + "/spider");
+            // Then
+            verify(stats).counterInc(SpiderSignInWatch.STATS_SIGN_INS);
+            verify(stats).counterInc(SpiderSignInWatch.STATS_UNREVISITED, 1);
+        } finally {
+            Stats.removeListener(stats);
+        }
+    }
+
+    private static void crawlAndSignIn(HttpSender sender, String base) throws IOException {
+        sender.sendAndReceive(new HttpMessage(new URI(base + "/account", true)));
+        HttpMessage signIn =
+                new HttpMessage(
+                        new HttpRequestHeader(
+                                "POST "
+                                        + base
+                                        + "/login HTTP/1.1\r\nContent-Type:"
+                                        + " application/x-www-form-urlencoded\r\n\r\n"));
+        signIn.setRequestBody("username=ZAP&password=ZAP");
+        sender.sendAndReceive(signIn);
+    }
+
     @AfterEach
     void cleanUp() {
         HttpSender.setImpl(null);
         CrawlResponseReuse.getInstance().clear();
+        SpiderSignInWatch.getInstance().clear();
     }
 
     private static String url() {
@@ -688,6 +743,9 @@ class HttpSenderUnitTest {
 
         /** What the target sends for a page. */
         private volatile String body = "page";
+
+        /** Answers instead of the page, if set. */
+        private volatile Consumer<HttpMessage> responder;
 
         @Override
         public boolean isGlobalStateEnabled() {
@@ -781,6 +839,8 @@ class HttpSenderUnitTest {
                     }
                     msg.setResponseHeader(landing.getResponseHeader());
                     msg.setResponseBody(landing.getResponseBody());
+                } else if (responder != null) {
+                    responder.accept(msg);
                 } else {
                     respond(
                             msg,

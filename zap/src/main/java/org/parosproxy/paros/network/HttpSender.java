@@ -114,6 +114,7 @@
 // WireZap: 2026/12/08 Answer repeated crawl requests from the shared crawl response inventory.
 // WireZap: 2026/12/09 Notify the listeners of reused crawl responses and store responses as the
 // target sent them.
+// WireZap: 2026/12/09 Count the pages the Traditional Spider left behind a sign-in.
 package org.parosproxy.paros.network;
 
 import java.io.IOException;
@@ -133,6 +134,7 @@ import org.zaproxy.zap.network.HttpRequestConfig;
 import org.zaproxy.zap.network.HttpSenderContext;
 import org.zaproxy.zap.network.HttpSenderImpl;
 import org.zaproxy.zap.network.HttpSenderListener;
+import org.zaproxy.zap.network.SpiderSignInWatch;
 import org.zaproxy.zap.users.User;
 
 public class HttpSender {
@@ -686,6 +688,10 @@ public class HttpSender {
             restoreInSend(outer);
         }
         CrawlResponseReuse.getInstance().afterSend(crawlRequest, message, pending.received());
+        if (initiator == SPIDER_INITIATOR && getUser(message) == null) {
+            // A Spider that crawls as a user is signed in by ZAP and needs no warning.
+            SpiderSignInWatch.getInstance().observe(message);
+        }
     }
 
     private HttpRequestConfig withoutListeners(HttpRequestConfig requestConfig) {

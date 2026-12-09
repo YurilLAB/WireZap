@@ -1067,8 +1067,40 @@ def _wait_for_spider(spider, scan_id, label, max_minutes=None):
         raise
 
 
+# WireZap core counts the pages the Traditional Spider left behind a sign-in partway through its crawl. The
+# Spider add-on fetches each page once, so pages that asked for a sign-in before then are not crawled signed in.
+SPIDER_SIGNIN_UNREVISITED = 'stats.wirezap.spider.signin.unrevisited'
+SPIDER_SIGNIN_TEST = 'Spider revisited the pages it found before signing in'
+SPIDER_SIGNIN_ADVICE = ('The Spider signed in through a form partway through its crawl. It does not fetch a page twice, '
+                        'so %s page(s) that asked for a sign-in before then were not crawled signed in. To crawl '
+                        'signed-in pages, pass a context file with a user (-n and -U).')
+
+
+def _spider_signin_unrevisited(zap):
+    """Read the count of pages the Spider left behind a sign-in, or None if it cannot be read."""
+    try:
+        with _spider_control_timeout(_CLIENT_SPIDER_STATS_SECONDS):
+            raw = zap.stats.stats(keyprefix=SPIDER_SIGNIN_UNREVISITED)
+    except Exception as err:
+        logging.debug('Could not read the Spider sign-in statistic: %s', err)
+        return None
+    if isinstance(raw, dict) and list(raw) == ['stats'] and isinstance(raw['stats'], dict):
+        raw = raw['stats']
+    if not isinstance(raw, dict):
+        return None
+    value = str(raw.get(SPIDER_SIGNIN_UNREVISITED, 0))
+    return int(value) if re.fullmatch(r'[0-9]{1,18}', value) else None
+
+
+def _report_spider_signin(before, after):
+    if before is not None and after is not None and after > before:
+        logging.warning('WARNING ' + SPIDER_SIGNIN_ADVICE, after - before)
+
+
 @hook(wrap=True)
 def zap_spider(zap, target):
+    # A Spider that crawls as a user is signed in by ZAP, so only a crawl without one is checked.
+    unrevisited = None if scan_user else _spider_signin_unrevisited(zap)
     with _spider_start_acknowledgement('Spider'):
         if scan_user:
             logging.debug('Spider %s as user %s', target, scan_user['name'])
@@ -1082,6 +1114,8 @@ def zap_spider(zap, target):
     if _wait_for_spider(zap.spider, spider_scan_id, 'Spider'):
         zap_errors.log_warning(zap_errors.TIME_LIMIT,
                                'Spider stopped at its time limit before finishing. Crawl coverage is incomplete.')
+    if unrevisited is not None:
+        _report_spider_signin(unrevisited, _spider_signin_unrevisited(zap))
 
 
 @hook(wrap=True)
@@ -1509,12 +1543,25 @@ def get_af_delay(time_value):
         }
 
 def get_af_spider(target, mins):
+    # The check reads a statistic of WireZap's core. A fresh plan starts it at zero.
     return {
         'type': 'spider',
         'parameters': {
             'url': target,
-            'maxDuration': mins}
+            'maxDuration': mins},
+        'tests': [
+            {'name': SPIDER_SIGNIN_TEST, 'type': 'stats',
+             'statistic': SPIDER_SIGNIN_UNREVISITED, 'operator': '==', 'value': 0, 'onFail': 'warn'}]
         }
+
+
+def af_spider_signin_advice(output):
+    """Advise on a sign-in the plan's Spider made partway through its crawl, or return None."""
+    for line in (output or '').splitlines():
+        if _af_test_failed(line, SPIDER_SIGNIN_TEST):
+            count = re.search(r'\[([0-9]{1,18})\b', line.split('failed: ' + SPIDER_SIGNIN_TEST, 1)[1])
+            return SPIDER_SIGNIN_ADVICE % (count.group(1) if count else 'some')
+    return None
 
 def get_af_spiderAjax(target, mins):
     # These checks read ZAP's default in-memory statistics. A fresh plan starts them at zero.
