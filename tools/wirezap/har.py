@@ -316,6 +316,78 @@ def _cached_transfer(response):
     return type(size) is int and size == 0
 
 
+# WireZap names itself in Cache-Status when it answers a repeated crawl request
+# with a response it received earlier (RFC 9211). Earlier preview builds only
+# left this note in ZAP's export.
+_REUSING_CACHE = "WireZap"
+_LEGACY_REUSE_NOTE = "WireZap reused the response received at "
+
+
+def _list_items(value):
+    """Split a structured field list into members and their parameters (RFC 8941)."""
+    members, member, item, quoted, escaped = [], [], [], False, False
+    for char in value:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+            item.append(char)
+        elif char == '"':
+            quoted = True
+            item.append(char)
+        elif char == ";":
+            member.append("".join(item).strip(" \t"))
+            item = []
+        elif char == ",":
+            member.append("".join(item).strip(" \t"))
+            members.append(member)
+            member, item = [], []
+        else:
+            item.append(char)
+    member.append("".join(item).strip(" \t"))
+    members.append(member)
+    return members
+
+
+def _reused_by_wirezap(response):
+    headers = response.get("headers")
+    if not isinstance(headers, list):
+        return False
+    for field in headers:
+        if not isinstance(field, dict) or not isinstance(field.get("value"), str):
+            continue
+        if not isinstance(field.get("name"), str) or field["name"].lower() != "cache-status":
+            continue
+        for name, *parameters in _list_items(field["value"]):
+            if len(name) >= 2 and name[0] == name[-1] == '"':
+                name = name[1:-1]
+            if name == _REUSING_CACHE and any(
+                parameter in ("hit", "hit=?1") for parameter in parameters
+            ):
+                return True
+    return False
+
+
+def _evidence_source(entry, response):
+    """Tell whether an exchange reached the origin or repeats a stored response.
+
+    A Cache-Status member from WireZap, even one an origin sent itself, marks a
+    reused copy: the result can only understate fresh evidence.
+    """
+    note = entry.get("_zapMessageNote")
+    if _reused_by_wirezap(response) or (
+        isinstance(note, str) and note.startswith(_LEGACY_REUSE_NOTE)
+    ):
+        return "reused_copy"
+    from_cache = entry.get("_fromCache")
+    if (isinstance(from_cache, str) and from_cache) or _cached_transfer(response):
+        return "browser_cache"
+    return "origin"
+
+
 def _fixed_length_failure(response, fields, encoded, firefox_size):
     received = response.get("bodySize") if firefox_size is None else firefox_size
     if type(received) is int and received >= 0 and len(fields) == 1 and fields[0] == str(received):
@@ -397,8 +469,10 @@ def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint
     """Return verified observations and private diagnostics for the declared routes.
 
     Count exact method and URL matches, retaining the first exchange that meets
-    its request and response requirements. An unverified route records the first
-    failure of each matching entry. Diagnostics follow the expected inventory order.
+    its request and response requirements. An exchange that reached the origin
+    replaces a verified copy of a stored response. An unverified route records
+    the first failure of each matching entry. Diagnostics follow the expected
+    inventory order.
     """
     if not isinstance(raw, bytes) or len(raw) > MAX_HAR_BYTES or not isinstance(specification, dict):
         raise ValueError("Invalid HAR input")
@@ -424,7 +498,7 @@ def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint
                       and isinstance(creator.get("version"), str) and bool(creator["version"])
                       and creator["version"] == browser.get("version"))
 
-    verified = {}
+    verified, sources = {}, {}
     matched = Counter()
     eligible_requests = set()
     failures = defaultdict(set)
@@ -440,7 +514,7 @@ def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint
             continue
         route_id, body_sha256, expected_status, require_document = match
         matched[route_id] += 1
-        if route_id in verified:
+        if sources.get(route_id) == "origin":
             continue
         if require_document:
             failure = _document_request_failure(request)
@@ -453,12 +527,18 @@ def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint
         if failure:
             failures[route_id].add(failure)
             continue
+        source = _evidence_source(entry, response)
+        if route_id in verified and source != "origin":
+            continue
+        sources[route_id] = source
         verified[route_id] = {
             "route_id": route_id,
             "response_status": response["status"],
             "in_scope": True,
             "response_verified": True,
         }
+        if source != "origin":
+            verified[route_id]["evidence_source"] = source
 
     diagnostics = []
     for route_id in expected_routes:
@@ -470,9 +550,10 @@ def evaluate_har(raw, specification, expected_routes, *, allow_status_constraint
             reasons = sorted(failures[route_id])
         else:
             status, reasons = "request_not_seen", []
-        diagnostics.append(
-            {"route_id": route_id, "status": status, "observations": count, "reasons": reasons}
-        )
+        row = {"route_id": route_id, "status": status, "observations": count, "reasons": reasons}
+        if sources.get(route_id, "origin") != "origin":
+            row["evidence"] = sources[route_id]
+        diagnostics.append(row)
     return list(verified.values()), diagnostics
 
 

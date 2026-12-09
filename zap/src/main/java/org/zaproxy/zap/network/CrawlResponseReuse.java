@@ -153,6 +153,12 @@ public final class CrawlResponseReuse {
     /** Bytes counted for each piece of a body: the array header and the reference to it. */
     static final int CHUNK_OVERHEAD = 24;
 
+    /** The response field that names the caches that handled a response (RFC 9211). */
+    static final String CACHE_STATUS = "Cache-Status";
+
+    /** The name the inventory gives itself in {@value #CACHE_STATUS}. */
+    static final String CACHE_NAME = "WireZap";
+
     private static final String NOTE_KEY = "wirezap.crawl.reuse.note";
     private static final String NOTE_FALLBACK =
             "WireZap reused the response received at {0} for an identical crawl request ({1} s old).";
@@ -777,6 +783,20 @@ public final class CrawlResponseReuse {
         }
     }
 
+    /** Gets how much longer the entry may be reused, as the inventory decides now. */
+    private long remainingMillis(Entry entry, long now) {
+        long remaining =
+                Math.min(maxAge.getAsInt() * 1000L, entry.lifetimeMillis)
+                        - (now - entry.receivedAt);
+        if (!entry.lifetimeGiven) {
+            remaining =
+                    Math.min(
+                            remaining,
+                            (entry.receivedAt - entry.stableSince) - (now - entry.receivedAt));
+        }
+        return Math.max(0, remaining);
+    }
+
     private boolean expired(Entry entry, long now) {
         long limit = Math.min(maxAge.getAsInt() * 1000L, entry.lifetimeMillis);
         return now - entry.receivedAt >= limit || now < entry.receivedAt;
@@ -1143,6 +1163,11 @@ public final class CrawlResponseReuse {
             long age = entry.originAge + Math.max(0, (now - entry.receivedAt) / 1000);
             // RFC 9111, section 5.1: a cache sends Age with a stored response.
             responseHeader.setHeader("Age", Long.toString(age));
+            // RFC 9211: a cache adds itself to Cache-Status, after any cache that handled the
+            // response before it. It also marks the exchange as a reused copy in exports.
+            responseHeader.addHeader(
+                    CACHE_STATUS,
+                    CACHE_NAME + "; hit; ttl=" + inventory.remainingMillis(entry, now) / 1000);
             message.setResponseHeader(responseHeader);
             message.setResponseBody(join(entry.body, entry.length));
             message.setTimeSentMillis(now);

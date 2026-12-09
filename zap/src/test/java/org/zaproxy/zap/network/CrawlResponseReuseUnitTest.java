@@ -185,12 +185,50 @@ class CrawlResponseReuseUnitTest {
         assertThat(repeat.getResponseHeader().getStatusCode(), is(200));
         assertThat(repeat.getResponseBody().toString(), is("page"));
         assertThat(repeat.getResponseHeader().getHeader("Age"), is("3"));
+        // Confirmed 10 s apart, so reused for 10 s at most.
+        assertThat(
+                repeat.getResponseHeader().getHeaderValues("Cache-Status"),
+                contains("WireZap; hit; ttl=6"));
         assertThat(repeat.getResponseHeader().getHeader("Content-Type"), is("text/html"));
         assertThat(repeat.isResponseFromTargetHost(), is(false));
         assertThat(repeat.getNote(), containsString("2025-12-06T05:46:50Z"));
         assertThat(repeat.getTimeElapsedMillis(), is(0));
         assertThat(repeat.getTimeSentMillis(), is(clock.get()));
         assertThat(reuse.size(), is(1));
+    }
+
+    @Test
+    void shouldAddItselfToTheCacheStatusAfterTheCachesBeforeIt() {
+        // Given
+        send(
+                CLIENT,
+                get(PAGE),
+                "page",
+                "Cache-Control: max-age=60",
+                "Cache-Status: ExampleCDN; hit; ttl=30");
+        clock.addAndGet(20_500);
+        HttpMessage repeat = get(PAGE);
+        // When
+        boolean served = served(CLIENT, repeat);
+        // Then
+        assertThat(served, is(true));
+        assertThat(
+                repeat.getResponseHeader().getHeaderValues("Cache-Status"),
+                contains("ExampleCDN; hit; ttl=30", "WireZap; hit; ttl=39"));
+    }
+
+    @Test
+    void shouldGiveTheRemainingLifetimeTheConfiguredLimitAllows() {
+        // Given
+        maxAge.set(30);
+        send(CLIENT, get(PAGE), "page", "Cache-Control: max-age=600");
+        clock.addAndGet(1_000);
+        HttpMessage repeat = get(PAGE);
+        // When
+        served(CLIENT, repeat);
+        // Then
+        assertThat(
+                repeat.getResponseHeader().getHeader("Cache-Status"), is("WireZap; hit; ttl=29"));
     }
 
     @Test

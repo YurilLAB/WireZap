@@ -53,13 +53,20 @@ def _draft_from_report(report, finding_id, *, redacted):
         *heading,
         f"Reported severity is {finding['severity']}.",
         f"Assessment coverage is {coverage['status']} "
-        f"({coverage['reached']}/{coverage['expected']} expected routes reached).",
+        f"({coverage['reached']}/{coverage['expected']} expected routes reached{_copies(coverage)}).",
         "",
         outcome,
         next_action,
     ))
     limited = coverage["status"] == "incomplete" or finding["verification"] == "inconclusive"
     return draft, limited
+
+
+def _copies(coverage):
+    copies = coverage.get("reached_from_copies")
+    if not copies:
+        return ""
+    return f", {copies} of them only from {'a reused or cached copy' if copies == 1 else 'reused or cached copies'}"
 
 
 def main(argv=None):

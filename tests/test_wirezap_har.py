@@ -170,7 +170,7 @@ class HarCoverageTest(unittest.TestCase):
             "startedDateTime": "2026-12-08T10:00:00.000Z", "time": -1, "pageref": "page_1",
             "cache": {}, "serverIPAddress": "[::1]", "connection": "443", "comment": "",
             "_initiator": {"type": "parser", "url": "https://fixture.invalid/"},
-            "_priority": "VeryHigh", "_resourceType": "document", "_fromCache": "disk",
+            "_priority": "VeryHigh", "_resourceType": "document",
             "timings": {"blocked": -1, "dns": -1, "ssl": -1, "connect": -1, "send": 0,
                         "wait": -1.5, "receive": -1, "_blocked_queueing": 0.4},
         }
@@ -203,6 +203,18 @@ class HarCoverageTest(unittest.TestCase):
             }}).encode()
             with self.subTest(rows=rows):
                 self.assertEqual(evaluate_har(raw, specification(raw), [ROUTE]), expected)
+            # Chromium adds _fromCache only when its cache supplied the response.
+            for row in decorated:
+                row["_fromCache"] = "disk"
+            raw = json.dumps({"log": {"version": "1.2", "entries": decorated}}).encode()
+            observations, rows_out = evaluate_har(raw, specification(raw), [ROUTE])
+            with self.subTest(rows=rows, cache="disk"):
+                self.assertEqual([{k: v for k, v in o.items() if k != "evidence_source"}
+                                  for o in observations], expected[0])
+                self.assertEqual([o.get("evidence_source") for o in observations],
+                                 ["browser_cache"] * len(observations))
+                self.assertEqual([{k: v for k, v in r.items() if k != "evidence"} for r in rows_out],
+                                 expected[1])
 
     def test_captured_lone_surrogates_do_not_reject_the_archive(self):
         """Browsers can record JavaScript strings with unpaired surrogates; JSON escapes them."""

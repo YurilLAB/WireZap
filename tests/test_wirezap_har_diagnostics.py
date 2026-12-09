@@ -75,6 +75,9 @@ class HarDiagnosticsTest(unittest.TestCase):
         spec["routes"][0].update(method=method, body_sha256=hashlib.sha256(expected_body).hexdigest())
         if reason is None:
             expected = ([verified_observation(ROUTE, status)], [diagnostic(ROUTE, "verified", 1)])
+            if response.get("_transferSize") == 0:
+                # Chromium records a response its cache supplied with zero transfer bytes.
+                expected[0][0]["evidence_source"] = expected[1][0]["evidence"] = "browser_cache"
         else:
             expected = ([], [diagnostic(ROUTE, "response_not_verified", 1, [reason])])
         self.assertEqual(evaluate_har(raw, spec, [ROUTE]), expected)

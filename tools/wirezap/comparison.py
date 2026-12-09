@@ -49,6 +49,10 @@ def _comparison_limits(before, after, before_report, after_report, finding_set_c
         if report["coverage"]["status"] == "incomplete"
     ]
     limits.extend(
+        f"{side}_coverage_from_copies" for side, report in reports
+        if "reached_from_copies" in report["coverage"]
+    )
+    limits.extend(
         f"{side}_findings_inconclusive" for side, report in reports
         if any(row["verification"] == "inconclusive" for row in report["findings"])
     )

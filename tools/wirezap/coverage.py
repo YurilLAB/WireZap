@@ -44,8 +44,12 @@ def _route_id(value: object) -> str:
     return value
 
 
-def _verified_routes(observations: list) -> set[str]:
-    reached = set()
+_EVIDENCE_SOURCES = ("origin", "reused_copy", "browser_cache")
+
+
+def _verified_routes(observations: list) -> tuple[set[str], set[str]]:
+    """Return the verified routes and those verified by an exchange with the origin."""
+    reached, fresh = set(), set()
     for observation in observations:
         if not isinstance(observation, dict):
             raise ValueError("Each observation must be an object")
@@ -53,6 +57,9 @@ def _verified_routes(observations: list) -> set[str]:
         in_scope = _optional_boolean(observation, "in_scope")
         response_verified = _optional_boolean(observation, "response_verified")
         response_status = observation.get("response_status")
+        source = observation.get("evidence_source", "origin")
+        if type(source) is not str or source not in _EVIDENCE_SOURCES:
+            raise ValueError("evidence_source must be origin, reused_copy or browser_cache")
         if "response_status" in observation and (
             type(response_status) is not int or not 100 <= response_status <= 599
         ):
@@ -66,7 +73,9 @@ def _verified_routes(observations: list) -> set[str]:
             and response_status not in (203, 206, 226)
         ):
             reached.add(route)
-    return reached
+            if source == "origin":
+                fresh.add(route)
+    return reached, fresh
 
 
 def evaluate_coverage(data: dict, *, require_spider_run=False) -> dict:
@@ -83,7 +92,9 @@ def evaluate_coverage(data: dict, *, require_spider_run=False) -> dict:
         raise ValueError("expected_routes and observations must be arrays")
 
     expected = {_route_id(route) for route in expected_routes}
-    reached = expected.intersection(_verified_routes(observations))
+    verified, fresh = _verified_routes(observations)
+    reached = expected.intersection(verified)
+    from_copies = len(reached - fresh)
     stop_reason = data.get("stop_reason")
     if "stop_reason" in data and (
         not isinstance(stop_reason, str) or not stop_reason.strip()
@@ -113,9 +124,13 @@ def evaluate_coverage(data: dict, *, require_spider_run=False) -> dict:
     if reached != expected:
         reasons.append("routes_not_reached")
 
-    return {
+    result = {
         "status": "incomplete" if reasons else "complete",
         "reasons": reasons,
         "expected": len(expected),
         "reached": len(reached),
     }
+    if from_copies:
+        # Routes whose only verifying exchange repeated a stored response.
+        result["reached_from_copies"] = from_copies
+    return result

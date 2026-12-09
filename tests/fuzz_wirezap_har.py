@@ -19,7 +19,7 @@ URL = "https://fixture.invalid/start"
 BODY = b"expected fixture"
 ROUTE = "start"
 FAILURES = {
-    "response_missing", "status_invalid", "status_unsuccessful", "status_partial",
+    "response_missing", "status_invalid", "status_unsuccessful", "status_transformed", "status_partial",
     "status_delta", "redirect_present", "redirect_invalid", "body_missing",
     "body_encoding_invalid", "body_digest_mismatch", "body_inconsistent",
     "headers_invalid", "status_inconsistent", "range_unexpected", "status_mismatch",
@@ -173,15 +173,40 @@ def fuzz_har(data):
     raw = json.dumps(document).encode()
     assert evaluate_har(raw, rules_for(raw), [ROUTE]) == (observations, diagnostics)
 
-    # A later plain exchange for the exact route verifies it without replacing an earlier one.
+    # A later plain exchange for the exact route verifies it. It replaces an earlier copy of a
+    # stored response, but not an earlier exchange that reached the origin.
     document["log"]["entries"] = entries + [{"request": {"method": "GET", "url": URL},
                                              "response": CLEAN_RESPONSE}]
     raw = json.dumps(document).encode()
     extended, (row,) = evaluate_har(raw, rules_for(raw), [ROUTE])
     assert row == {"route_id": ROUTE, "status": "verified",
                    "observations": diagnostics[0]["observations"] + 1, "reasons": []}
-    assert extended == (observations or [{"route_id": ROUTE, "response_status": 200,
-                                          "in_scope": True, "response_verified": True}])
+    fresh = observations and "evidence_source" not in observations[0]
+    assert extended == (observations if fresh else [
+        {"route_id": ROUTE, "response_status": 200, "in_scope": True, "response_verified": True}])
+
+
+def copy_markers(entry):
+    """Name the documented signs of a copy on an entry, without the evaluator's parser."""
+    markers = set()
+    response = entry.get("response")
+    if isinstance(response, dict):
+        headers = response.get("headers")
+        if isinstance(headers, list) and any(
+            isinstance(field, dict) and isinstance(field.get("name"), str)
+            and field["name"].lower() == "cache-status" and isinstance(field.get("value"), str)
+            and "WireZap" in field["value"] for field in headers
+        ):
+            markers.add("reused_copy")
+        size = response.get("_transferSize")
+        if type(size) is int and size == 0:
+            markers.add("browser_cache")
+    note = entry.get("_zapMessageNote")
+    if isinstance(note, str) and note.startswith("WireZap reused the response received at "):
+        markers.add("reused_copy")
+    if isinstance(entry.get("_fromCache"), str) and entry["_fromCache"]:
+        markers.add("browser_cache")
+    return markers
 
 
 def check_raw_result(entries, observations, diagnostics):
@@ -192,7 +217,7 @@ def check_raw_result(entries, observations, diagnostics):
     if any(must_verify(entry) for entry in entries):
         assert observations, "A plain successful exchange for the exact route did not count"
     diagnostic, = diagnostics
-    assert set(diagnostic) == {"route_id", "status", "observations", "reasons"}
+    assert set(diagnostic) - {"evidence"} == {"route_id", "status", "observations", "reasons"}
     assert diagnostic["route_id"] == ROUTE and diagnostic["observations"] == count
     reasons = diagnostic["reasons"]
     assert reasons == sorted(set(reasons)) and set(reasons) <= FAILURES
@@ -201,17 +226,29 @@ def check_raw_result(entries, observations, diagnostics):
         result, = observations
         status = result["response_status"]
         assert type(status) is int and 200 <= status <= 299 and status not in (203, 204, 205, 206, 226)
-        assert result == {
+        source = result.get("evidence_source")
+        assert diagnostic.get("evidence") == source
+        assert {key: value for key, value in result.items() if key != "evidence_source"} == {
             "route_id": ROUTE,
             "response_status": status,
             "in_scope": True,
             "response_verified": True,
         }
         assert any(corroborates(entry, status) for entry in entries)
-    elif count:
-        assert diagnostic["status"] == "response_not_verified" and reasons
+        exact = [entry for entry in entries
+                 if (entry["request"]["method"], entry["request"]["url"]) == ("GET", URL)]
+        if source is not None:
+            # A copy counts only when it carries a sign of one and no plain exchange verified.
+            assert source in ("reused_copy", "browser_cache")
+            assert any(source in copy_markers(entry) for entry in exact)
+            assert not any(must_verify(entry) and not copy_markers(entry)
+                           and entry.keys() <= {"request", "response"} for entry in exact)
     else:
-        assert diagnostic["status"] == "request_not_seen" and not reasons
+        assert "evidence" not in diagnostic
+        if count:
+            assert diagnostic["status"] == "response_not_verified" and reasons
+        else:
+            assert diagnostic["status"] == "request_not_seen" and not reasons
 
 
 def corroborates(entry, status):
@@ -255,7 +292,7 @@ def corroborates(entry, status):
 ENTRY_FIELDS = {
     "startedDateTime": "2026-12-08T00:00:00.000Z", "time": -1, "pageref": "page_1",
     "cache": {}, "serverIPAddress": "", "connection": "", "comment": "", "_priority": "VeryHigh",
-    "_resourceType": "document", "_fromCache": "disk", "_initiator": {"type": "other"},
+    "_resourceType": "document", "_initiator": {"type": "other"},
     "timings": {"blocked": -1, "dns": -1, "ssl": -1, "connect": -1, "send": 0, "wait": -1,
                 "receive": -1, "_blocked_queueing": -1.5},
 }
@@ -272,6 +309,24 @@ OTHER_SCHEMES = [
     {"request": {"method": "GET", "url": "chrome-extension://fixture/start"},
      "response": {"status": 0, "_error": "net::ERR_BLOCKED_BY_CLIENT"}},
 ]
+
+
+def marked(entry, kind):
+    """Mark an entry as a browser cache hit or a WireZap copy, as the exporters do."""
+    if kind == "browser_cache":
+        return {**entry, "_fromCache": "memory"}
+    if kind == "reused_copy" and isinstance(entry["response"], dict):
+        response = entry["response"]
+        headers = [*response.get("headers", []), {"name": "Cache-Status", "value": "WireZap; hit; ttl=4"}]
+        return {**entry, "response": {**response, "headers": headers}}
+    return entry
+
+
+def evidence_of(response, kind):
+    if kind == "reused_copy":
+        return kind
+    size = response.get("_transferSize")
+    return "browser_cache" if kind == "browser_cache" or (type(size) is int and size == 0) else "origin"
 
 
 def with_exporter_fields(entry):
@@ -388,7 +443,7 @@ def fuzz_structured_har(data):
     ]
     qualified = set()
     entries = []
-    first_verified = {}
+    first_verified, first_origin, first_copy = [], {}, {}
     counts = {route: 0 for route, *_ in options}
     failures = {route: set() for route in counts}
     for _ in range(source.ConsumeIntInRange(0, 8)):
@@ -398,7 +453,8 @@ def fuzz_structured_har(data):
         headers, request_reason = source.PickValueInList(metadata)
         line = (method, url) if exact else source.PickValueInList(near_misses(method, url))
         entry = {"request": {"method": line[0], "url": line[1], "headers": headers}, "response": response}
-        entries.append(with_exporter_fields(entry) if source.ConsumeBool() else entry)
+        kind = source.PickValueInList(["origin", "origin", "browser_cache", "reused_copy"])
+        entries.append(marked(with_exporter_fields(entry) if source.ConsumeBool() else entry, kind))
         if source.ConsumeIntInRange(0, 3) == 0:
             entries.append(source.PickValueInList(OTHER_SCHEMES))
         if exact:
@@ -411,7 +467,12 @@ def fuzz_structured_har(data):
                     and reason not in ("status_transformed", "status_partial", "status_delta", "status_unsuccessful")):
                 reason = "status_mismatch"
             if reason is None:
-                first_verified.setdefault(route, response["status"])
+                if route not in first_verified:
+                    first_verified.append(route)
+                if evidence_of(response, kind) == "origin":
+                    first_origin.setdefault(route, response["status"])
+                else:
+                    first_copy.setdefault(route, (response["status"], evidence_of(response, kind)))
             else:
                 failures[route].add(reason)
 
@@ -431,10 +492,18 @@ def fuzz_structured_har(data):
     if page_status is not None:
         page_rule["expected_status"] = page_status
     observations, diagnostics = evaluate_har(raw, rules, list(counts))
-    assert observations == [
-        {"route_id": route, "response_status": status, "in_scope": True, "response_verified": True}
-        for route, status in first_verified.items()
-    ]
+    # An exchange that reached the origin wins; otherwise the first verified copy counts.
+    expected_observations = []
+    for route in first_verified:
+        if route in first_origin:
+            status, kind = first_origin[route], "origin"
+        else:
+            status, kind = first_copy[route]
+        row = {"route_id": route, "response_status": status, "in_scope": True, "response_verified": True}
+        if kind != "origin":
+            row["evidence_source"] = kind
+        expected_observations.append(row)
+    assert observations == expected_observations, (observations, expected_observations)
     expected = []
     for route, count in counts.items():
         if route in first_verified:
@@ -444,7 +513,10 @@ def fuzz_structured_har(data):
             reasons = sorted(failures[route])
         else:
             status, reasons = "request_not_seen", []
-        expected.append({"route_id": route, "status": status, "observations": count, "reasons": reasons})
+        row = {"route_id": route, "status": status, "observations": count, "reasons": reasons}
+        if route in first_verified and route not in first_origin:
+            row["evidence"] = first_copy[route][1]
+        expected.append(row)
     assert diagnostics == expected
 
 

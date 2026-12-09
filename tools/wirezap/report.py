@@ -41,7 +41,11 @@ def _check_reasons(record, field, *, confirmed):
 
 
 def coverage_counts(coverage):
-    """Select and validate the three coverage fields used in public output."""
+    """Select and validate the coverage fields used in public output.
+
+    ``reached_from_copies`` appears only when some reached routes were verified
+    by nothing but a reused or cached copy of a response.
+    """
     if type(coverage) is not dict:
         raise ValueError("coverage must be an object")
     status = _choice(coverage.get("status"), _COVERAGE_STATES, "coverage status")
@@ -51,7 +55,13 @@ def coverage_counts(coverage):
         status == "complete" and (expected == 0 or reached != expected)
     ):
         raise ValueError("coverage status contradicts its route counts")
-    return {"status": status, "expected": expected, "reached": reached}
+    counts = {"status": status, "expected": expected, "reached": reached}
+    if "reached_from_copies" in coverage:
+        copies = _number(coverage["reached_from_copies"], "reached from copies count", minimum=1)
+        if copies > reached:
+            raise ValueError("coverage counts more copied routes than reached routes")
+        counts["reached_from_copies"] = copies
+    return counts
 
 
 def validate_rule_id(value):
