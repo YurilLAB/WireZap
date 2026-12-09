@@ -86,7 +86,12 @@ import org.zaproxy.zap.utils.Stats;
  *       request again, to reset or read the page, rather than a page sending it ({@code
  *       Sec-Fetch-Site} absent or {@code none}), and the response is not older than the time the
  *       target was seen to keep it unchanged. So a link a crawler clicks, or a request a page
- *       makes, always reaches the target, unless the target allowed its response to be reused.
+ *       makes, always reaches the target, unless the target allowed its response to be reused. One
+ *       exception, if {@link #BROWSER_READS_KEY} is {@code true}: within {@value
+ *       #READ_AFTER_DOCUMENT_MILLIS} milliseconds of a browser spider receiving a page for a
+ *       document request, a read of the same page that the browser itself starts ({@code
+ *       Sec-Fetch-Site: none} and {@code Sec-Fetch-Dest: empty}), as a browser extension does to
+ *       analyse the page's source, gets the response the browser received.
  *   <li>A response that differs from the stored one marks that request as changing for the rest of
  *       the session and removes every entry for the host.
  *   <li>Nothing that can change the target's state happened since the request was sent: a request
@@ -117,11 +122,23 @@ public final class CrawlResponseReuse {
      */
     public static final String UNCACHEABLE_KEY = "wirezap.crawl.reuse.uncacheable";
 
+    /**
+     * The configuration key that, when {@code true}, answers a browser's own read of a page it has
+     * just loaded with the response to that load. Off by default.
+     */
+    public static final String BROWSER_READS_KEY = "wirezap.crawl.reuse.browserReads";
+
     /** The default longest reuse, in seconds. */
     public static final int DEFAULT_MAX_AGE_SECONDS = 60;
 
     /** How many times a response is reused before the target is asked for it again. */
     public static final int SERVES_BEFORE_CONFIRMATION = 3;
+
+    /**
+     * How long after a browser spider received a page for a document request its browser's own read
+     * of the page, such as a browser extension reading the source, gets that response.
+     */
+    public static final long READ_AFTER_DOCUMENT_MILLIS = 1000;
 
     static final String STATS_SERVED = "stats.wirezap.crawl.reuse.served";
     static final String STATS_STORED = "stats.wirezap.crawl.reuse.stored";
@@ -185,11 +202,13 @@ public final class CrawlResponseReuse {
                     System::currentTimeMillis,
                     CrawlResponseReuse::configuredMaxAge,
                     CrawlResponseReuse::configuredUncacheable,
+                    CrawlResponseReuse::configuredBrowserReads,
                     CrawlResponseReuse::currentSession);
 
     private final LongSupplier clock;
     private final IntSupplier maxAge;
     private final BooleanSupplier uncacheable;
+    private final BooleanSupplier browserReads;
     private final Supplier<Object> session;
 
     /** The entries by request key, the least recently stored first. */
@@ -215,10 +234,12 @@ public final class CrawlResponseReuse {
             LongSupplier clock,
             IntSupplier maxAge,
             BooleanSupplier uncacheable,
+            BooleanSupplier browserReads,
             Supplier<Object> session) {
         this.clock = clock;
         this.maxAge = maxAge;
         this.uncacheable = uncacheable;
+        this.browserReads = browserReads;
         this.session = session;
     }
 
@@ -286,6 +307,11 @@ public final class CrawlResponseReuse {
         boolean pageInitiated =
                 fields.getOrDefault("sec-fetch-site", List.of()).stream()
                         .anyMatch(value -> !"none".equalsIgnoreCase(value));
+        // The browser itself reads the page, without loading it, as an extension does.
+        boolean browserRead =
+                browserReads.getAsBoolean()
+                        && hasOnly(fields, "sec-fetch-site", "none")
+                        && hasOnly(fields, "sec-fetch-dest", "empty");
         synchronized (this) {
             checkSession();
             if (liveHosts.containsKey(host) || changingKeys.containsKey(digest)) {
@@ -300,6 +326,7 @@ public final class CrawlResponseReuse {
                     servable,
                     document,
                     pageInitiated,
+                    browserRead,
                     generation,
                     hostGenerations.getOrDefault(host, 0L));
         }
@@ -348,6 +375,7 @@ public final class CrawlResponseReuse {
             if (variants == null
                     || variants.stream().noneMatch(stored -> stored == entry)
                     || expired(entry, now)
+                    || !entry.confirmed && !readable(entry, now)
                     || entry.serves >= SERVES_BEFORE_CONFIRMATION) {
                 return -1;
             }
@@ -515,6 +543,12 @@ public final class CrawlResponseReuse {
         return directives.containsKey("no-cache")
                 || "0".equals(directives.get("max-age"))
                 || hasPragmaNoCache(header);
+    }
+
+    /** Whether the request has the field, and every value of it is the given one. */
+    private static boolean hasOnly(Map<String, List<String>> fields, String name, String value) {
+        List<String> values = fields.getOrDefault(name, List.of());
+        return !values.isEmpty() && values.stream().allMatch(value::equalsIgnoreCase);
     }
 
     private static boolean hasPragmaNoCache(HttpHeader header) {
@@ -789,12 +823,18 @@ public final class CrawlResponseReuse {
                 Math.min(maxAge.getAsInt() * 1000L, entry.lifetimeMillis)
                         - (now - entry.receivedAt);
         if (!entry.lifetimeGiven) {
+            // A response read after its document load was received once, so this is zero.
             remaining =
                     Math.min(
                             remaining,
                             (entry.receivedAt - entry.stableSince) - (now - entry.receivedAt));
         }
         return Math.max(0, remaining);
+    }
+
+    /** Whether the browser's own read of a page may still get the response to its load. */
+    private static boolean readable(Entry entry, long now) {
+        return now - entry.receivedAt <= READ_AFTER_DOCUMENT_MILLIS;
     }
 
     private boolean expired(Entry entry, long now) {
@@ -819,10 +859,13 @@ public final class CrawlResponseReuse {
     private Entry servableEntry(Request request, long now) {
         Entry entry = matchingEntry(request, now);
         if (entry == null
-                || !entry.confirmed
                 || entry.serves >= SERVES_BEFORE_CONFIRMATION
                 || request.document && !entry.document) {
             return null;
+        }
+        if (!entry.confirmed) {
+            // The browser reading the page it has just loaded gets what it rendered.
+            return request.browserRead && entry.document && readable(entry, now) ? entry : null;
         }
         if (!entry.lifetimeGiven
                 && (request.pageInitiated
@@ -923,6 +966,16 @@ public final class CrawlResponseReuse {
             return config != null && config.getBoolean(UNCACHEABLE_KEY, false);
         } catch (RuntimeException e) {
             LOGGER.warn("Unreadable {}, reusing only responses that allow it.", UNCACHEABLE_KEY);
+            return false;
+        }
+    }
+
+    private static boolean configuredBrowserReads() {
+        try {
+            FileConfiguration config = configuration();
+            return config != null && config.getBoolean(BROWSER_READS_KEY, false);
+        } catch (RuntimeException e) {
+            LOGGER.warn("Unreadable {}, sending the browser's reads.", BROWSER_READS_KEY);
             return false;
         }
     }
@@ -1030,6 +1083,7 @@ public final class CrawlResponseReuse {
         private final boolean servable;
         private final boolean document;
         private final boolean pageInitiated;
+        private final boolean browserRead;
         private final long generation;
         private final long hostGeneration;
 
@@ -1042,6 +1096,7 @@ public final class CrawlResponseReuse {
                 boolean servable,
                 boolean document,
                 boolean pageInitiated,
+                boolean browserRead,
                 long generation,
                 long hostGeneration) {
             this.key = key;
@@ -1052,6 +1107,7 @@ public final class CrawlResponseReuse {
             this.servable = servable;
             this.document = document;
             this.pageInitiated = pageInitiated;
+            this.browserRead = browserRead;
             this.generation = generation;
             this.hostGeneration = hostGeneration;
         }

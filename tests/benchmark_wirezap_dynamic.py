@@ -21,7 +21,7 @@ from statistics import mean
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from evidence_wirezap_site_pair import EvidenceError, _response_body, reused_copy
+from evidence_wirezap_site_pair import EvidenceError, _field, _response_body, reused_copy
 from fixture_wirezap_dynamic import REACHABLE, SIDE_EFFECTS, dynamic_site, route
 from fixture_wirezap_ledger import Routes, stamp
 from live_wirezap_spider_discovery import (
@@ -39,6 +39,8 @@ MODES = {
 }
 # A change this close to the request may have raced it.
 GRACE_SECONDS = 0.25
+# The browser's own read of a page it loaded this long ago may get the response that load received.
+READ_AFTER_LOAD_MILLIS = 1000
 # Statuses a site sends for a form it refuses: a missing or old CSRF token or one-time value.
 REFUSED_FORM = frozenset({400, 403})
 DYNAMIC = Routes(route, REACHABLE, SIDE_EFFECTS, lambda name, body: name == "members" and b"/members/cart" in body)
@@ -59,11 +61,35 @@ def _time(entry):
     return datetime.fromisoformat(entry["startedDateTime"].replace("Z", "+00:00")).timestamp()
 
 
+def _browser_read(headers):
+    """Tell whether the browser itself read a page, as an extension does, rather than loading it."""
+    fields = har_headers(headers)
+    return _field(fields, "sec-fetch-site") == ["none"] and _field(fields, "sec-fetch-dest") == ["empty"]
+
+
+def _read_after_load(read, origin):
+    """Tell whether a copy of a page answered the browser's read of the response its own load received.
+
+    The last exchange for the URL that reached the site before the read must be a document load,
+    at most ``READ_AFTER_LOAD_MILLIS`` earlier, with the same body. Such a copy repeats no action.
+    HAR times have millisecond precision, so the gap is compared in whole milliseconds.
+    """
+    when, url, body = read
+    earlier = [exchange for exchange in origin.get(url, ()) if exchange[0] <= when]
+    if not earlier:
+        return False
+    loaded, document, loaded_body = max(earlier, key=lambda exchange: exchange[0])
+    return document and round((when - loaded) * 1000) <= READ_AFTER_LOAD_MILLIS and loaded_body == body
+
+
 def grade(entries, site, arrivals, routes=DYNAMIC):
     """Grade an exported capture against what the site served and when its state changed."""
     base = urlsplit(site.base)
     reached, copies, other_copies, stale, mismatched, side_effects = set(), 0, 0, [], 0, Counter()
     signed_in = 0
+    # Exchanges with the site by URL, and copies of pages whose request changes the site that the
+    # browser asked for as a read of a page.
+    origin, side_effect_reads = {}, []
     for entry in entries:
         request, response = entry["request"], entry["response"]
         url = urlsplit(request["url"])
@@ -90,10 +116,15 @@ def grade(entries, site, arrivals, routes=DYNAMIC):
         key, shown = state
         current, since = site.version_at(key, when)
         late = shown < current and when - since > GRACE_SECONDS
+        if not copy:
+            origin.setdefault(request["url"], []).append((when, _field(har_headers(request), "sec-fetch-dest")
+                                                          == ["document"], body))
         if copy:
             copies += 1
             if name in routes.side_effects:
                 side_effects[name] += 1
+                if _browser_read(request):
+                    side_effect_reads.append((name, (when, request["url"], body)))
             if late:
                 stale.append({"route": name, "shown": shown, "current": current,
                               "seconds": round(when - since, 3)})
@@ -117,6 +148,9 @@ def grade(entries, site, arrivals, routes=DYNAMIC):
         "max_stale_seconds": max((s["seconds"] for s in stale), default=0),
         "stale": stale,
         "side_effect_copies": dict(sorted(side_effects.items())),
+        # Of those, the copies that answered the browser's read of the page its load had just received.
+        "side_effect_reads_after_load": dict(sorted(Counter(
+            name for name, read in side_effect_reads if _read_after_load(read, origin)).items())),
         "origin_mismatches": mismatched,
         "pages": len(reached & routes.reachable),
         "missing": sorted(routes.reachable - reached),
@@ -167,6 +201,7 @@ def summarize(rows):
             "pages_range": [min(r["pages"] for r in runs), max(r["pages"] for r in runs)],
             "stale_copies": sum(r["stale_copies"] for r in runs),
             "side_effect_copies": sum(sum(r["side_effect_copies"].values()) for r in runs),
+            "side_effect_reads_after_load": sum(sum(r["side_effect_reads_after_load"].values()) for r in runs),
             "origin_mismatches": sum(r["origin_mismatches"] for r in runs),
         })
     return summary

@@ -29,14 +29,20 @@ def fetch(client, site, path, data=None):
         return error.code, error.headers, error.read()
 
 
-def entry(site, path, body, *, when, age=None, status=200, base=None):
+# Fetch Metadata of a browser loading a page and of the browser itself reading one, as an extension does.
+LOAD = (("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document"))
+READ = (("Sec-Fetch-Site", "none"), ("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty"))
+
+
+def entry(site, path, body, *, when, age=None, status=200, base=None, fetch_metadata=()):
     headers = [{"name": "Content-Type", "value": "text/html; charset=utf-8"}]
     if age is not None:
         headers.append({"name": "Age", "value": str(age)})
     started = datetime.fromtimestamp(when, timezone.utc).isoformat(timespec="milliseconds")
     return {
         "startedDateTime": started,
-        "request": {"method": "GET", "url": (base or site.base) + path, "headers": []},
+        "request": {"method": "GET", "url": (base or site.base) + path,
+                    "headers": [{"name": name, "value": value} for name, value in fetch_metadata]},
         "response": {"status": status, "headers": headers,
                      "content": {"size": len(body), "text": base64.b64encode(body).decode(), "encoding": "base64"}},
     }
@@ -146,6 +152,71 @@ class GradeTest(unittest.TestCase):
             self.assertEqual(graded["pages"], 5)
             self.assertEqual(graded["signed_in_pages"], 1)
             self.assertIn("about", graded["missing"])
+
+    def test_tells_the_browsers_read_after_its_own_load_from_other_copies_of_side_effects(self):
+        with dynamic_site(rotate=3600) as site:
+            client = opener()
+            fetch(client, site, "/")
+            fetch(client, site, "/members/sign-in")
+            first = fetch(client, site, "/members/cart/add?item=1")[2]
+            second = fetch(client, site, "/members/cart/add?item=1")[2]
+            self.assertNotEqual(stamp(first), stamp(second))
+            now = time.time()
+            path = "/members/cart/add?item=1"
+
+            def graded(*entries):
+                result = benchmark.grade(list(entries), site, site.arrivals())
+                self.assertEqual(result["stale_copies"], 0)
+                return result["side_effect_copies"], result["side_effect_reads_after_load"]
+
+            load = entry(site, path, second, when=now, fetch_metadata=LOAD)
+            read = entry(site, path, second, when=now + 0.04, age=0, fetch_metadata=READ)
+            self.assertEqual(graded(load, read), ({"cart-add": 1}, {"cart-add": 1}))
+            # The order of the capture does not matter, only the times.
+            self.assertEqual(graded(read, load), ({"cart-add": 1}, {"cart-add": 1}))
+            at_the_limit = entry(site, path, second, when=now + benchmark.READ_AFTER_LOAD_MILLIS / 1000, age=1,
+                                 fetch_metadata=READ)
+            self.assertEqual(graded(load, at_the_limit), ({"cart-add": 1}, {"cart-add": 1}))
+            at_once = entry(site, path, second, when=now, age=0, fetch_metadata=READ)
+            self.assertEqual(graded(load, at_once), ({"cart-add": 1}, {"cart-add": 1}))
+            # Each read is checked against the last exchange that reached the site, not against a copy.
+            again = entry(site, path, second, when=now + 0.08, age=0, fetch_metadata=READ)
+            self.assertEqual(graded(load, read, again), ({"cart-add": 2}, {"cart-add": 2}))
+            for name, entries in (
+                ("too late", (load, entry(site, path, second, when=now + 1.001, age=1, fetch_metadata=READ))),
+                ("before the load", (load, entry(site, path, second, when=now - 0.04, age=0, fetch_metadata=READ))),
+                ("no load", (read,)),
+                ("load of another URL", (entry(site, "/members/cart/add?item=2", second, when=now,
+                                               fetch_metadata=LOAD), read)),
+                ("other body", (entry(site, path, first, when=now, fetch_metadata=LOAD), read)),
+                ("load without Fetch Metadata", (entry(site, path, second, when=now), read)),
+                ("read after a later fetch", (load, entry(site, path, second, when=now + 0.02, fetch_metadata=READ),
+                                              read)),
+                ("a click", (load, entry(site, path, second, when=now + 0.04, age=0, fetch_metadata=LOAD))),
+                ("a page's own fetch", (load, entry(site, path, second, when=now + 0.04, age=0, fetch_metadata=(
+                    ("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty"))))),
+                ("a typed URL", (load, entry(site, path, second, when=now + 0.04, age=0, fetch_metadata=(
+                    ("Sec-Fetch-Site", "none"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document"))))),
+                ("mixed fields", (load, entry(site, path, second, when=now + 0.04, age=0, fetch_metadata=READ + (
+                    ("Sec-Fetch-Site", "same-origin"),)))),
+            ):
+                with self.subTest(name):
+                    copies, reads = graded(*entries)
+                    self.assertEqual(reads, {})
+                    self.assertEqual(copies, {"cart-add": 1})
+            # A read of a page whose request changes nothing is not counted at all.
+            visit = fetch(client, site, "/visit")[2]
+            self.assertEqual(graded(entry(site, "/visit", visit, when=now, fetch_metadata=LOAD),
+                                    entry(site, "/visit", visit, when=now + 0.04, age=0, fetch_metadata=READ)),
+                             ({}, {}))
+
+    def test_summarizes_the_browsers_reads_after_its_own_load(self):
+        row = {"engine": "spiderClient", "mode": "default", "status": "measured", "origin_gets": 4,
+               "repeated_gets": 1, "reused_copies": 3, "pages": 2, "signed_in_pages": 1, "stale_copies": 0,
+               "side_effect_copies": {"cart-add": 2, "sign-in": 1}, "side_effect_reads_after_load": {"cart-add": 2},
+               "origin_mismatches": 0}
+        [summary] = benchmark.summarize([row, row])
+        self.assertEqual((summary["side_effect_copies"], summary["side_effect_reads_after_load"]), (6, 4))
 
     def test_counts_refused_forms_and_copies_of_files_it_does_not_track(self):
         with dynamic_site(rotate=3600) as site:

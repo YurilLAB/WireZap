@@ -72,6 +72,7 @@ class CrawlResponseReuseUnitTest {
     private AtomicLong clock;
     private AtomicInteger maxAge;
     private AtomicBoolean uncacheable;
+    private AtomicBoolean browserReads;
     private AtomicReference<Object> session;
     private CrawlResponseReuse reuse;
 
@@ -80,8 +81,11 @@ class CrawlResponseReuseUnitTest {
         clock = new AtomicLong(1_765_000_000_000L);
         maxAge = new AtomicInteger(60);
         uncacheable = new AtomicBoolean();
+        browserReads = new AtomicBoolean();
         session = new AtomicReference<>(new Object());
-        reuse = new CrawlResponseReuse(clock::get, maxAge::get, uncacheable::get, session::get);
+        reuse =
+                new CrawlResponseReuse(
+                        clock::get, maxAge::get, uncacheable::get, browserReads::get, session::get);
     }
 
     private static HttpMessage request(String method, String url, String... headers) {
@@ -442,6 +446,186 @@ class CrawlResponseReuseUnitTest {
         send(CLIENT, get(PAGE, "Sec-Fetch-Dest: empty", "Cache-Control: no-cache"), "page");
         assertThat(served(CLIENT, get(PAGE, "Sec-Fetch-Dest: document")), is(true));
         assertThat(reuse.size(), is(1));
+    }
+
+    private static final String[] LOAD = {
+        "Sec-Fetch-Site: none", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: document"
+    };
+    private static final String[] READ = {
+        "Sec-Fetch-Site: none", "Sec-Fetch-Mode: cors", "Sec-Fetch-Dest: empty"
+    };
+
+    @Test
+    void shouldLeaveTheBrowsersReadToTheTargetUnlessBrowserReadsAreOn() {
+        // Given
+        assertThat(send(CLIENT, get(PAGE, LOAD), "page"), is(true));
+        clock.addAndGet(150);
+        // When / Then
+        assertThat(select(CLIENT, get(PAGE, READ)), is(nullValue()));
+        assertThat(served(CLIENT, get(PAGE, READ)), is(false));
+        // The option is read for each request.
+        browserReads.set(true);
+        assertThat(served(CLIENT, get(PAGE, READ)), is(true));
+        browserReads.set(false);
+        assertThat(select(CLIENT, get(PAGE, READ)), is(nullValue()));
+        assertThat(served(CLIENT, get(PAGE, READ)), is(false));
+    }
+
+    @Test
+    void shouldAnswerTheBrowsersOwnReadOfAPageItJustLoadedWithTheResponseItRendered() {
+        browserReads.set(true);
+        // Given
+        assertThat(send(CLIENT, get(PAGE, LOAD), "page"), is(true));
+        clock.addAndGet(150);
+        HttpMessage read = get(PAGE, READ);
+        // When
+        boolean served = served(CLIENT, read);
+        // Then
+        assertThat(served, is(true));
+        assertThat(read.getResponseBody().toString(), is("page"));
+        assertThat(read.getResponseHeader().getHeader("Age"), is("0"));
+        assertThat(
+                read.getResponseHeader().getHeaderValues("Cache-Status"),
+                contains("WireZap; hit; ttl=0"));
+        assertThat(read.isResponseFromTargetHost(), is(false));
+        // Up to the last moment of the window, and as often as any other response.
+        clock.addAndGet(CrawlResponseReuse.READ_AFTER_DOCUMENT_MILLIS - 150);
+        assertThat(served(CLIENT, get(PAGE, READ)), is(true));
+        assertThat(served(CLIENT, get(PAGE, READ)), is(true));
+        assertThat(select(CLIENT, get(PAGE, READ)), is(nullValue()));
+        assertThat(served(CLIENT, get(PAGE, READ)), is(false));
+    }
+
+    @Test
+    void shouldNotLetTheBrowserReadAPageOnceTheWindowAfterItsLoadHasPassed() {
+        browserReads.set(true);
+        send(CLIENT, get(PAGE, LOAD), "page");
+        clock.addAndGet(CrawlResponseReuse.READ_AFTER_DOCUMENT_MILLIS + 1);
+        // Not even chosen, so the sender's listeners are not told of a copy.
+        assertThat(select(CLIENT, get(PAGE, READ)), is(nullValue()));
+        assertThat(served(CLIENT, get(PAGE, READ)), is(false));
+    }
+
+    @Test
+    void shouldReadTheFetchMetadataOfTheBrowsersReadInAnyCase() {
+        browserReads.set(true);
+        send(CLIENT, get(PAGE, LOAD), "page");
+        assertThat(
+                served(CLIENT, get(PAGE, "Sec-Fetch-Site: None", "Sec-Fetch-Dest: Empty")),
+                is(true));
+    }
+
+    @Test
+    void shouldCheckTheReadWindowAgainWhenTheCopyIsApplied() {
+        browserReads.set(true);
+        // Given
+        send(CLIENT, get(PAGE, LOAD), "page");
+        clock.addAndGet(CrawlResponseReuse.READ_AFTER_DOCUMENT_MILLIS);
+        HttpMessage read = get(PAGE, READ);
+        CrawlResponseReuse.Copy copy = select(CLIENT, read);
+        assertThat(copy, is(notNullValue()));
+        // When the listeners take the rest of the window
+        clock.addAndGet(1);
+        // Then
+        assertThat(copy.applyTo(read), is(false));
+        assertThat(read.getResponseHeader().isEmpty(), is(true));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                // The crawler loads the page again: a document needs two identical responses.
+                "load again|Sec-Fetch-Site: none,Sec-Fetch-Mode: navigate,Sec-Fetch-Dest: document",
+                // A page's own request, or one without Fetch Metadata, as the Traditional Spider.
+                "page fetch|Sec-Fetch-Site: same-origin,Sec-Fetch-Mode: cors,Sec-Fetch-Dest: empty",
+                "no metadata|Accept: */*",
+                "no site|Sec-Fetch-Mode: cors,Sec-Fetch-Dest: empty",
+                "no destination|Sec-Fetch-Site: none,Sec-Fetch-Mode: cors",
+                // Something other than a read of the page.
+                "script|Sec-Fetch-Site: none,Sec-Fetch-Mode: no-cors,Sec-Fetch-Dest: script",
+                "frame|Sec-Fetch-Site: none,Sec-Fetch-Mode: navigate,Sec-Fetch-Dest: iframe",
+                "mixed site|Sec-Fetch-Site: none,Sec-Fetch-Site: same-origin,Sec-Fetch-Dest: empty",
+                "mixed destination|Sec-Fetch-Site: none,Sec-Fetch-Dest: empty,Sec-Fetch-Dest: image",
+            })
+    void shouldAnswerOnlyTheBrowsersOwnReadFromAFirstResponse(String name, String fields) {
+        browserReads.set(true);
+        // Given
+        send(CLIENT, get(PAGE, LOAD), "page");
+        clock.addAndGet(100);
+        // When / Then
+        assertThat(served(CLIENT, get(PAGE, fields.split(","))), is(false));
+        assertThat(served(CLIENT, get(PAGE, READ)), is(true));
+    }
+
+    @Test
+    void shouldNotLetTheBrowserReadAResponseThatNoDocumentRequestReceived() {
+        browserReads.set(true);
+        send(CLIENT, get(PAGE, READ), "page");
+        clock.addAndGet(100);
+        assertThat(served(CLIENT, get(PAGE, READ)), is(false));
+        send(
+                CLIENT,
+                get(OTHER_PAGE, "Sec-Fetch-Site: same-origin", "Sec-Fetch-Dest: document"),
+                "plan");
+        assertThat(served(CLIENT, get(OTHER_PAGE, READ)), is(true));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"no-store", "no-cache", "max-age=0", "private, no-cache"})
+    void shouldNotLetTheBrowserReadAResponseTheTargetForbadeReusing(String directives) {
+        browserReads.set(true);
+        // Given
+        send(CLIENT, get(PAGE, LOAD), "page", "Cache-Control: " + directives);
+        clock.addAndGet(100);
+        // When / Then
+        assertThat(served(CLIENT, get(PAGE, READ)), is(false));
+        // Unless asked to.
+        uncacheable.set(true);
+        send(CLIENT, get(OTHER_PAGE, LOAD), "plan", "Cache-Control: " + directives);
+        assertThat(served(CLIENT, get(OTHER_PAGE, READ)), is(true));
+    }
+
+    @Test
+    void shouldNotLetTheBrowserReadAPageAfterSomethingChangedTheTarget() {
+        browserReads.set(true);
+        // A form the page posts, or a cookie a response sets, removes the response it loaded.
+        send(CLIENT, get(PAGE, LOAD), "page");
+        send(CLIENT, request("POST", OTHER_PAGE), "posted");
+        assertThat(served(CLIENT, get(PAGE, READ)), is(false));
+        send(CLIENT, get(PAGE, LOAD), "page");
+        send(CLIENT, get(OTHER_PAGE, LOAD), "plan", "Set-Cookie: sid=1");
+        assertThat(served(CLIENT, get(PAGE, READ)), is(false));
+    }
+
+    @Test
+    void shouldStillAskTheTargetForTheNextLoadAfterTheBrowserReadThePage() {
+        browserReads.set(true);
+        // Given
+        send(CLIENT, get(PAGE, LOAD), "page");
+        clock.addAndGet(100);
+        assertThat(served(CLIENT, get(PAGE, READ)), is(true));
+        clock.addAndGet(5_000);
+        // When / Then
+        assertThat(send(CLIENT, get(PAGE, LOAD), "page"), is(true));
+        // The same response twice: confirmed for the 5.1 seconds the target kept it.
+        assertThat(served(CLIENT, get(PAGE, LOAD)), is(true));
+        // A changed one marks the request as changing, so neither is reused again.
+        assertThat(send(CLIENT, get(OTHER_PAGE, LOAD), "plan"), is(true));
+        clock.addAndGet(100);
+        assertThat(served(CLIENT, get(OTHER_PAGE, READ)), is(true));
+        assertThat(send(CLIENT, get(OTHER_PAGE, LOAD), "plan, updated"), is(true));
+        assertThat(served(CLIENT, get(OTHER_PAGE, READ)), is(false));
+    }
+
+    @Test
+    void shouldLetOnlyTheSpiderThatLoadedThePageReadIt() {
+        browserReads.set(true);
+        send(CLIENT, get(PAGE, LOAD), "page");
+        assertThat(served(HttpSender.AJAX_SPIDER_INITIATOR, get(PAGE, READ)), is(false));
+        assertThat(
+                served(CLIENT, get(PAGE, READ[0], READ[1], READ[2], "Cookie: sid=2")), is(false));
+        assertThat(served(CLIENT, get(PAGE, READ)), is(true));
     }
 
     @Test
@@ -1298,6 +1482,7 @@ class CrawlResponseReuseUnitTest {
                         clock::get,
                         maxAge::get,
                         uncacheable::get,
+                        browserReads::get,
                         () -> List.of(current, id.get()));
         learn(CLIENT, PAGE, "page");
         // When / Then

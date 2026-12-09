@@ -148,6 +148,7 @@ def summarize(rows):
             "pages_range": [min(r["pages"] for r in runs), max(r["pages"] for r in runs)],
             "stale_copies": sum(r["stale_copies"] for r in runs),
             "side_effect_copies": sum(sum(r["side_effect_copies"].values()) for r in runs),
+            "side_effect_reads_after_load": sum(sum(r["side_effect_reads_after_load"].values()) for r in runs),
             "origin_mismatches": sum(r["origin_mismatches"] for r in runs),
         })
     return summary
