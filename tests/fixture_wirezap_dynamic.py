@@ -99,6 +99,10 @@ class _Handler(BaseHTTPRequestHandler):
                 f"<body><h1>{escape(title)}</h1>{body}</body></html>").encode()
 
     def _reply(self, status, body, fields=(), sid=""):
+        # Record the arrival before answering, so a client that has its response also finds it in the log.
+        parts = urlsplit(self.path)
+        with self.server.lock:
+            self.server.log.append(Arrival(time.time(), self.command, parts.path, parts.query, sid, status))
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -107,9 +111,6 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
-        parts = urlsplit(self.path)
-        with self.server.lock:
-            self.server.log.append(Arrival(time.time(), self.command, parts.path, parts.query, sid, status))
 
     def do_GET(self):
         self._serve()
