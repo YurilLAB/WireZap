@@ -10,6 +10,7 @@ import re
 import runpy
 import signal
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -79,6 +80,53 @@ class MuseumBenchmarkTest(unittest.TestCase):
             visit(site, "museum", "/favicon.ico", headers={"Sec-Fetch-Mode": "no-cors"})
             self.assertEqual(benchmark.request_kinds(site.arrivals()),
                              {"navigate": 2, "cors": 1, "none": 1, "other": 1})
+
+    def test_gives_each_provider_the_chosen_number_of_minutes(self):
+        with museum_site(named_hosts=True) as site:
+            for engine in ("spider", "spiderClient", "spiderAjax"):
+                for minutes in (1, 3):
+                    with self.subTest(engine=engine, minutes=minutes):
+                        plan = benchmark._plan(site, engine, "both", Path("museum.har"), minutes=minutes)
+                        self.assertEqual(plan["jobs"][0]["parameters"]["maxDuration"], minutes)
+                        self.assertEqual(plan["jobs"][-1]["type"], "export")
+            self.assertEqual(benchmark._plan(site, "spiderClient", "both", Path("museum.har"))["jobs"][0]
+                             ["parameters"]["maxDuration"], 1)
+
+    def test_keeps_each_runs_capture_logs_and_arrivals_when_asked(self):
+        with museum_site(named_hosts=True) as site, TemporaryDirectory() as tmp:
+            visit(site, "museum", "/")
+            entries = [visit(site, "museum", "/visit")]
+            timeouts = []
+
+            def launch(plan, installation, browser, work, timeout, **kwargs):
+                timeouts.append(timeout)
+                Path(plan["jobs"][-1]["parameters"]["fileName"]).write_text(
+                    json.dumps({"log": {"version": "1.2", "entries": entries}}), encoding="utf-8")
+                (work / "profile").mkdir()
+                (work / "profile" / "zap.log").write_text("zap log\n", encoding="utf-8")
+                kwargs["stdout"].write(b"plan log\n")
+                return "finished", 0
+
+            keep = Path(tmp) / "kept"
+            with patch.object(benchmark, "museum_site", return_value=nullcontext(site)), \
+                    patch.object(benchmark, "launch_fixture_plan", side_effect=launch):
+                row = benchmark.measure(Path("installation"), Path("chrome"), "spiderClient", "both", False, True,
+                                        None, (), 1, keep, 3)
+                plain = benchmark.measure(Path("installation"), Path("chrome"), "spiderClient", "both", False,
+                                          True, None, ())
+            self.assertEqual(timeouts, [280, 160])
+            self.assertEqual((row["provider_budget_seconds"], plain["provider_budget_seconds"]), (180, 60))
+            self.assertNotIn("kept_as", plain)
+            stem = row["kept_as"]
+            self.assertRegex(stem, r"^spiderClient-[0-9]{8}T[0-9]{6}-[0-9]+$")
+            self.assertEqual(sorted(p.name for p in keep.iterdir()),
+                             sorted(stem + s for s in (".har", ".automation.log", ".zap.log", ".arrivals.json")))
+            self.assertEqual(json.loads((keep / (stem + ".har")).read_text())["log"]["entries"], entries)
+            self.assertEqual((keep / (stem + ".zap.log")).read_text(), "zap log\n")
+            self.assertEqual((keep / (stem + ".automation.log")).read_text(), "plan log\n")
+            kept = json.loads((keep / (stem + ".arrivals.json")).read_text())
+            self.assertEqual([(a["origin"], a["path"]) for a in kept], [("museum", "/"), ("museum", "/visit")])
+            self.assertEqual({a["receipt"] for a in kept}, {a.receipt for _, a in site.arrivals()})
 
     def test_records_browsers_time_and_request_kinds_for_each_run(self):
         with museum_site() as site:

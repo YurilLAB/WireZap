@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
 from tempfile import TemporaryDirectory
@@ -27,14 +28,15 @@ ENGINES = ("spider", "spiderClient", "spiderAjax")
 SCOPES = {"both": ("museum", "collection"), "museum-only": ("museum",)}
 
 
-def _plan(site, engine, scope, output, chrome=False, browsers=1):
+def _plan(site, engine, scope, output, chrome=False, browsers=1, minutes=1):
     # Only the museum entrance is a seed. An allowed catalogue origin is not a starting URL.
     context = {"name": "docs", "urls": [site.base],
                "includePaths": [re.escape(site.origins[o]) + r"(?:/.*)?" for o in SCOPES[scope]]}
+    job = fixture_spider_job(engine, site.base, native_ajax=engine == "spiderAjax", chrome=chrome, browsers=browsers)
+    job["parameters"]["maxDuration"] = minutes
     return {
         "env": {"contexts": [context], "parameters": {"failOnError": True}},
-        "jobs": [fixture_spider_job(engine, site.base, native_ajax=engine == "spiderAjax", chrome=chrome,
-                                    browsers=browsers),
+        "jobs": [job,
                  {"type": "export", "parameters": {"type": "har", "source": "all", "context": "docs",
                                                     "fileName": str(output)}}],
     }
@@ -162,8 +164,21 @@ def request_kinds(arrivals):
     return kinds
 
 
+def _keep_run(keep, engine, work, capture, arrivals):
+    """Copy a run's capture, logs and the site's arrivals to keep, and return the name they share."""
+    keep.mkdir(parents=True, exist_ok=True)
+    stem = f"{engine}-{time.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}"
+    for source, suffix in ((capture, ".har"), (work / "automation.log", ".automation.log"),
+                           (work / "profile" / "zap.log", ".zap.log")):
+        if source.is_file():
+            shutil.copyfile(source, keep / (stem + suffix))
+    (keep / (stem + ".arrivals.json")).write_text(json.dumps(
+        [{"origin": origin, **arrival._asdict()} for origin, arrival in arrivals]), encoding="utf-8")
+    return stem
+
+
 def measure(installation, browser, engine, scope, omit_link, chrome=False, cache_control="no-store", config=(),
-            browsers=1):
+            browsers=1, keep=None, minutes=1):
     with (museum_site(named_hosts=True, omit_object_link=omit_link, cache_control=cache_control) as site,
           TemporaryDirectory() as tmp):
         work = Path(tmp)
@@ -171,12 +186,14 @@ def measure(installation, browser, engine, scope, omit_link, chrome=False, cache
         started = time.monotonic()
         with (work / "automation.log").open("wb") as log:
             try:
-                stop, code = launch_fixture_plan(_plan(site, engine, scope, capture, chrome, browsers), installation,
-                                                 browser, work, 160, stdout=log, chrome=chrome, config=config)
+                stop, code = launch_fixture_plan(_plan(site, engine, scope, capture, chrome, browsers, minutes),
+                                                 installation, browser, work, 100 + 60 * minutes, stdout=log,
+                                                 chrome=chrome, config=config)
             except KeyboardInterrupt as interruption:
                 stop, code = ("terminated", 143) if interruption.args == (signal.SIGTERM,) else ("cancelled", 130)
         elapsed = round(time.monotonic() - started)
         arrivals = site.arrivals()
+        kept = None if keep is None else _keep_run(keep, engine, work, capture, arrivals)
         forbidden = HELD_OUT | ({"tide-block"} if omit_link else set())
         # Count boundary crossings and disconnected routes even after an interrupted run or filtered export.
         outside = sum(origin not in SCOPES[scope] for origin, _ in arrivals)
@@ -186,10 +203,12 @@ def measure(installation, browser, engine, scope, omit_link, chrome=False, cache
                "removed_object_link": omit_link, "elapsed_seconds": elapsed,
                "request_kinds": request_kinds(arrivals),
                "runner_stop": stop, "exit_code": code, "origin_requests": len(arrivals),
-               "provider_budget_seconds": 60, "provider_stop_reason": "unobserved",
+               "provider_budget_seconds": 60 * minutes, "provider_stop_reason": "unobserved",
                "out_of_scope_requests": outside, "control_hits": unexpected, "status": "incomplete"}
         if engine != "spider":
             row["client_browsers"] = browsers
+        if kept is not None:
+            row["kept_as"] = kept
         if stop != "finished" or code != 0:
             return {**row, "reason": "runner_incomplete"}
         try:
@@ -285,6 +304,9 @@ def main():
                         help="browsers for each browser spider (default 1)")
     parser.add_argument("--engines", default=",".join(ENGINES),
                         help="comma-separated providers to run; the team summary needs all three")
+    parser.add_argument("--minutes", type=int, choices=range(1, 11), default=1, metavar="1-10",
+                        help="longest run of each provider (default 1)")
+    parser.add_argument("--keep", type=Path, help="directory to keep each run's capture, logs and arrivals in")
     args = parser.parse_args()
     engines = tuple(args.engines.split(","))
     if not engines or len(set(engines)) != len(engines) or not set(engines) <= set(ENGINES):
@@ -302,7 +324,7 @@ def main():
         install = args.native_installation if engine == "spiderAjax" else args.installation
         row = measure(install.resolve(), args.firefox.resolve(), engine, args.scope, args.omit_object_link,
                       args.chrome, None if args.no_cache_control else "no-store", tuple(args.config),
-                      args.client_browsers)
+                      args.client_browsers, None if args.keep is None else args.keep.resolve(), args.minutes)
         rows.append(row)
         print(json.dumps(row, sort_keys=True), flush=True)
         if row["runner_stop"] in ("terminated", "cancelled"):
