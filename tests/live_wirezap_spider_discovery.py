@@ -358,10 +358,10 @@ def confirmed_client_alias(log, reason, code):
     return bool(warnings) and all(line == CLIENT_ALIAS_WARNING for line in warnings)
 
 
-def fixture_spider_job(engine, base, *, native_ajax, chrome=False):
+def fixture_spider_job(engine, base, *, native_ajax, chrome=False, browsers=1):
     params = {"url": base + "/", "context": "docs", "maxDuration": 1}
     if browser_job(engine):
-        params.update(browserId="chrome-headless" if chrome else "firefox-headless", numberOfBrowsers=1,
+        params.update(browserId="chrome-headless" if chrome else "firefox-headless", numberOfBrowsers=browsers,
                       scopeCheck="Strict")
         if not native_ajax:
             params["shutdownTime"] = 5
@@ -374,14 +374,14 @@ def fixture_spider_job(engine, base, *, native_ajax, chrome=False):
 
 
 def launch_fixture_plan(plan, installation, browser, work, timeout, *, stdout=None, stderr=None, chrome=False,
-                        config=()):
+                        config=(), env=None):
     """Run a plan with the given Firefox executable, or a Chrome one with chrome=True.
 
-    Each item of config is a further ``key=value`` option for ZAP.
+    Each item of config is a further ``key=value`` option for ZAP; env adds environment variables.
     """
     plan_file = work / "fixture.yaml"
     plan_file.write_text(json.dumps(plan))
-    env = {**os.environ, "SE_OFFLINE": "true"}
+    env = {**os.environ, "SE_OFFLINE": "true", **(env or {})}
     sandbox = []
     if chrome:
         # The bundled ChromeDriver must match the browser's major version.

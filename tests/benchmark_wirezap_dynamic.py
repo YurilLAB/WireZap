@@ -22,7 +22,8 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from evidence_wirezap_site_pair import EvidenceError, _response_body, reused_copy
-from fixture_wirezap_dynamic import REACHABLE, SIDE_EFFECTS, dynamic_site, route, stamp
+from fixture_wirezap_dynamic import REACHABLE, SIDE_EFFECTS, dynamic_site, route
+from fixture_wirezap_ledger import Routes, stamp
 from live_wirezap_spider_discovery import (
     fixture_spider_job, har_headers, launch_fixture_plan, terminate_run,
 )
@@ -38,6 +39,9 @@ MODES = {
 }
 # A change this close to the request may have raced it.
 GRACE_SECONDS = 0.25
+# Statuses a site sends for a form it refuses: a missing or old CSRF token or one-time value.
+REFUSED_FORM = frozenset({400, 403})
+DYNAMIC = Routes(route, REACHABLE, SIDE_EFFECTS, lambda name, body: name == "members" and b"/members/cart" in body)
 
 
 def plan(site, engine, output, chrome, minutes=1):
@@ -55,28 +59,32 @@ def _time(entry):
     return datetime.fromisoformat(entry["startedDateTime"].replace("Z", "+00:00")).timestamp()
 
 
-def grade(entries, site, arrivals):
+def grade(entries, site, arrivals, routes=DYNAMIC):
     """Grade an exported capture against what the site served and when its state changed."""
     base = urlsplit(site.base)
-    reached, copies, stale, mismatched, side_effects = set(), 0, [], 0, Counter()
+    reached, copies, other_copies, stale, mismatched, side_effects = set(), 0, 0, [], 0, Counter()
     signed_in = 0
     for entry in entries:
         request, response = entry["request"], entry["response"]
         url = urlsplit(request["url"])
         if (url.scheme, url.netloc) != (base.scheme, base.netloc):
             raise EvidenceError("out_of_scope_entry")
-        name = route(url.path)
+        name = routes.route(url.path)
         copy = reused_copy(har_headers(response))
-        if response["status"] != 200 or name is None:
+        if response["status"] != 200:
             if copy:
                 raise EvidenceError("copy_of_other_response")
+            continue
+        if name is None:
+            # A script, style sheet or other file the grader does not track.
+            other_copies += bool(copy)
             continue
         body = _response_body(response)
         state = stamp(body)
         if state is None:
             raise EvidenceError("page_without_state")
         reached.add(name)
-        if name == "members" and b"/members/cart" in body:
+        if routes.signed_in(name, body):
             signed_in += 1
         when = _time(entry)
         key, shown = state
@@ -84,7 +92,7 @@ def grade(entries, site, arrivals):
         late = shown < current and when - since > GRACE_SECONDS
         if copy:
             copies += 1
-            if name in SIDE_EFFECTS:
+            if name in routes.side_effects:
                 side_effects[name] += 1
             if late:
                 stale.append({"route": name, "shown": shown, "current": current,
@@ -101,15 +109,17 @@ def grade(entries, site, arrivals):
     return {
         "origin_gets": len(gets),
         "repeated_gets": repeated,
-        "unsafe_requests": sum(a.method != "GET" for a in arrivals),
+        "unsafe_requests": sum(a.method not in ("GET", "HEAD") for a in arrivals),
+        "refused_forms": sum(a.method == "POST" and a.status in REFUSED_FORM for a in arrivals),
         "reused_copies": copies,
+        "other_copies": other_copies,
         "stale_copies": len(stale),
         "max_stale_seconds": max((s["seconds"] for s in stale), default=0),
         "stale": stale,
         "side_effect_copies": dict(sorted(side_effects.items())),
         "origin_mismatches": mismatched,
-        "pages": len(reached & REACHABLE),
-        "missing": sorted(REACHABLE - reached),
+        "pages": len(reached & routes.reachable),
+        "missing": sorted(routes.reachable - reached),
         "signed_in_pages": signed_in,
     }
 

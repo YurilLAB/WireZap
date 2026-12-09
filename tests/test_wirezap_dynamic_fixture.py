@@ -13,7 +13,7 @@ import urllib.request
 
 import benchmark_wirezap_dynamic as benchmark
 from evidence_wirezap_site_pair import EvidenceError
-from fixture_wirezap_dynamic import REACHABLE, dynamic_site, route, stamp
+from fixture_wirezap_dynamic import REACHABLE, Arrival, dynamic_site, route, stamp
 
 
 def opener():
@@ -146,6 +146,26 @@ class GradeTest(unittest.TestCase):
             self.assertEqual(graded["pages"], 5)
             self.assertEqual(graded["signed_in_pages"], 1)
             self.assertIn("about", graded["missing"])
+
+    def test_counts_refused_forms_and_copies_of_files_it_does_not_track(self):
+        with dynamic_site(rotate=3600) as site:
+            client = opener()
+            fetch(client, site, "/")
+            fetch(client, site, "/members/sign-in")
+            fetch(client, site, "/members/cart/clear", data=b"x=1")
+            fetch(opener(), site, "/members/cart/clear", data=b"x=1")
+            now = time.time()
+            # The site refused the second form (405), which is not a CSRF refusal; a 400 or 403 is.
+            graded = benchmark.grade([entry(site, "/site.css", b"body{}", when=now, age=3)], site, site.arrivals())
+            self.assertEqual((graded["refused_forms"], graded["unsafe_requests"]), (0, 2))
+            self.assertEqual((graded["other_copies"], graded["reused_copies"]), (1, 0))
+            arrivals = site.arrivals() + (
+                Arrival(now, "POST", "/members/cart/clear", "", "1", 403),
+                Arrival(now, "POST", "/board", "", "1", 400),
+                Arrival(now, "HEAD", "/visit", "", "1", 200),
+            )
+            graded = benchmark.grade([], site, arrivals)
+            self.assertEqual((graded["refused_forms"], graded["unsafe_requests"]), (2, 4))
 
     def test_refuses_captures_it_cannot_grade(self):
         with dynamic_site(rotate=3600) as site:
