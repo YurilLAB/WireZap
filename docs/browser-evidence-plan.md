@@ -14,6 +14,7 @@ WireZap can now summarize a private recording of which screens a particular brow
 - [Signing in during a Traditional Spider crawl](#signing-in-during-a-traditional-spider-crawl)
 - [Seeded detection corpus](#seeded-detection-corpus)
 - [Stock ZAP and WireZap on the corpus](#stock-zap-and-wirezap-on-the-corpus)
+- [Site editions for regression checks](#site-editions-for-regression-checks)
 - [Larger workloads](#larger-workloads)
 - [Starting active scan work without waiting](#starting-active-scan-work-without-waiting)
 - [Load on the site and sites that throttle the scan](#load-on-the-site-and-sites-that-throttle-the-scan)
@@ -491,6 +492,111 @@ WireZap's server scans took 27 seconds longer and sent 55% more requests. Its sc
 unshare --net -- python3 tests/with_loopback_only.py --inside "$(readlink /proc/self/ns/net)"     python3 tests/benchmark_wirezap_stock_comparison.py measure <stock> <wirezap> <firefox> rows.jsonl     --edition server --edition browser --repeats 2
 python3 tests/benchmark_wirezap_stock_comparison.py summarize rows.jsonl
 ```
+
+### Site editions for regression checks
+
+One fixed site shows how a crawler or a scan does today, but a later change can lose a page that only one mechanism reaches, or start requesting URLs that do not exist, and the totals barely move. The museum and the clinic therefore come in editions, each with an oracle of what a visitor can reach or what is seeded, and CI fails when a run falls short of the recorded baseline.
+
+#### Museum editions
+
+Every edition serves the [museum](#museum-coverage-and-shared-session-history) and adds one theme. The classic edition is the museum as it is; the older museum benchmarks keep using the museum fixture itself.
+
+| Edition | What it adds | Pages to reach | Controls |
+| --- | --- | ---: | ---: |
+| Classic | Nothing: 16 public pages on two origins | 16 | 1 |
+| Expanded | 25 pages and files, each found another way: a shop; news with a second page (`?page=2`) and an RSS feed that lists a story nothing else links; a GET search form whose results link a page; an old address that answers 301; a page that refreshes to another; a frame; a list a button loads as JSON; a link a script adds after 1.5 seconds; a link inside an HTML comment; `robots.txt`, with a disallowed folder and the sitemap's address; a sitemap that lists a page nothing else links; an object index and a PDF record on the catalogue origin | 41 | 1 |
+| Members | A Friends area with light security. The sign-in form's CSRF token must match an `HttpOnly`, `SameSite=Strict` cookie; a sign-in sets an `HttpOnly`, `SameSite=Lax` session cookie; four members' pages send visitors without a session to the form; each members' page links to a sign-out; ten failed sign-ins in a minute lock the form for a minute (429 with `Retry-After`); every response adds `Permissions-Policy` and `Cross-Origin-Opener-Policy` to the museum's CSP, `X-Frame-Options`, `nosniff` and `Referrer-Policy` | 18 signed out, 22 signed in | 1 |
+| Traps | An endless calendar (each month links the months either side); soft 404 pages under `/archive/` that each link a deeper copy; a printable guide whose link carries a new token on every visit; a link to a ferry origin outside the scan; `tel:`, `mailto:`, `javascript:`, `data:`, fragment, empty, padded and protocol-relative links; a script that builds `'/api/v1/exhibits/' + id`; a `data-template="/visit/{slug}"` attribute; and a retired catalogue that only a sentence names, which counts as a page to reach | 21 | 1 |
+
+The oracle names each page and how a visitor finds it. It is never served. A reference crawler in the tests follows every mechanism the editions use, including paths written in a page's text, and reaches exactly the pages to reach, signed in and out, and no control. A second crawler with another HTML parser (lxml), where it is installed, checks that each page is reached by the mechanism the oracle names, that no response names a control, that the catalogue is named only in a sentence, and that every script the crawl relies on is allowed by its page's Content Security Policy. Pages that take no query answer any query with 404, and the site answers every HTTP method itself, so each request leaves a receipt and no unbounded family of pages escapes the counts. [Site](../tests/fixture_wirezap_museum_editions.py), [tests](../tests/test_wirezap_museum_editions.py)
+
+A run crawls one edition with one spider and exports the session as HAR, and is graded as the museum benchmark grades it: every exchange the site answered must be in the export with its receipt, status, body and Fetch Metadata, and a page counts when the export holds its 200 response with the edition's exact body (pages whose body changes on each visit, such as the sign-in form, skip the body check). The export may also hold the folder entries ZAP adds to its Sites tree above every response, whatever its status; they are accepted and never credited. One exception: when a response shows ZAP it is signed out, ZAP signs in again, resends the request and keeps only the resent exchange, so a signed-in run's export may lack the sign-in form and the members' redirects to it; the row counts those as re-authentications. Whatever the export holds, the row also records what the site saw: control pages requested, requests outside the two origins, requests to the sign-out link the scan excludes, every URL that does not exist (404s, except the browser's own `/favicon.ico`), requests in each trap, sign-ins and lockouts. [Runner](../tests/benchmark_wirezap_crawl_editions.py)
+
+A signed-in run signs in as the Friends member and excludes the sign-out link from the context, as a careful user would. The Traditional Spider signs in with a form user: ZAP fetches the form, puts its CSRF token in place of the placeholder in the request body and keeps the cookie. The browser spiders sign in with browser-based authentication. They have to: the Client Spider (client add-on 0.35.0) gives a context user to its browser's requests only when no authentication handler is installed, and WireZap bundles the authentication helper, whose handler signs the browser in only for a browser-based method. With a form user the Client Spider crawled the members' area signed out and reached none of its four pages; with browser-based authentication it reached all 22.
+
+Three runs of each edition and spider on 9 December 2026 (Linux package from `0ebf1dc`, Chrome for Testing 158, five-minute spiders, loopback only) gave the same pages every time except where a spider ran out of time. Every row was graded again from its kept export on 10 December, after the changes above; the site had served the same bytes to every request the runs made, and only the traps rows changed, by counting the catalogue as a page none of them reached. [Recorded runs](benchmarks/crawl-editions-chrome-2026-12-09.jsonl)
+
+| Edition | Spider | Pages reached | Never reached | URLs that do not exist | Trap requests | Requests at the site | Job seconds |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Classic | Traditional | 15, 15, 15 of 16 | river-signals | `/robots.txt`, `/sitemap.xml` | | 19, 19, 19 | under 1 |
+| Classic | Client | 16, 16, 16 of 16 | none | none | | 51, 51, 50 | 69, 69, 63 |
+| Expanded | Traditional | 36, 36, 36 of 41 | the JSON list and the page it links, the delayed link, river-signals, the PDF | none | | 39, 39, 39 | under 1 |
+| Expanded | Client | 35, 35, 35 of 41 | `robots.txt`, the sitemap, the two pages only they name, the comment's page, the feed's story | none | | 128, 128, 132 | 139, 133, 134 |
+| Members | Traditional | 17, 17, 17 of 18 | river-signals | `/robots.txt`, `/sitemap.xml` | | 23, 23, 23 | under 1 |
+| Members, signed in | Traditional | 21, 21, 21 of 22 | river-signals | `/robots.txt`, `/sitemap.xml` | | 34, 34, 34 | under 1 |
+| Members | Client | 18, 18, 18 of 18 | none | none | | 80, 73, 73 | 87, 80, 80 |
+| Members, signed in | Client | 22, 22, 22 of 22 | none | `/friends` | | 79, 90, 79 | 96, 106, 97 |
+| Traps | Traditional | 19, 19, 19 of 21 | river-signals, the retired catalogue | `/exhibitions/1998-catalogue.`, `/robots.txt`, `/sitemap.xml` | calendar 8; soft 404 4; tokens 4 (each run) | 39, 39, 39 | under 1 |
+| Traps | Client | 17, 17, 16 of 21 | the retired catalogue, the printable guide, river-signals | none | calendar 71, 69, 70; soft 404 6; tokens 0 | 139, 136, 137 | 302, 301, 302 |
+
+No run requested a control page, left the scan's origins, requested the excluded sign-out link or locked the sign-in form. What the editions show:
+
+- The two spiders find different things. The Traditional Spider reads `robots.txt`, the sitemap, HTML comments and the RSS feed, which the Client Spider never looks at; the Client Spider runs scripts, so it alone reaches the JSON list, the delayed link and the button-made trail. Together they reached all 41 pages of the expanded edition. The Traditional Spider never asked for the PDF: it is six links from the start and the Spider stops at a depth of five.
+- The Traditional Spider reads paths out of prose but keeps the full stop: from a sentence on the contact page it requested `/exhibitions/1998-catalogue.`, a URL that does not exist, and so missed the retired catalogue. The first version of this edition counted the catalogue as a control that no crawler should request. Finding pages a site names only in its text is what a security crawler is for, though, and a crawler that trimmed the full stop would have failed the check for doing better, so the catalogue is now a page to reach.
+- The Client Spider does not stop in the endless calendar. Its depth limit is five, yet it visited 25 months, 12 either side of the linked one, loading most twice, and stopped at its five-minute limit each time, having missed the printable guide, river-signals and one or two catalogue pages that differed from run to run. The Traditional Spider stopped after 8 calendar requests, 4 soft 404s and 4 token links. Neither followed the `tel:`, `mailto:`, `javascript:`, `data:` or protocol-relative links, nor the path a script builds or the template attribute.
+- Signed in with browser-based authentication, the Client Spider asked once for `/friends`, the folder above the sign-in form, which does not exist.
+- The Traditional Spider signed in up to three times a run: each time it fetched the sign-in form as the member, the form showed ZAP it was signed out, so ZAP signed in again. ZAP sometimes keeps those sign-in exchanges twice, under two history types, in the export; the grader takes an exact copy as one exchange.
+
+#### Clinic editions
+
+The [clinic](#vulnerability-findings) has larger editions too: a health centre with services, doctors, news, leaflets, a link checker, a redirect, a JSON API and a patient portal behind a sign-in, 31 pages. The light security is the same in every edition: security headers on every page, a sign-in form and POST forms whose CSRF token must match a cookie, an `HttpOnly`, `SameSite=Lax` session cookie, portal pages that send visitors without a session to the form, and a sign-out link.
+
+| Edition | Seeded issues | What else |
+| --- | ---: | --- |
+| Practice | 19: 11 for passive rules (the classic nine, a second cookie without `HttpOnly` in the portal, and `Access-Control-Allow-Origin: *` on the JSON opening times), 7 for active rules (reflected XSS and SQL injection in public pages and in the portal, path traversal, command injection, an open redirect) and a DOM sink for PTK on a page only a script's button opens. Three are in the portal, so a scan finds them only when it signs in | 16 pages without an issue |
+| Patched | None: the same pages, links and forms with every issue fixed | Any alert of a scored rule is a false positive |
+| Lookalikes | None: the patched centre and a staff blog of eight decoys | Pages that quote a password file or an SQL error, name old server versions in their text, show a version number shaped like a private address, echo input escaped in HTML and in a script, show a redirect target without redirecting, and delete a cookie |
+
+A scan signs in to the portal as the patient with a form user, excludes the sign-out link, crawls with the Traditional Spider as the patient and with the Client Spider signed out (it would need browser-based authentication, above, and PTK waits for that sign-in before it starts), waits for the passive scan, and runs the five active rules and PTK's rule as the patient. An alert scores as in the classic clinic, with two differences. The report uses the detection corpus's template, which lists every alert: the traditional templates show one alert reference's instances for every alert of a rule with the same name and risk (Reports 0.46.0), which hid an alert in the first baseline (below). And only PTK's DOM XSS modules score in the browser category: 200007, 210000, 210016, 210017 and 220000, from the add-on's own module map. PTK's other alerts, such as its note that a path is named `/status`, are listed with the rules the clinic does not score. A DOM XSS alert on a page seeded with reflected XSS is listed as reclassified, since it names that issue as it runs in the browser. [Site](../tests/fixture_wirezap_clinic_editions.py), [scan and scoring](../tests/benchmark_wirezap_detection.py), [tests](../tests/test_wirezap_clinic_editions.py)
+
+A review of the editions on 10 December found faults in the site and the scoring as well as in the rules, and fixed them before the baseline was recorded again. The patched redirect still let a visitor off the site: browsers drop tabs and line breaks from a URL, so `/%09/evil.example/` led to `evil.example`, and in every edition a CR LF in the target added header fields of its own. The patched redirect now takes only a path on the site without control characters, and both editions percent-encode the target. A `Content-Length` of `²` and form values outside Latin-1 dropped the connection instead of answering. One lock serialised every SQL query, so a heavy query injected on one page delayed another, which a time-based rule would read as an injection there; each query now runs in its own database and stops after two seconds. The seeded link checker now runs a command split by unset shell variables (`cat$ab /etc/passwd`), as a shell does. A sign-out is logged as signed in, the state it arrived in. The first baseline had also hidden the path traversal alert on `/go` in practice and counted PTK's `/status` note and its address-shaped number on the release notes as browser findings.
+
+Three scans of each edition on 10 December 2026 (the same package and browser as the museum runs) gave the same detections and false positives each time. [Recorded scans](benchmarks/clinic-editions-chrome-2026-12-10.jsonl)
+
+| Edition | Seeded | Found | False positives | Requests at the site | Of them signed in | Seconds |
+| --- | ---: | ---: | --- | --- | --- | --- |
+| Practice | 19 | 19, 19, 19 | the path traversal rule on `/go` | 1,653, 1,661, 1,650 | 1,365, 1,375, 1,425 | 251, 237, 235 |
+| Patched | 0 | | the path traversal rule on `/go` | 1,770, 1,787, 1,773 | 1,546, 1,522, 1,481 | 238, 240, 236 |
+| Lookalikes | 0 | | the path traversal rule on `/go`; the private address rule on the release notes; PTK's DOM XSS module on the escaping page | 2,148, 2,150, 2,131 | 1,903, 1,881, 1,892 | 249, 249, 250 |
+
+Every seeded issue was found, the three in the portal through attacks sent with the patient's session: every portal page answered to a request without it was the redirect to the sign-in form. No alert was reclassified. The false positives are the rules':
+
+- The path traversal rule's fifth check (alert reference `6-5`, low confidence, run only at low and medium threshold) first sets the parameter to a made-up file name. If that answer is not a success, or mentions an error or exception, it sends the last segment of the page's own path (`go` for `/go`), then `/go` and `\go`, and reports the first that gives a success without those words. It follows redirects within the scan's scope and compares nothing else ([`PathTraversalScanRule`](https://github.com/zaproxy/zap-extensions/blob/ascanrules-v85/addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/PathTraversalScanRule.java), ascanrules 85). On `/go` those values send the visitor on to the home page, which answers 200, so the rule judges the home page. It reports `/go` in every edition. The first practice baseline missed it because the traditional report listed the rule's second check on the leaflet download under this alert as well.
+- The private address rule (2) reads `10.2.0.4` in "Release 10.2.0.4 of the booking app" as an address. Its only guard is that no dotted number comes before or after.
+- PTK's DOM XSS sweep (210000) reports any inline script whose text contains the query's value, whatever the escaping: the escaping page writes the value into a script as a safe string literal.
+- PTK also notes `/status` as a debug or diagnostic path (200019) from its name alone, and reads the release note's version as an address (200016). Neither is a DOM XSS claim, so neither is scored.
+
+PTK's active rule also follows the sign-out link the scan excludes. Its browser crawl carries the patient's session, so a visit signs the scan out and ZAP signs in again: each scan requested the link two or four times, half of them with the session, which they ended, and signed in two to four times. Without PTK's rule the same scan requested the link no times and signed in once. The scan rows count requests to the link and the sessions they ended, and the check below fails if a scan requests the link when no recorded one did, or more than twice as often.
+
+#### The regression gates
+
+Java CI crawls every museum edition with the Traditional Spider and the Client Spider, the members edition signed out and signed in, and scans the three clinic editions, on every push, with Firefox, each in a network namespace with loopback only. Two checks compare the rows with baselines recorded with the same browser.
+
+The crawl check compares a run only with recorded runs of the same edition, spider, sign-in state, time budget and ZAP options. It fails when a run does not complete or its export does not match the site; misses a page every recorded run reached, or no longer opens as a document a page every recorded run opened as one; requests a control page, a URL that does not exist or the excluded sign-out link that no recorded run did; leaves the scan's origins or locks the sign-in form more often than any recorded run; never signs in where every recorded run did; fails to sign in, signs in again, or requests a trap's pages or the whole site, more than twice as often as the most any recorded run did (or 10 more, and 50 more site requests, whichever is larger); or stops at its time limit when no recorded run did. Which pages a run reaches before its time limit depends on the order it explores them in, so a run that stops at the limit, where recorded runs did too, fails only when it reaches, or opens as documents, more than two pages fewer than the fewest recorded. A run that finishes in time must reach every page the recorded runs that finished in time reached. Control pages never count as coverage. The clinic check fails when a scan does not complete, misses an issue every recorded scan detected, reports a false positive no recorded scan reported, stops signing in, requests the excluded sign-out link more than twice as often as any recorded scan (or at all, where none did), or scans an edition that seeds a different number of issues than the baseline knew. Pages, detections and fewer false requests gained since the baseline pass and are listed. Both checks write a Markdown summary to the job page, and the rows are uploaded. [Crawl check](../tests/check_wirezap_crawl_gate.py), [clinic check](../tests/check_wirezap_clinic_gate.py)
+
+The sites, graders and checks have edge-case tests of their own: odd URLs, methods and queries, the sign-in's limits, tampered exports, each check's thresholds, and models of the scan rules' own logic run against every seeded page and decoy. Deliberate faults in the crawl check's rules each failed a test. [Crawl edge cases](../tests/test_wirezap_crawl_edges_gate.py), [clinic edge cases](../tests/test_wirezap_clinic_edges_seeds.py)
+
+After a change that should reach or find more, record new baselines from repeated runs:
+
+```sh
+tests/run_museum_benchmark.sh --editions <installation> <firefox> --minutes 5 --repeats 3 --output crawls.jsonl
+python3 tests/check_wirezap_crawl_gate.py --write crawls.jsonl tests/fixtures/crawl-baseline-firefox.json \
+    --note "what the rows were recorded on"
+unshare --net -- python3 tests/with_loopback_only.py --inside "$(readlink /proc/self/ns/net)" \
+    python3 tests/benchmark_wirezap_detection.py <installation> <firefox> \
+    --edition practice --edition patched --edition lookalikes --repeats 3 --output clinic.jsonl
+python3 tests/check_wirezap_clinic_gate.py --write clinic.jsonl tests/fixtures/clinic-baseline-firefox.json \
+    --note "what the rows were recorded on"
+```
+
+Keep the rows next to their baseline as `docs/benchmarks/crawl-editions-<browser>-<date>.jsonl` and `clinic-editions-<browser>-<date>.jsonl`, one file per browser: a test checks that each baseline is what `--write` makes of them. Add `--chrome` and the Chrome executable, and write `crawl-baseline-chrome.json` and `clinic-baseline-chrome.json`, to check a local Chrome run the same way.
+
+What the checks cannot tell:
+
+- A few runs bound a page's miss rate only loosely. If three runs all reached a page, the 95% upper bound on how often a run misses it is still 63%; ten runs bring it to 26%, and it takes 59 to bring it under 5%. Evaluations of other randomised testing tools draw the same lesson: many repeated trials and a statistical test, not a few runs ([Klees et al., Evaluating Fuzz Testing](https://arxiv.org/abs/1808.09700)). A page one recorded run missed is not checked at all, so a single unlucky run hides it until the baseline is recorded again.
+- Trap counts are requests, not distinct URLs: the Client Spider's 69 to 71 calendar requests were for 24 months, each opened and read again. The tokens count includes the first, legitimate visit to the printable guide.
+- The expanded edition's PDF lies six links from the start, beyond the Traditional Spider's default depth of five, and its print drafts are named only by a `Disallow` line in `robots.txt`, which a scanner reads and a polite crawler would not follow ([RFC 9309](https://www.rfc-editor.org/rfc/rfc9309)).
+- The editions do not yet cover pages made by multi-step forms, a CSRF token that changes on every request, a session that expires mid-crawl, client-side routing (`pushState`), image maps, `srcset`, CSS `url()`, `Link` and `Refresh` headers, redirect chains, or the same page under several URLs (`;jsessionid`, reordered parameters). Black-box crawler studies find these, and application state, decide what scanners reach ([Doupé et al., Why Johnny Can't Pentest](https://doi.org/10.1007/978-3-642-14215-4_7); [Stafeev and Pellegrino, SoK: State of the Krawlers](https://www.usenix.org/conference/usenixsecurity24/presentation/stafeev)).
 
 ### Larger workloads
 

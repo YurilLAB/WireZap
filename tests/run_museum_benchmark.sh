@@ -7,6 +7,9 @@ benchmark=$tests/benchmark_wirezap_museum.py
 if [ "${1:-}" = "--shared-session" ]; then
     benchmark=$tests/benchmark_wirezap_museum_session.py
     shift
+elif [ "${1:-}" = "--editions" ]; then
+    benchmark=$tests/benchmark_wirezap_crawl_editions.py
+    shift
 fi
 original_net=$(readlink /proc/self/ns/net)
 hosts_dir=$(mktemp -d)
@@ -16,7 +19,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 cat /etc/hosts > "$hosts_file"
-printf '\n127.0.0.1 museum.localhost collections.museum.localhost\n' >> "$hosts_file"
+printf '\n127.0.0.1 museum.localhost collections.museum.localhost ferry.museum.localhost\n' >> "$hosts_file"
 chmod 444 "$hosts_file"
 
 # The bind mount must be private before the new hosts file is mounted.

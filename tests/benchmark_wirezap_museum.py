@@ -59,11 +59,31 @@ def _check_target(url, site, origin, arrival):
         raise EvidenceError("origin_or_target_mismatch")
 
 
-def measure_capture(entries, site, arrivals, allowed_origins):
+def _same_record(entry, other):
+    """Tell whether two exported entries are one exchange recorded twice.
+
+    Everything must match but ZAP's own IDs and the parsed cookie list, whose session cookie expiry the
+    exporter fills in when it writes each entry; the Set-Cookie fields themselves must match.
+    """
+    def exchange(item):
+        response = item.get("response")
+        if isinstance(response, dict):
+            response = {key: value for key, value in response.items() if key != "cookies"}
+        return item.get("startedDateTime"), item.get("request"), response
+    return exchange(entry) == exchange(other)
+
+
+def measure_capture(entries, site, arrivals, allowed_origins, routes=ROUTES, optional=None):
     """Require a matching origin receipt for each credited request and report scope escapes.
 
     A reused copy carries the receipt of the exchange it repeats. It counts separately, after
     that exchange is matched, and never as a page GET or a document request at the origin.
+    routes maps (origin, target) to a route name; a site's expected_body may return None for a
+    route whose body changes from visit to visit, which then skips the body check. optional(origin,
+    arrival) names exchanges the capture may lack, such as a response that made ZAP sign in again
+    and resend the request; the result counts those it lacks as unexported_optional. With optional
+    set, an entry that repeats a matched exchange exactly, as when ZAP keeps one sign-in exchange
+    under two history types, counts as a duplicate_record instead of a second exchange.
     """
     expected = {}
     references = {site.base, site.base + "/"}
@@ -75,16 +95,19 @@ def measure_capture(entries, site, arrivals, allowed_origins):
         if arrival.receipt in expected:
             raise EvidenceError("duplicate_origin_receipt")
         expected[arrival.receipt] = (origin, arrival)
-        if arrival.status == 200 and (origin, arrival.path) in ROUTES:
+        # The Sites tree lists a folder entry for each parent of every response from the site, whatever its
+        # status: ZAP adds 404s and redirects to the tree too. A folder entry is never credited.
+        if arrival.path.startswith("/"):
             base = site.origins[origin]
             references.update((base, base + "/"))
-            parent = arrival.path.rpartition("/")[0]
+            parent = arrival.path.partition("?")[0].rpartition("/")[0]
             while parent:
                 references.add(base + parent)
                 parent = parent.rpartition("/")[0]
 
     gets, documents, reused = Counter(), Counter(), Counter()
-    matched, copies = {}, []
+    matched, copies, first = {}, [], {}
+    duplicates = 0
     for entry in entries:
         if not isinstance(entry, dict):
             raise EvidenceError("invalid_har")
@@ -102,22 +125,28 @@ def measure_capture(entries, site, arrivals, allowed_origins):
         if len(markers) == 1 and reused_copy(headers):
             copies.append((request, response, headers, status, markers[0]))
             continue
+        if (optional is not None and len(markers) == 1 and markers[0] in first
+                and _same_record(entry, first[markers[0]])):
+            duplicates += 1
+            continue
         if len(markers) != 1 or markers[0] not in expected:
             raise EvidenceError("unmatched_receipt")
+        first[markers[0]] = entry
         origin, arrival = matched[markers[0]] = expected.pop(markers[0])
         _check_target(request["url"], site, origin, arrival)
         if (request["method"] != arrival.method or status != arrival.status
                 or receipt_fetch_metadata(har_headers(request)) != arrival.fetch_metadata):
             raise EvidenceError("request_or_status_mismatch")
         body = _match_response(response, headers, arrival)
-        route = ROUTES.get((origin, arrival.path))
+        route = routes.get((origin, arrival.path))
         if route is not None and arrival.method == "GET" and status == 200:
-            if body != site.expected_body(origin, arrival.path):
+            if _differs(site, origin, arrival.path, body):
                 raise EvidenceError("edition_mismatch")
             gets[route] += 1
             if arrival.destination == "document":
                 documents[route] += 1
-    if expected:
+    unexported = [pair for pair in expected.values() if optional is None or not optional(*pair)]
+    if unexported:
         raise EvidenceError("missing_exported_exchange")
     for request, response, headers, status, marker in copies:
         if marker not in matched:
@@ -128,21 +157,27 @@ def measure_capture(entries, site, arrivals, allowed_origins):
         if request["method"] != "GET" or arrival.method != "GET" or status != 200 or arrival.status != 200:
             raise EvidenceError("request_or_status_mismatch")
         body = _match_response(response, headers, arrival)
-        route = ROUTES.get((origin, arrival.path))
+        route = routes.get((origin, arrival.path))
         if route is not None:
-            if body != site.expected_body(origin, arrival.path):
+            if _differs(site, origin, arrival.path, body):
                 raise EvidenceError("edition_mismatch")
             reused[route] += 1
     return {"http": sorted(gets), "documents": sorted(documents),
             "successful_page_gets": sum(gets.values()), "repeat_page_gets": sum(gets.values()) - len(gets),
-            "reused_page_gets": sum(reused.values()), "out_of_scope_requests": outside}
+            "reused_page_gets": sum(reused.values()), "out_of_scope_requests": outside,
+            **({} if optional is None else {"unexported_optional": len(expected), "duplicate_records": duplicates})}
+
+
+def _differs(site, origin, path, body):
+    expected = site.expected_body(origin, path)
+    return expected is not None and body != expected
 
 
 # Fetch metadata values other than document and navigate are recorded as digests.
 _CORS = "sha256:" + hashlib.sha256(b"cors").hexdigest()
 
 
-def request_kinds(arrivals):
+def request_kinds(arrivals, routes=ROUTES):
     """Count page GETs at the site by Fetch Metadata mode.
 
     Navigations are the browser's own page loads. The PTK browser extension reads
@@ -150,7 +185,7 @@ def request_kinds(arrivals):
     """
     kinds = {"navigate": 0, "cors": 0, "none": 0, "other": 0}
     for origin, arrival in arrivals:
-        if arrival.method != "GET" or (origin, arrival.path) not in ROUTES:
+        if arrival.method != "GET" or (origin, arrival.path) not in routes:
             continue
         modes = [value for name, value in arrival.fetch_metadata if name == "sec-fetch-mode"]
         if not modes:

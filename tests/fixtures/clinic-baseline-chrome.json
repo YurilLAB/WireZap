@@ -1,0 +1,115 @@
+{
+  "note": "Three scans of each edition on 10 December 2026: Linux package built from 0ebf1dc (core JAR c70391ae), Chrome for Testing 158, loopback only, after the report template, PTK scoring and fixture fixes of the edge-case review.",
+  "browser": "chrome",
+  "editions": {
+    "lookalikes": {
+      "runs": 3,
+      "seeded": 0,
+      "negatives": 39,
+      "categories": {
+        "passive": {
+          "seeded": 0,
+          "precision": 0.0,
+          "recall": null
+        },
+        "active": {
+          "seeded": 0,
+          "precision": 0.0,
+          "recall": null
+        },
+        "browser": {
+          "seeded": 0,
+          "precision": 0.0,
+          "recall": null
+        }
+      },
+      "detected": [],
+      "flaky_detections": [],
+      "false_positives": [
+        "2 /blog/release-notes",
+        "6 /go to",
+        "ptk /blog/escaping"
+      ],
+      "least_signed_in_requests": 1881,
+      "most_sign_out_requests": 2
+    },
+    "patched": {
+      "runs": 3,
+      "seeded": 0,
+      "negatives": 31,
+      "categories": {
+        "passive": {
+          "seeded": 0,
+          "precision": null,
+          "recall": null
+        },
+        "active": {
+          "seeded": 0,
+          "precision": 0.0,
+          "recall": null
+        },
+        "browser": {
+          "seeded": 0,
+          "precision": null,
+          "recall": null
+        }
+      },
+      "detected": [],
+      "flaky_detections": [],
+      "false_positives": [
+        "6 /go to"
+      ],
+      "least_signed_in_requests": 1481,
+      "most_sign_out_requests": 4
+    },
+    "practice": {
+      "runs": 3,
+      "seeded": 19,
+      "negatives": 16,
+      "categories": {
+        "passive": {
+          "seeded": 11,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "active": {
+          "seeded": 7,
+          "precision": 0.875,
+          "recall": 1.0
+        },
+        "browser": {
+          "seeded": 1,
+          "precision": 1.0,
+          "recall": 1.0
+        }
+      },
+      "detected": [
+        "10010 /portal/preferences",
+        "10010 /preferences",
+        "10020 /legacy/leaflet",
+        "10021 /legacy/leaflet",
+        "10036 /status",
+        "10037 /status",
+        "10038 /legacy/leaflet",
+        "10054 /preferences",
+        "10098 /api/opening-times",
+        "10202 /newsletter",
+        "2 /contact",
+        "20019 /go to",
+        "40012 /portal/messages q",
+        "40012 /search q",
+        "40018 /api/leaflets id",
+        "40018 /portal/records id",
+        "6 /leaflets/download name",
+        "90020 /tools/ping host",
+        "ptk /waiting-room"
+      ],
+      "flaky_detections": [],
+      "false_positives": [
+        "6 /go to"
+      ],
+      "least_signed_in_requests": 1365,
+      "most_sign_out_requests": 4
+    }
+  }
+}
