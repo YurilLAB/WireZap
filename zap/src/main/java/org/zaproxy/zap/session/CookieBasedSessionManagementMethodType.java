@@ -26,7 +26,6 @@ import net.sf.json.JSONObject;
 import org.apache.commons.configuration.Configuration;
 import org.apache.commons.configuration.ConfigurationException;
 import org.apache.commons.httpclient.Cookie;
-import org.apache.commons.httpclient.HttpState;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.parosproxy.paros.Constant;
@@ -226,11 +225,11 @@ public class CookieBasedSessionManagementMethodType extends SessionManagementMet
         private static int generatedNameIndex;
 
         public CookieBasedSession(String name) {
-            super(name, new HttpState());
+            super(name, new SessionHttpState());
         }
 
         public CookieBasedSession() {
-            super("Cookie Based Session " + generatedNameIndex++, new HttpState());
+            super("Cookie Based Session " + generatedNameIndex++, new SessionHttpState());
         }
     }
 

@@ -70,7 +70,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -285,19 +285,13 @@ public class Scanner implements Runnable {
             HostProcess hostProcess = null;
             List<StructuralNode> nodes = target.getStartNodes();
             if (nodes.size() == 1 && nodes.get(0).isRoot()) {
-                Iterator<StructuralNode> iter = nodes.get(0).getChildIterator();
-                while (iter.hasNext()) {
-                    StructuralNode child = iter.next();
-                    String hostAndPort = getHostAndPort(child);
-                    hostProcess = createHostProcess(hostAndPort, child);
-                    this.hostProcesses.add(hostProcess);
-                    do {
-                        thread = pool.getFreeThreadAndRun(hostProcess, 500);
-                    } while (thread == null && !isStop());
-                    if (thread != null) {
-                        notifyHostNewScan(hostAndPort, hostProcess);
-                    }
-                }
+                // WireZap: one host process per host, even if the tree holds the host twice.
+                List<Entry<String, StructuralNode>> children = new ArrayList<>();
+                nodes.get(0)
+                        .getChildIterator()
+                        .forEachRemaining(
+                                child -> children.add(Map.entry(getHostAndPort(child), child)));
+                startHostProcesses(children);
             } else {
                 Map<String, HostProcess> processMap = new HashMap<>();
                 for (StructuralNode node : nodes) {
@@ -339,17 +333,44 @@ public class Scanner implements Runnable {
                 nodes = target.getContext().getTopNodesInContextFromSiteTree();
             }
             // Loop through all of the top nodes containing children
+            List<Entry<String, StructuralNode>> topNodes = new ArrayList<>();
             for (SiteNode node : nodes) {
-                String hostAndPort = getHostAndPort(node);
-                HostProcess hostProcess =
-                        createHostProcess(hostAndPort, new StructuralSiteNode(node));
-                this.hostProcesses.add(hostProcess);
-                do {
-                    thread = pool.getFreeThreadAndRun(hostProcess, 500);
-                } while (thread == null && !isStop());
-                if (thread != null) {
-                    notifyHostNewScan(hostAndPort, hostProcess);
-                }
+                topNodes.add(Map.entry(getHostAndPort(node), new StructuralSiteNode(node)));
+            }
+            startHostProcesses(topNodes);
+        }
+    }
+
+    /**
+     * Starts one host process per host and port, in the order the hosts first appear: a host the
+     * Sites tree holds twice (two nodes with the same name, from concurrent inserts) is scanned
+     * once, from both nodes, not by two host processes that would run every rule twice.
+     */
+    private void startHostProcesses(List<Entry<String, StructuralNode>> nodes) {
+        Map<String, HostProcess> processMap = new LinkedHashMap<>();
+        for (Entry<String, StructuralNode> hostAndNode : nodes) {
+            String hostAndPort = hostAndNode.getKey();
+            StructuralNode node = hostAndNode.getValue();
+            HostProcess hostProcess = processMap.get(hostAndPort);
+            if (hostProcess == null) {
+                processMap.put(hostAndPort, createHostProcess(hostAndPort, node));
+            } else {
+                LOGGER.warn(
+                        "[{}] The Sites tree holds {} more than once: scanned once, from each node.",
+                        id,
+                        hostAndPort);
+                hostProcess.addStartNode(node);
+            }
+        }
+        for (Entry<String, HostProcess> entry : processMap.entrySet()) {
+            HostProcess hostProcess = entry.getValue();
+            this.hostProcesses.add(hostProcess);
+            Thread thread;
+            do {
+                thread = pool.getFreeThreadAndRun(hostProcess, 500);
+            } while (thread == null && !isStop());
+            if (thread != null) {
+                notifyHostNewScan(entry.getKey(), hostProcess);
             }
         }
     }

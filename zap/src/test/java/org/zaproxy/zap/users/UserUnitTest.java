@@ -22,6 +22,8 @@ package org.zaproxy.zap.users;
 import static org.hamcrest.CoreMatchers.anyOf;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.not;
+import static org.hamcrest.CoreMatchers.nullValue;
+import static org.hamcrest.CoreMatchers.sameInstance;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -338,6 +340,119 @@ class UserUnitTest {
         verify(listener).onAuthenticationRequestStart(user, message);
         verify(listener).onAuthenticationRequestSuccess(user, message);
         verify(listener, never()).onAuthenticationRequestFailure(user, message);
+    }
+
+    /** A user whose authentication method blocks inside, on another thread, until released. */
+    private static final class SigningIn {
+        final User user = spy(new User(CONTEXT_ID, USER_NAME));
+        final java.util.concurrent.CountDownLatch inside =
+                new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch release =
+                new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicReference<org.apache.commons.httpclient.HttpState>
+                seenBySigningThread = new java.util.concurrent.atomic.AtomicReference<>();
+        final WebSession empty = session();
+        final WebSession fresh = session();
+
+        SigningIn(String failure) throws Exception {
+            Context context = mock(Context.class);
+            AuthenticationMethod method = mock(AuthenticationMethod.class);
+            when(context.getAuthenticationMethod()).thenReturn(method);
+            when(context.getSessionManagementMethod()).thenReturn(mockedSessionManagementMethod);
+            doReturn(context).when(user).getContext();
+            when(method.authenticate(any(), any(), any()))
+                    .thenAnswer(
+                            invocation -> {
+                                // As form authentication does: an empty session to record the
+                                // sign-in.
+                                user.setAuthenticatedSession(empty);
+                                seenBySigningThread.set(user.getCorrespondingHttpState());
+                                inside.countDown();
+                                release.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                                user.getAuthenticationState().setLastAuthFailure(failure);
+                                return fresh;
+                            });
+        }
+
+        static WebSession session() {
+            WebSession session = mock(WebSession.class);
+            Mockito.lenient()
+                    .when(session.getHttpState())
+                    .thenReturn(new org.apache.commons.httpclient.HttpState());
+            return session;
+        }
+    }
+
+    private static HttpMessage sentAt(long millis) {
+        HttpMessage message = mock(HttpMessage.class);
+        when(message.getTimeSentMillis()).thenReturn(millis);
+        return message;
+    }
+
+    @Test
+    void shouldHaveNoHttpStateBeforeTheFirstSession() {
+        assertThat(new User(CONTEXT_ID, USER_NAME).getCorrespondingHttpState(), is(nullValue()));
+    }
+
+    @Test
+    void shouldKeepTheLastSessionForOtherThreadsWhileSigningInAgain() throws Exception {
+        // Given: a session, dropped because an answer looked signed out.
+        SigningIn s = new SigningIn("");
+        WebSession old = SigningIn.session();
+        s.user.setAuthenticatedSession(old);
+        s.user.queueAuthentication(sentAt(Long.MAX_VALUE));
+        assertTrue(s.user.requiresAuthentication());
+        // Then: a request already on its way still gets the old session's cookies.
+        assertThat(s.user.getCorrespondingHttpState(), is(sameInstance(old.getHttpState())));
+        // When: another thread signs in again.
+        Thread signing =
+                new Thread(() -> s.user.processMessageToMatchUser(mock(HttpMessage.class)));
+        signing.start();
+        assertTrue(s.inside.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        // Then: the signing thread records into the empty session, the others keep the old one.
+        assertThat(s.seenBySigningThread.get(), is(sameInstance(s.empty.getHttpState())));
+        assertThat(s.user.getCorrespondingHttpState(), is(sameInstance(old.getHttpState())));
+        s.release.countDown();
+        signing.join(10_000);
+        // And: once signed in, everyone gets the new session.
+        assertFalse(s.user.requiresAuthentication());
+        assertThat(s.user.getCorrespondingHttpState(), is(sameInstance(s.fresh.getHttpState())));
+    }
+
+    @Test
+    void shouldKeepTheLastSessionWhenAuthenticateIsCalledDirectly() throws Exception {
+        // Given
+        SigningIn s = new SigningIn("");
+        WebSession old = SigningIn.session();
+        s.user.setAuthenticatedSession(old);
+        // When
+        Thread signing = new Thread(s.user::authenticate);
+        signing.start();
+        assertTrue(s.inside.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        // Then
+        assertThat(s.user.getCorrespondingHttpState(), is(sameInstance(old.getHttpState())));
+        s.release.countDown();
+        signing.join(10_000);
+        assertThat(s.user.getCorrespondingHttpState(), is(sameInstance(s.fresh.getHttpState())));
+    }
+
+    @Test
+    void shouldNotHandOtherThreadsASessionThatFailedItsCheck() throws Exception {
+        // Given
+        SigningIn s = new SigningIn("User is not authenticated");
+        WebSession old = SigningIn.session();
+        s.user.setAuthenticatedSession(old);
+        s.user.queueAuthentication(sentAt(Long.MAX_VALUE));
+        // When
+        Thread signing =
+                new Thread(() -> s.user.processMessageToMatchUser(mock(HttpMessage.class)));
+        signing.start();
+        assertTrue(s.inside.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        s.release.countDown();
+        signing.join(10_000);
+        // Then: still to sign in, and in-flight requests keep the last good session.
+        assertTrue(s.user.requiresAuthentication());
+        assertThat(s.user.getCorrespondingHttpState(), is(sameInstance(old.getHttpState())));
     }
 
     @Test

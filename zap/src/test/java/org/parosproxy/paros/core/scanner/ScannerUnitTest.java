@@ -20,6 +20,7 @@
 package org.parosproxy.paros.core.scanner;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.is;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.doAnswer;
@@ -121,6 +122,80 @@ class ScannerUnitTest extends WithConfigsTest {
         scan.join(10_000);
         assertThat(scan.isAlive(), is(false));
         assertThat(hostProcesses.keySet().size(), is(2));
+    }
+
+    @Test
+    void shouldScanAHostTheSitesTreeHoldsTwiceWithOneHostProcess() throws Exception {
+        // Given: a context whose top nodes hold the same host twice (concurrent Sites tree
+        // inserts); each node became a host process and the whole active scan ran twice.
+        Map<String, HostProcess> created = new ConcurrentHashMap<>();
+        java.util.List<StructuralNode> added = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Scanner scanner = recordingScanner(created, added);
+        org.zaproxy.zap.model.Context context = mock(org.zaproxy.zap.model.Context.class);
+        org.parosproxy.paros.model.SiteNode root =
+                new org.parosproxy.paros.model.SiteNode(null, -1, "Root");
+        org.parosproxy.paros.model.SiteNode first =
+                new org.parosproxy.paros.model.SiteNode(null, -1, "https://clinic.test");
+        org.parosproxy.paros.model.SiteNode second =
+                new org.parosproxy.paros.model.SiteNode(null, -1, "https://clinic.test");
+        org.parosproxy.paros.model.SiteNode other =
+                new org.parosproxy.paros.model.SiteNode(null, -1, "https://other.test");
+        root.add(first);
+        root.add(second);
+        root.add(other);
+        given(context.getTopNodesInContextFromSiteTree())
+                .willReturn(java.util.List.of(first, second, other));
+        // When
+        scanner.scan(new Target(context));
+        // Then
+        assertThat(
+                created.keySet(), containsInAnyOrder("https://clinic.test", "https://other.test"));
+        assertThat(added.size(), is(1));
+    }
+
+    @Test
+    void shouldScanAHostTheRootHoldsTwiceWithOneHostProcess() throws Exception {
+        // Given
+        Map<String, HostProcess> created = new ConcurrentHashMap<>();
+        java.util.List<StructuralNode> added = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Scanner scanner = recordingScanner(created, added);
+        java.util.List<StructuralNode> children =
+                java.util.List.of(
+                        createNode("https://clinic.test/"),
+                        createNode("https://clinic.test/portal"),
+                        createNode("https://other.test/"));
+        StructuralNode root = mock(StructuralNode.class);
+        given(root.isRoot()).willReturn(true);
+        given(root.getChildIterator()).willReturn(children.iterator());
+        // When
+        scanner.scan(new Target(java.util.List.of(root)));
+        // Then
+        assertThat(
+                created.keySet(), containsInAnyOrder("https://clinic.test", "https://other.test"));
+        assertThat(added.size(), is(1));
+    }
+
+    private static Scanner recordingScanner(
+            Map<String, HostProcess> created, java.util.List<StructuralNode> added) {
+        ScannerParam scannerParam = mock(ScannerParam.class);
+        given(scannerParam.getHostPerScan()).willReturn(2);
+        return new Scanner(scannerParam, mock(ScanPolicy.class), null) {
+            @Override
+            HostProcess createHostProcess(String hostAndPort, StructuralNode node) {
+                assertThat(created.containsKey(hostAndPort), is(false));
+                HostProcess hostProcess = mock(HostProcess.class);
+                org.mockito.Mockito.lenient()
+                        .doAnswer(
+                                invocation -> {
+                                    added.add(invocation.getArgument(0));
+                                    return null;
+                                })
+                        .when(hostProcess)
+                        .addStartNode(org.mockito.ArgumentMatchers.any());
+                created.put(hostAndPort, hostProcess);
+                return hostProcess;
+            }
+        };
     }
 
     private static StructuralNode createNode(String url) {

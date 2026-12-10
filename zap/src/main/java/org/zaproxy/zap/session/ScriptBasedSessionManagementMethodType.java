@@ -40,7 +40,6 @@ import net.sf.json.JSON;
 import net.sf.json.JSONObject;
 import org.apache.commons.configuration.Configuration;
 import org.apache.commons.configuration.ConfigurationException;
-import org.apache.commons.httpclient.HttpState;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -210,11 +209,11 @@ public class ScriptBasedSessionManagementMethodType extends SessionManagementMet
         private Map<String, Object> map = new HashMap<>();
 
         public ScriptBasedSession(String name) {
-            super(name, new HttpState());
+            super(name, new SessionHttpState());
         }
 
         public ScriptBasedSession() {
-            super("Script Based Session " + generatedNameIndex++, new HttpState());
+            super("Script Based Session " + generatedNameIndex++, new SessionHttpState());
         }
 
         public void setValue(String key, Object value) {

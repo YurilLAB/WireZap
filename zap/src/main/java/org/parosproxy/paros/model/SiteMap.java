@@ -403,7 +403,9 @@ public class SiteMap extends SortedTreeModel {
     /**
      * Add the HistoryReference with the corresponding HttpMessage into the SiteMap. This method
      * saves the msg to be read from the reference table. Use this method if the HttpMessage is
-     * known. Note that this method must only be called on the EventDispatchThread
+     * known. With the GUI this method must only be called on the EventDispatchThread; without it
+     * (daemon and command line modes) it may be called from any thread, and the calls are
+     * serialised with the other synchronised methods of this class.
      *
      * @param msg the HttpMessage
      * @param newOnly Only return a SiteNode if one was newly created
@@ -417,15 +419,26 @@ public class SiteMap extends SortedTreeModel {
                     "SiteMap should not be accessed when the low memory option is set");
         }
 
-        if (View.isInitialised() && Constant.isDevMode() && !EventQueue.isDispatchThread()) {
-            // In developer mode log an error if we're not on the EDT
-            // Adding to the site tree on GUI ('initial') threads causes problems
-            LOGGER.error(
-                    "SiteMap.addPath not on EDT {}",
-                    Thread.currentThread().getName(),
-                    new Exception());
+        if (View.isInitialised()) {
+            if (Constant.isDevMode() && !EventQueue.isDispatchThread()) {
+                // In developer mode log an error if we're not on the EDT
+                // Adding to the site tree on GUI ('initial') threads causes problems
+                LOGGER.error(
+                        "SiteMap.addPath not on EDT {}",
+                        Thread.currentThread().getName(),
+                        new Exception());
+            }
+            return addPathImpl(ref, msg, newOnly);
         }
+        // WireZap: without the GUI there is no EventDispatchThread to serialise the callers. Two
+        // threads (a sign-in and the spider's first page, 100 ms apart) could each find no node
+        // for the host and each add one; a context scan then ran the whole host twice.
+        synchronized (this) {
+            return addPathImpl(ref, msg, newOnly);
+        }
+    }
 
+    private SiteNode addPathImpl(HistoryReference ref, HttpMessage msg, boolean newOnly) {
         if (isReferenceCached(ref)) {
             return hrefMap.get(ref.getHistoryId());
         }

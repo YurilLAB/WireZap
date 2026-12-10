@@ -20,6 +20,7 @@
 package org.parosproxy.paros.model;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
@@ -410,6 +411,65 @@ class SiteMapUnitTest {
         assertThat(
                 testConsumer.events.get(4).getParameters().get("contentType"),
                 is(equalTo("text/html")));
+    }
+
+    @Test
+    void shouldAddEachHostOnceWhenThreadsAddPathsConcurrentlyWithoutTheGui() throws Exception {
+        // Given: daemon mode has no EventDispatchThread; a sign-in and the spider's first page
+        // were seen to add the same host twice, 100 ms apart.
+        int threads = 16;
+        int perThread = 25;
+        List<List<HistoryReference>> refs = new java.util.ArrayList<>();
+        for (int t = 0; t < threads; t++) {
+            List<HistoryReference> mine = new java.util.ArrayList<>();
+            for (int i = 0; i < perThread; i++) {
+                String host = i % 2 == 0 ? "https://clinic.test" : "https://other.test";
+                mine.add(createHistoryReference(host + "/dir" + (i % 5) + "/page" + t + "-" + i));
+            }
+            refs.add(mine);
+        }
+        java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(threads);
+        java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newFixedThreadPool(threads);
+        List<java.util.concurrent.Future<?>> done = new java.util.ArrayList<>();
+        // When
+        for (List<HistoryReference> mine : refs) {
+            done.add(
+                    pool.submit(
+                            () -> {
+                                start.await();
+                                for (HistoryReference ref : mine) {
+                                    siteMap.addPath(ref, ref.getHttpMessage());
+                                }
+                                return null;
+                            }));
+        }
+        for (java.util.concurrent.Future<?> f : done) {
+            f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        pool.shutdown();
+        // Then
+        List<String> hosts = new java.util.ArrayList<>();
+        for (int i = 0; i < rootNode.getChildCount(); i++) {
+            hosts.add(((SiteNode) rootNode.getChildAt(i)).getNodeName());
+        }
+        assertThat(hosts, containsInAnyOrder("https://clinic.test", "https://other.test"));
+        for (int i = 0; i < rootNode.getChildCount(); i++) {
+            SiteNode host = (SiteNode) rootNode.getChildAt(i);
+            assertThat(host.getChildCount(), is(equalTo(5)));
+        }
+        assertThat(countLeaves(rootNode), is(equalTo(threads * perThread)));
+    }
+
+    private static int countLeaves(SiteNode node) {
+        if (node.getChildCount() == 0) {
+            return 1;
+        }
+        int count = 0;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            count += countLeaves((SiteNode) node.getChildAt(i));
+        }
+        return count;
     }
 
     private void siteMapWithNodes(String... uris) {

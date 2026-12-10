@@ -68,6 +68,17 @@ public class User extends Enableable {
     /** The authenticated session. */
     private WebSession authenticatedSession;
 
+    /**
+     * The last session authentication published: what other threads' requests use while this user
+     * signs in again (WireZap). Without it a request already past {@link
+     * #processMessageToMatchUser(HttpMessage)} when the session was dropped, or sent while the
+     * authentication method holds an empty session, went without the session cookie.
+     */
+    private volatile WebSession lastSession;
+
+    /** The thread signing this user in, while it does. */
+    private volatile Thread authenticatingThread;
+
     /** The authentication credentials that can be used for configuring the user. */
     private AuthenticationCredentials authenticationCredentials;
 
@@ -334,6 +345,8 @@ public class User extends Enableable {
     public void authenticate() {
         LOGGER.info("Authenticating user: {}", this.name);
         WebSession result = null;
+        Thread previous = authenticatingThread;
+        authenticatingThread = Thread.currentThread();
         try {
             result =
                     getContext()
@@ -347,11 +360,18 @@ public class User extends Enableable {
         } catch (Exception e) {
             LOGGER.error("An error occurred while authenticating:", e);
             return;
+        } finally {
+            authenticatingThread = previous;
         }
         // no issues appear if a simultaneous call to #queueAuthentication() is made
         synchronized (this) {
             this.getAuthenticationState().setLastSuccessfulAuthTime(System.currentTimeMillis());
             this.authenticatedSession = result;
+            if (result != null
+                    && StringUtils.isEmpty(getAuthenticationState().getLastAuthFailure())) {
+                // A session that failed its check is not published to other threads.
+                lastSession = result;
+            }
         }
     }
 
@@ -473,9 +493,27 @@ public class User extends Enableable {
         this.name = name;
     }
 
+    /**
+     * The cookie state requests sent as this user use.
+     *
+     * <p>While the user signs in again (the session was dropped, or the authentication method holds
+     * a session it is still filling), threads other than the one signing in get the last session
+     * authentication published, so a request already on its way keeps its session cookie. Requests
+     * that start later wait in {@link #processMessageToMatchUser(HttpMessage)} for the new session.
+     *
+     * @return the state, or {@code null} if the user has no session yet.
+     */
     public HttpState getCorrespondingHttpState() {
-        if (authenticatedSession != null) return authenticatedSession.getHttpState();
-        else return null;
+        WebSession session = authenticatedSession;
+        Thread authenticating = authenticatingThread;
+        if (authenticating != Thread.currentThread()
+                && (session == null || authenticating != null)) {
+            WebSession last = lastSession;
+            if (last != null) {
+                return last.getHttpState();
+            }
+        }
+        return session != null ? session.getHttpState() : null;
     }
 
     public WebSession getAuthenticatedSession() {
@@ -484,6 +522,10 @@ public class User extends Enableable {
 
     public void setAuthenticatedSession(WebSession session) {
         this.authenticatedSession = session;
+        if (session != null && authenticatingThread == null) {
+            // Set from outside an authentication: published at once.
+            lastSession = session;
+        }
     }
 
     /**
