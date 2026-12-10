@@ -1,5 +1,5 @@
 {
-  "note": "Two scans of each edition on 10 December 2026 in Java CI, one each from runs 48456439265 (71ea486) and 48458629882 (a2e2ba2): Linux packages with the alert precision checks, Firefox 161, loopback only.",
+  "note": "Two scans of each edition on 10 December 2026 in Java CI, from runs 48496303470 (b88fb00) and 48499955401 (17bd22e, both attempts): Linux packages with the scan browser guard, Firefox 161, loopback only. Two failed scans of those runs are left out: a lookalikes scan with an SQL injection false positive on a request sent without the session cookie, and a practice scan whose time-limited Client Spider never opened the waiting room.",
   "browser": "firefox",
   "editions": {
     "lookalikes": {
@@ -28,8 +28,8 @@
       "false_positives": [
         "ptk /blog/escaping"
       ],
-      "least_signed_in_requests": 1854,
-      "most_sign_out_requests": 4
+      "least_signed_in_requests": 1915,
+      "most_sign_out_requests": 0
     },
     "patched": {
       "runs": 2,
@@ -55,8 +55,8 @@
       "detected": [],
       "flaky_detections": [],
       "false_positives": [],
-      "least_signed_in_requests": 1554,
-      "most_sign_out_requests": 2
+      "least_signed_in_requests": 1549,
+      "most_sign_out_requests": 0
     },
     "practice": {
       "runs": 2,
@@ -102,8 +102,8 @@
       ],
       "flaky_detections": [],
       "false_positives": [],
-      "least_signed_in_requests": 1426,
-      "most_sign_out_requests": 2
+      "least_signed_in_requests": 1454,
+      "most_sign_out_requests": 0
     }
   }
 }

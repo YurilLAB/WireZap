@@ -291,6 +291,18 @@ class RecordedClinicBaselineTest(unittest.TestCase):
                                  {gate_label(key) for key in EXPECTED["practice"]})
                 self.assertFalse(gate.summary(recorded, baseline, rows)[1])
 
+    def test_both_baselines_were_recorded_with_the_scan_browser_guard(self):
+        # Since the guard, no recorded scan requests the excluded sign-out link, so any request to it fails.
+        root = Path(__file__).resolve().parents[1]
+        for browser in ("chrome", "firefox"):
+            with self.subTest(browser=browser):
+                baseline = json.loads((root / f"tests/fixtures/clinic-baseline-{browser}.json").read_text(
+                    encoding="utf-8"))
+                self.assertEqual({edition: recorded["most_sign_out_requests"] for edition, recorded
+                                  in baseline["editions"].items()}, dict.fromkeys(EDITIONS, 0))
+                (rows,) = sorted((root / "docs/benchmarks").glob(f"clinic-editions-{browser}-*.jsonl"))
+                self.assertTrue(all(row["sessions_ended"] == 0 for row in gate.read_rows(rows)))
+
     def test_the_browser_guard_trial_record(self):
         # The trial the browser evidence plan reports: one package, guarded scans (the default) and scans
         # with -config wirezap.ascan.browserExclusions=false.
