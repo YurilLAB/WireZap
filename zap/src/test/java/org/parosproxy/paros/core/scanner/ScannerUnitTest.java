@@ -40,6 +40,47 @@ import org.zaproxy.zap.model.Target;
 class ScannerUnitTest extends WithConfigsTest {
 
     @Test
+    void shouldHaveNoBrowserExclusionsByDefault() {
+        Scanner scanner = new Scanner(mock(ScannerParam.class), mock(ScanPolicy.class), null);
+        assertThat(
+                scanner.isInBrowserExcludeList("https://clinic.test/portal/sign-out"), is(false));
+    }
+
+    @Test
+    void shouldMatchBrowserExclusionsIgnoringCase() {
+        // Given
+        Scanner scanner = new Scanner(mock(ScannerParam.class), mock(ScanPolicy.class), null);
+        // When
+        scanner.setBrowserExcludeList(List.of("https://clinic\\.test/portal/sign-out.*"));
+        // Then
+        assertThat(scanner.isInBrowserExcludeList("HTTPS://CLINIC.TEST/portal/SIGN-OUT"), is(true));
+        assertThat(scanner.isInBrowserExcludeList("https://clinic.test/portal/sign-in"), is(false));
+        assertThat(
+                scanner.isInBrowserExcludeList("x https://clinic.test/portal/sign-out"), is(false));
+    }
+
+    @Test
+    void shouldClearBrowserExclusions() {
+        // Given
+        Scanner scanner = new Scanner(mock(ScannerParam.class), mock(ScanPolicy.class), null);
+        scanner.setBrowserExcludeList(List.of(".*"));
+        // When
+        scanner.setBrowserExcludeList(null);
+        // Then
+        assertThat(scanner.isInBrowserExcludeList("https://clinic.test/"), is(false));
+    }
+
+    @Test
+    void shouldKeepBrowserExclusionsApartFromTheScanExclusions() {
+        // Given: the scan's list includes the global exclusions, which browsers still request.
+        Scanner scanner = new Scanner(mock(ScannerParam.class), mock(ScanPolicy.class), null);
+        // When
+        scanner.setExcludeList(List.of(".*"));
+        // Then
+        assertThat(scanner.isInBrowserExcludeList("https://clinic.test/"), is(false));
+    }
+
+    @Test
     void shouldScanEveryHostOfStartNodesEvenWithFewerHostThreads() throws Exception {
         // Given
         ScannerParam scannerParam = mock(ScannerParam.class);

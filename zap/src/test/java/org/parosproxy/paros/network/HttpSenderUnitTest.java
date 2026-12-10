@@ -22,6 +22,7 @@ package org.parosproxy.paros.network;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -36,6 +37,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -48,6 +50,9 @@ import org.apache.commons.httpclient.URI;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.zaproxy.zap.network.BrowserRequestGuard;
 import org.zaproxy.zap.network.CrawlResponseReuse;
 import org.zaproxy.zap.network.HttpRequestConfig;
 import org.zaproxy.zap.network.HttpSenderContext;
@@ -646,6 +651,125 @@ class HttpSenderUnitTest {
                                         + " application/x-www-form-urlencoded\r\n\r\n"));
         signIn.setRequestBody("username=ZAP&password=ZAP");
         sender.sendAndReceive(signIn);
+    }
+
+    @Test
+    void shouldHaveNoBrowserRequestGuardByDefault() {
+        useFake();
+        assertThat(
+                new HttpSender(HttpSender.ACTIVE_SCANNER_INITIATOR).getBrowserRequestGuard(),
+                is((Object) null));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 2, 3, 4})
+    void shouldSendNothingForABrowserRequestTheGuardRefuses(int variant) throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        HttpSenderListener listener = mock(HttpSenderListener.class);
+        HttpSender.addListener(listener);
+        try {
+            HttpSender scanner = guardedScanner();
+            HttpMessage fromBrowser = fromBrowser("http://guard.example/sign-out");
+            Path file = Path.of(System.getProperty("java.io.tmpdir"), "guard-" + UUID.randomUUID());
+            // When
+            IOException refusal =
+                    assertThrows(
+                            IOException.class,
+                            () -> {
+                                switch (variant) {
+                                    case 0:
+                                        scanner.sendAndReceive(fromBrowser);
+                                        break;
+                                    case 1:
+                                        scanner.sendAndReceive(fromBrowser, true);
+                                        break;
+                                    case 2:
+                                        scanner.sendAndReceive(
+                                                fromBrowser, HttpRequestConfig.builder().build());
+                                        break;
+                                    case 3:
+                                        scanner.sendAndReceive(fromBrowser, file);
+                                        break;
+                                    default:
+                                        scanner.sendAndReceive(
+                                                fromBrowser,
+                                                HttpRequestConfig.builder().build(),
+                                                file);
+                                }
+                            });
+            // Then
+            assertThat(refusal, is(instanceOf(BrowserRequestGuard.RefusedRequestException.class)));
+            assertThat(fake.sent.get(), is(0));
+            verify(listener, never()).onHttpRequestSend(any(), anyInt(), any());
+            verify(listener, never()).onHttpResponseReceive(any(), anyInt(), any());
+            assertThat(fromBrowser.getResponseHeader().isEmpty(), is(true));
+            assertThat(scanner.getBrowserRequestGuard().getRefused(), is(1L));
+        } finally {
+            HttpSender.removeListener(listener);
+        }
+    }
+
+    @Test
+    void shouldSendBrowserRequestsTheGuardAllows() throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        HttpSender scanner = guardedScanner();
+        HttpMessage fromBrowser = fromBrowser("http://guard.example/records");
+        // When
+        scanner.sendAndReceive(fromBrowser);
+        // Then
+        assertThat(fake.sent.get(), is(1));
+        assertThat(fromBrowser.getResponseHeader().getStatusCode(), is(200));
+    }
+
+    @Test
+    void shouldSendTheScanRulesOwnRequestsToExcludedUrls() throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        HttpSender scanner = guardedScanner();
+        HttpMessage built = new HttpMessage(new URI("http://guard.example/sign-out", true));
+        // When
+        scanner.sendAndReceive(built);
+        // Then
+        assertThat(fake.sent.get(), is(1));
+    }
+
+    @Test
+    void shouldSendBrowserRequestsToExcludedUrlsWithoutAGuard() throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        HttpSender scanner = guardedScanner();
+        scanner.setBrowserRequestGuard(null);
+        // When
+        scanner.sendAndReceive(fromBrowser("http://guard.example/sign-out"));
+        // Then
+        assertThat(fake.sent.get(), is(1));
+    }
+
+    @Test
+    void shouldGuardOnlyTheSenderItWasSetOn() throws Exception {
+        // Given
+        FakeImpl fake = useFake();
+        guardedScanner();
+        HttpSender other = new HttpSender(HttpSender.ACTIVE_SCANNER_INITIATOR);
+        // When
+        other.sendAndReceive(fromBrowser("http://guard.example/sign-out"));
+        // Then
+        assertThat(fake.sent.get(), is(1));
+    }
+
+    private static HttpSender guardedScanner() {
+        HttpSender scanner = new HttpSender(HttpSender.ACTIVE_SCANNER_INITIATOR);
+        scanner.setBrowserRequestGuard(
+                BrowserRequestGuard.create(null, url -> url.endsWith("/sign-out")));
+        return scanner;
+    }
+
+    private static HttpMessage fromBrowser(String url) throws IOException {
+        HttpMessage message = new HttpMessage(new URI(url, true));
+        message.getRequestHeader().setLocalAddress(new InetSocketAddress("127.0.0.1", 41234));
+        return message;
     }
 
     @AfterEach

@@ -145,6 +145,7 @@ import org.zaproxy.zap.model.Context;
 import org.zaproxy.zap.model.SessionStructure;
 import org.zaproxy.zap.model.StructuralNode;
 import org.zaproxy.zap.model.TechSet;
+import org.zaproxy.zap.network.BrowserRequestGuard;
 import org.zaproxy.zap.network.HttpRedirectionValidator;
 import org.zaproxy.zap.network.HttpRequestConfig;
 import org.zaproxy.zap.users.User;
@@ -306,6 +307,8 @@ public class HostProcess implements Runnable {
         httpSender = new HttpSender(HttpSender.ACTIVE_SCANNER_INITIATOR);
         httpSender.setUser(this.user);
         httpSender.setRemoveUserDefinedAuthHeaders(true);
+        httpSender.setBrowserRequestGuard(
+                BrowserRequestGuard.create(scannerParam.getConfig(), this::isExcludedForBrowsers));
 
         threadPool = new ThreadPool(scannerParam.getThreadPerHost(), "ZAP-ActiveScanner-");
         this.techSet = TechSet.getAllTech();
@@ -1448,6 +1451,22 @@ public class HostProcess implements Runnable {
 
     public Context getContext() {
         return context;
+    }
+
+    /**
+     * Tells whether the browsers that the scan rules start must not request the given URL: the
+     * scan's context excludes it, or the scan's exclusions do.
+     *
+     * @param url the URL.
+     * @return {@code true} if the URL is excluded, {@code false} otherwise.
+     * @see Scanner#setBrowserExcludeList(List)
+     */
+    boolean isExcludedForBrowsers(String url) {
+        Context scanContext = getContext();
+        if (scanContext != null && scanContext.isExcluded(url)) {
+            return true;
+        }
+        return parentScanner != null && parentScanner.isInBrowserExcludeList(url);
     }
 
     public void setContext(Context context) {
