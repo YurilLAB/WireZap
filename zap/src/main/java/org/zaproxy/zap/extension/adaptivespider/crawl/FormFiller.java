@@ -1,0 +1,523 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.adaptivespider.crawl;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Random;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
+
+/**
+ * Fills forms with deterministic values (rule 8): chosen by field type, name and constraints, with
+ * randomness only from the seed. Hidden fields keep the value as served; password fields are never
+ * filled (the crawl does not submit forms with passwords: identities sign in through ZAP).
+ */
+public final class FormFiller {
+
+    private static final Pattern PLACEHOLDER_OPTION =
+            Pattern.compile("(?i)^\\s*(-+.*|select.*|choose.*|please.*|pick.*|none|\\s*)$");
+
+    /**
+     * @param form the form as just served.
+     * @param submit the submit control to use, or {@code null}.
+     * @param seed the crawl seed.
+     * @param attempt 0 for the first submission, 1 for the retry after a rejection.
+     * @return the parameters to send, in form order.
+     */
+    /**
+     * The retry after a rejection: only the fields the answer marked invalid (aria-invalid, an
+     * error or invalid class) get other values; the rest keep the first attempt's. With none
+     * marked, every field gets its alternative.
+     */
+    public List<CanonicalUrl.Param> fill(
+            FormModel form,
+            FormModel.Submit submit,
+            long seed,
+            int attempt,
+            java.util.Set<String> implicated) {
+        if (attempt == 0 || implicated == null || implicated.isEmpty()) {
+            return fill(form, submit, seed, attempt);
+        }
+        List<CanonicalUrl.Param> first = fill(form, submit, seed, 0);
+        List<CanonicalUrl.Param> other = fill(form, submit, seed, attempt);
+        List<CanonicalUrl.Param> out = new ArrayList<>();
+        for (CanonicalUrl.Param p : first) {
+            if (!implicated.contains(p.name())) {
+                out.add(p);
+                continue;
+            }
+            for (CanonicalUrl.Param o : other) {
+                if (o.name().equals(p.name())) {
+                    out.add(o);
+                    break;
+                }
+            }
+        }
+        confirmFields(form, out);
+        return out;
+    }
+
+    /** The fields an answer marks invalid: aria-invalid="true", or an error/invalid class. */
+    public static java.util.Set<String> implicated(FormModel form) {
+        java.util.Set<String> names = new java.util.TreeSet<>();
+        if (form == null) {
+            return names;
+        }
+        for (FormModel.Field f : form.getFields()) {
+            String aria = f.attribute("aria-invalid");
+            String cls = f.attribute("class");
+            if ("true".equalsIgnoreCase(aria)
+                    || (cls != null
+                            && cls.toLowerCase(Locale.ROOT).matches(".*(error|invalid).*"))) {
+                names.add(f.name());
+            }
+        }
+        return names;
+    }
+
+    public List<CanonicalUrl.Param> fill(
+            FormModel form, FormModel.Submit submit, long seed, int attempt) {
+        Random random =
+                new Random(
+                        seed ^ SimHash.hash64(form.signature()) ^ (0x9E3779B97F4A7C15L * attempt));
+        List<CanonicalUrl.Param> params = new ArrayList<>();
+        Map<String, List<FormModel.Field>> radios = new LinkedHashMap<>();
+        for (FormModel.Field f : form.getFields()) {
+            if (f.name().isEmpty() || f.attributes().containsKey("disabled")) {
+                continue;
+            }
+            String type = f.type();
+            switch (type) {
+                case "hidden":
+                    params.add(new CanonicalUrl.Param(f.name(), f.value()));
+                    break;
+                case "password":
+                    // Never filled: forms with passwords are not submitted by the crawl.
+                    break;
+                case "checkbox":
+                    if (f.required() || f.checked() || attempt > 0) {
+                        params.add(
+                                new CanonicalUrl.Param(
+                                        f.name(), f.value().isEmpty() ? "on" : f.value()));
+                    }
+                    break;
+                case "radio":
+                    radios.computeIfAbsent(f.name(), k -> new ArrayList<>()).add(f);
+                    break;
+                case "file":
+                    params.add(new CanonicalUrl.Param(f.name(), ""));
+                    break;
+                case "select":
+                    String option = select(f, attempt);
+                    if (option != null) {
+                        params.add(new CanonicalUrl.Param(f.name(), option));
+                    }
+                    break;
+                default:
+                    params.add(new CanonicalUrl.Param(f.name(), value(f, random, attempt)));
+                    break;
+            }
+        }
+        confirmFields(form, params);
+        for (Map.Entry<String, List<FormModel.Field>> e : radios.entrySet()) {
+            List<FormModel.Field> group = e.getValue();
+            FormModel.Field chosen = group.get(0);
+            for (FormModel.Field r : group) {
+                if (r.checked()) {
+                    chosen = r;
+                }
+            }
+            if (attempt > 0 && group.size() > 1) {
+                chosen = group.get(1);
+            }
+            params.add(
+                    new CanonicalUrl.Param(
+                            e.getKey(), chosen.value().isEmpty() ? "on" : chosen.value()));
+        }
+        if (submit != null && !submit.name().isEmpty()) {
+            params.add(new CanonicalUrl.Param(submit.name(), submit.value()));
+        }
+        return params;
+    }
+
+    private static final Pattern CONFIRM_SUFFIX =
+            Pattern.compile(
+                    "(?i)^(.*?)[-_.\\[\\]]*(confirm(ation|ed)?|repeat(ed)?|verify|verification|again|retype|check|2)\\]?$");
+    static final int MAX_NAME_FOR_PATTERNS = 256;
+    private static final Pattern CONFIRM_PREFIX =
+            Pattern.compile("(?i)^(confirm|repeat|verify|retype)[-_.]*(.+)$");
+
+    /**
+     * A confirm field (email_confirm, confirmEmail, password2, repeat_email ...) of the same type
+     * as an earlier field it names gets that field's value: forms refuse differing pairs.
+     */
+    static void confirmFields(FormModel form, List<CanonicalUrl.Param> params) {
+        List<FormModel.Field> fields = form.getFields();
+        for (int i = 1; i < fields.size(); i++) {
+            FormModel.Field f = fields.get(i);
+            String stem = confirmStem(f.name());
+            if (stem == null || stem.isEmpty()) {
+                continue;
+            }
+            for (int j = 0; j < i; j++) {
+                FormModel.Field partner = fields.get(j);
+                if (!partner.type().equals(f.type())
+                        || !normalise(partner.name()).equals(normalise(stem))) {
+                    continue;
+                }
+                String value = null;
+                for (CanonicalUrl.Param p : params) {
+                    if (p.name().equals(partner.name())) {
+                        value = p.value();
+                    }
+                }
+                if (value == null) {
+                    break;
+                }
+                for (int k = 0; k < params.size(); k++) {
+                    if (params.get(k).name().equals(f.name())) {
+                        params.set(k, new CanonicalUrl.Param(f.name(), value));
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    static String confirmStem(String name) {
+        if (name.length() > MAX_NAME_FOR_PATTERNS) {
+            // The patterns are quadratic on long runs of separators: such names have no partner.
+            return null;
+        }
+        java.util.regex.Matcher m = CONFIRM_SUFFIX.matcher(name);
+        if (m.matches() && !m.group(1).isEmpty()) {
+            return m.group(1);
+        }
+        m = CONFIRM_PREFIX.matcher(name);
+        if (m.matches()) {
+            return m.group(2);
+        }
+        return null;
+    }
+
+    private static String normalise(String name) {
+        return name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+    }
+
+    /** An option a user would choose: a value, and not "Choose ..." or "-- select --". */
+    static boolean isRealOption(FormModel.Option o) {
+        return !o.value().isEmpty()
+                && (o.text().length() > MAX_NAME_FOR_PATTERNS
+                        || !PLACEHOLDER_OPTION.matcher(o.text()).matches());
+    }
+
+    /**
+     * The option to send: the selected one if it is a real, safe choice, else the first real safe
+     * option; the retry takes another. An option whose own words are a forbidden class (delete,
+     * logout, pay ...) is never chosen; with none left the field is not sent (the classifier skips
+     * such a form).
+     */
+    private static String select(FormModel.Field f, int attempt) {
+        List<String> real = new ArrayList<>();
+        String selected = null;
+        String firstSafe = null;
+        for (FormModel.Option o : f.options()) {
+            if (RiskClassifier.optionVerdict(o) != null) {
+                continue;
+            }
+            if (firstSafe == null) {
+                firstSafe = o.value();
+            }
+            if (isRealOption(o)) {
+                real.add(o.value());
+                if (o.selected() && selected == null) {
+                    selected = o.value();
+                }
+            }
+        }
+        if (real.isEmpty()) {
+            return firstSafe;
+        }
+        String first = selected != null ? selected : real.get(0);
+        if (attempt == 0) {
+            return first;
+        }
+        for (String v : real) {
+            if (!v.equals(first)) {
+                return v;
+            }
+        }
+        return first;
+    }
+
+    String value(FormModel.Field f, Random random, int attempt) {
+        String type = f.type();
+        String name =
+                (f.name() + " " + attr(f, "id") + " " + attr(f, "placeholder"))
+                        .toLowerCase(Locale.ROOT);
+        int n = 1000 + random.nextInt(9000);
+        switch (type) {
+            case "email":
+                return constrain(f, "wz" + n + "@example.com");
+            case "url":
+                return constrain(f, "https://example.com/");
+            case "tel":
+                return constrain(f, "555" + (1000000 + random.nextInt(8999999)));
+            case "number":
+            case "range":
+                return number(f, attempt);
+            case "date":
+                return bounded(f, "2026-01-15");
+            case "datetime-local":
+                return bounded(f, "2026-01-15T12:00");
+            case "time":
+                return bounded(f, "12:00");
+            case "month":
+                return bounded(f, "2026-01");
+            case "week":
+                return bounded(f, "2026-W03");
+            case "color":
+                return "#336699";
+            default:
+                break;
+        }
+        if (!f.value().isEmpty() && attempt == 0 && !"textarea".equals(type)) {
+            return constrain(f, f.value());
+        }
+        String candidate;
+        if (has(name, "email", "mail")) {
+            candidate = "wz" + n + "@example.com";
+        } else if (has(name, "phone", "tel", "mobile")) {
+            candidate = "555" + (1000000 + random.nextInt(8999999));
+        } else if (has(name, "zip", "postcode", "postal")) {
+            candidate = "4870";
+        } else if (has(name, "url", "website", "homepage")) {
+            candidate = "https://example.com/";
+        } else if (has(name, "age", "qty", "quantity", "amount", "count", "number", "num")) {
+            candidate = attempt == 0 ? "1" : "2";
+        } else if (has(name, "date", "dob", "birth")) {
+            candidate = "2026-01-15";
+        } else if (has(name, "city", "town")) {
+            candidate = "Cairns";
+        } else if (has(name, "country")) {
+            candidate = "Australia";
+        } else if (has(name, "state", "region")) {
+            candidate = "QLD";
+        } else if (has(name, "address", "street")) {
+            candidate = "1 Test Street";
+        } else if (has(name, "comment", "message", "body", "description", "text", "content")) {
+            candidate = "WireZap test " + n;
+        } else if (has(name, "search", "query", "q")) {
+            candidate = "test";
+        } else {
+            candidate = (attempt == 0 ? "wirezap" : "zap") + n;
+        }
+        return constrain(f, candidate);
+    }
+
+    private static String number(FormModel.Field f, int attempt) {
+        BigDecimal min = decimal(attr(f, "min"));
+        BigDecimal max = decimal(attr(f, "max"));
+        BigDecimal step = decimal(attr(f, "step"));
+        if (step == null || step.signum() <= 0) {
+            step = BigDecimal.ONE;
+        }
+        BigDecimal v;
+        if (min != null) {
+            v = min.add(step.multiply(BigDecimal.valueOf(attempt)));
+        } else if (max != null && max.compareTo(BigDecimal.ONE) < 0) {
+            v = max;
+        } else {
+            v = BigDecimal.valueOf(1L + attempt);
+        }
+        if (max != null && v.compareTo(max) > 0) {
+            v = max;
+        }
+        return v.stripTrailingZeros().toPlainString();
+    }
+
+    private static String bounded(FormModel.Field f, String preferred) {
+        String min = attr(f, "min");
+        String max = attr(f, "max");
+        if (!min.isEmpty()) {
+            return min;
+        }
+        if (!max.isEmpty() && preferred.compareTo(max) > 0) {
+            return max;
+        }
+        return preferred;
+    }
+
+    /** Applies pattern, minlength and maxlength. */
+    static String constrain(FormModel.Field f, String candidate) {
+        // A page cannot make the filler build huge values: lengths are clamped.
+        int min =
+                Math.min(
+                        PatternGenerator.MAX_LENGTH, Math.max(0, integer(attr(f, "minlength"), 0)));
+        int max = Math.max(0, integer(attr(f, "maxlength"), Integer.MAX_VALUE));
+        String pattern = attr(f, "pattern");
+        if (pattern.length() > MAX_PATTERN) {
+            pattern = "";
+        }
+        Pattern p = null;
+        if (!pattern.isEmpty()) {
+            try {
+                p = Pattern.compile("^(?:" + pattern + ")$");
+            } catch (PatternSyntaxException e) {
+                p = null;
+            }
+        }
+        List<String> options = new ArrayList<>();
+        options.add(candidate);
+        if (p != null) {
+            String generated = PatternGenerator.generate(pattern);
+            if (generated != null) {
+                options.add(generated);
+            }
+        }
+        options.add("1");
+        options.add("12345");
+        options.add("1234567890");
+        options.add("test");
+        options.add("Test123");
+        for (String o : options) {
+            String v = fit(o, min, max);
+            if (p == null || matches(p, v)) {
+                return v;
+            }
+        }
+        return fit(candidate, min, max);
+    }
+
+    private static final int MAX_PATTERN = 1024;
+    private static final int MAX_MATCH_STEPS = 100_000;
+
+    /**
+     * Matches a page-supplied pattern against a short value, with a step budget: a pattern that
+     * backtracks catastrophically counts as no match instead of hanging the crawl.
+     */
+    static boolean matches(Pattern p, String value) {
+        if (value.length() > PatternGenerator.MAX_LENGTH) {
+            return false;
+        }
+        try {
+            return p.matcher(new BudgetedChars(value, new int[] {MAX_MATCH_STEPS})).matches();
+        } catch (BudgetExceeded | StackOverflowError e) {
+            return false;
+        }
+    }
+
+    private static final class BudgetExceeded extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        BudgetExceeded() {
+            super(null, null, false, false);
+        }
+    }
+
+    private static final class BudgetedChars implements CharSequence {
+        private final String s;
+        private final int[] budget;
+
+        BudgetedChars(String s, int[] budget) {
+            this.s = s;
+            this.budget = budget;
+        }
+
+        @Override
+        public char charAt(int index) {
+            if (--budget[0] < 0) {
+                throw new BudgetExceeded();
+            }
+            return s.charAt(index);
+        }
+
+        @Override
+        public int length() {
+            return s.length();
+        }
+
+        @Override
+        public CharSequence subSequence(int start, int end) {
+            return new BudgetedChars(s.substring(start, end), budget);
+        }
+
+        @Override
+        public String toString() {
+            return s;
+        }
+    }
+
+    private static String fit(String v, int min, int max) {
+        StringBuilder sb = new StringBuilder(v);
+        while (sb.length() < min) {
+            sb.append('a');
+        }
+        if (sb.length() > max) {
+            sb.setLength(Math.max(0, max));
+        }
+        return sb.toString();
+    }
+
+    private static boolean has(String haystack, String... words) {
+        for (String w : RiskClassifier.words(haystack)) {
+            for (String needle : words) {
+                if (w.equals(needle) || (needle.length() > 3 && w.contains(needle))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String attr(FormModel.Field f, String name) {
+        String v = f.attribute(name);
+        return v == null ? "" : v.trim();
+    }
+
+    private static BigDecimal decimal(String s) {
+        if (s == null || s.isEmpty() || "any".equalsIgnoreCase(s) || s.length() > 40) {
+            return null;
+        }
+        try {
+            BigDecimal d = new BigDecimal(s);
+            // 1e999999999 would print as a billion digits.
+            if (Math.abs(d.scale()) > 30 || d.precision() - d.scale() > 30) {
+                return null;
+            }
+            return d;
+        } catch (NumberFormatException | ArithmeticException e) {
+            return null;
+        }
+    }
+
+    private static int integer(String s, int fallback) {
+        try {
+            return s.isEmpty() ? fallback : Integer.parseInt(s);
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+}

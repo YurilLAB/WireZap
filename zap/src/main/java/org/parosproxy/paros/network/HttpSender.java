@@ -169,6 +169,12 @@ public class HttpSender {
      */
     public static final int CLIENT_SPIDER_INITIATOR = 18;
 
+    /**
+     * The ID for WireZap's Adaptive Spider. It is not a crawl initiator for response reuse and is
+     * not watched for sign-ins: the Adaptive Spider tracks sign-in state itself.
+     */
+    public static final int ADAPTIVE_SPIDER_INITIATOR = 19;
+
     private static final HttpRequestConfig NO_REDIRECTS = HttpRequestConfig.builder().build();
     private static final HttpRequestConfig FOLLOW_REDIRECTS =
             HttpRequestConfig.builder().setFollowRedirects(true).build();

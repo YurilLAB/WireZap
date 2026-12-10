@@ -1,0 +1,207 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.adaptivespider.crawl;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * What the crawl found and did not do (rule 14): nodes with their parent edge, gaps, skipped
+ * actions and the access matrix. Thread-safe; the getters return copies.
+ */
+public final class Evidence {
+
+    /**
+     * A node: a fetched request (verified or not) or a lead that was found but not fetched.
+     *
+     * @param id the node id; {@code parentId} is the node whose response led here (-1 for seeds).
+     * @param verified fetched, in scope, not soft-404, not an error or sign-in page.
+     * @param reason why it is not verified (for example cap, budget, risk, scope, soft-404).
+     */
+    public record Node(
+            long id,
+            String identity,
+            String method,
+            String url,
+            String template,
+            int status,
+            String shape,
+            int historyId,
+            String source,
+            int depth,
+            boolean verified,
+            String reason,
+            long parentId) {}
+
+    /** A coverage gap, aggregated: the same kind, identity, target and reason counts up. */
+    public record Gap(String kind, String identity, String target, String reason, int count) {}
+
+    /** An action found but never sent because of its risk class. */
+    public record SkippedAction(
+            String identity,
+            String url,
+            String method,
+            String riskClass,
+            String reason,
+            String foundOn) {}
+
+    /** One route of the access matrix: identity name to outcome. */
+    public record AccessRow(String method, String url, Map<String, String> cells) {}
+
+    private final List<Node> nodes = new ArrayList<>();
+    private int nodeCap = Integer.MAX_VALUE;
+    private int droppedNodes;
+    private final Map<Long, String> urls = new java.util.HashMap<>();
+    private final Map<String, int[]> gapCounts = new LinkedHashMap<>();
+    private final Map<String, String[]> gapKeys = new LinkedHashMap<>();
+    private final Map<String, SkippedAction> skipped = new LinkedHashMap<>();
+    private final Map<String, Map<String, String>> matrix = new LinkedHashMap<>();
+    private long nextId = 1;
+
+    synchronized long nextId() {
+        return nextId++;
+    }
+
+    /** At most this many nodes are kept; the rest are counted (and reported as a gap). */
+    synchronized void setNodeCap(int cap) {
+        this.nodeCap = cap;
+    }
+
+    synchronized int getDroppedNodes() {
+        return droppedNodes;
+    }
+
+    synchronized void addNode(Node node) {
+        if (nodes.size() >= nodeCap) {
+            droppedNodes++;
+            return;
+        }
+        nodes.add(node);
+        urls.put(node.id(), node.url());
+    }
+
+    /** Marks a recorded node as not verified (its answer was the wrong view), with the reason. */
+    synchronized void unverify(long id, String reason) {
+        for (int i = nodes.size() - 1; i >= 0; i--) {
+            Node n = nodes.get(i);
+            if (n.id() == id) {
+                if (n.verified()) {
+                    nodes.set(
+                            i,
+                            new Node(
+                                    n.id(),
+                                    n.identity(),
+                                    n.method(),
+                                    n.url(),
+                                    n.template(),
+                                    n.status(),
+                                    n.shape(),
+                                    n.historyId(),
+                                    n.source(),
+                                    n.depth(),
+                                    false,
+                                    reason,
+                                    n.parentId()));
+                }
+                return;
+            }
+        }
+    }
+
+    /** The URL of a node, or empty. */
+    synchronized String urlOf(long id) {
+        return urls.getOrDefault(id, "");
+    }
+
+    synchronized void gap(String kind, String identity, String target, String reason) {
+        String key = kind + "\u0000" + identity + "\u0000" + target + "\u0000" + reason;
+        gapKeys.putIfAbsent(key, new String[] {kind, identity, target, reason});
+        gapCounts.computeIfAbsent(key, k -> new int[1])[0]++;
+    }
+
+    /**
+     * @return {@code true} if the action was not recorded before.
+     */
+    synchronized boolean skip(SkippedAction action) {
+        String key =
+                action.identity()
+                        + "\u0000"
+                        + action.method()
+                        + "\u0000"
+                        + action.url()
+                        + "\u0000"
+                        + action.riskClass();
+        return skipped.putIfAbsent(key, action) == null;
+    }
+
+    synchronized void accessCell(String method, String url, String identity, String outcome) {
+        matrix.computeIfAbsent(method + " " + url, k -> new LinkedHashMap<>())
+                .putIfAbsent(identity, outcome);
+    }
+
+    synchronized boolean hasAccessCell(String method, String url, String identity) {
+        Map<String, String> row = matrix.get(method + " " + url);
+        return row != null && row.containsKey(identity);
+    }
+
+    public synchronized List<Node> getNodes() {
+        return new ArrayList<>(nodes);
+    }
+
+    public synchronized List<Gap> getGaps() {
+        List<Gap> gaps = new ArrayList<>();
+        for (Map.Entry<String, String[]> e : gapKeys.entrySet()) {
+            String[] k = e.getValue();
+            gaps.add(new Gap(k[0], k[1], k[2], k[3], gapCounts.get(e.getKey())[0]));
+        }
+        return gaps;
+    }
+
+    public synchronized List<SkippedAction> getSkippedActions() {
+        return new ArrayList<>(skipped.values());
+    }
+
+    public synchronized List<AccessRow> getAccessMatrix() {
+        List<AccessRow> rows = new ArrayList<>();
+        for (Map.Entry<String, Map<String, String>> e : matrix.entrySet()) {
+            int sp = e.getKey().indexOf(' ');
+            rows.add(
+                    new AccessRow(
+                            e.getKey().substring(0, sp),
+                            e.getKey().substring(sp + 1),
+                            new LinkedHashMap<>(e.getValue())));
+        }
+        return rows;
+    }
+
+    public synchronized int getGapCount() {
+        int n = 0;
+        for (int[] c : gapCounts.values()) {
+            n += c[0];
+        }
+        return n;
+    }
+
+    public synchronized int getSkippedCount() {
+        return skipped.size();
+    }
+}

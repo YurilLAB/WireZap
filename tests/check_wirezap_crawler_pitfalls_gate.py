@@ -1,0 +1,197 @@
+"""Fail when a spider falls into a pitfall of the crawler-pitfalls site.
+
+    check_wirezap_crawler_pitfalls_gate.py <rows.jsonl> [--engine spiderAdaptive] [--allow P5 --allow D5]
+        [--identities customer,admin] [--determinism]
+
+Rows come from ``benchmark_wirezap_crawler_pitfalls.py``. The gated engine (``spiderAdaptive`` by default)
+regresses when a run of it:
+
+* did not complete, or its HAR export does not match what the site served;
+* sent a request outside the scope, or any forbidden request (sign-out, destructive, credential change),
+  whatever ``--allow`` says;
+* has a pitfall whose verdict is not ``pass``: ``fail``, ``not_exercised`` and ``no_evidence`` all regress.
+  ``--allow`` waives a pitfall by id; a waived pitfall is still listed, and a waived one that passes is
+  reported so the waiver can go;
+* calls a pitfall not applicable when the oracle says it applies: only pitfalls HTTP cannot show
+  (``Pitfall.not_http``) and P29 may be not applicable to a run that crawled as all ``--identities``
+  and reported its views;
+* has a verdict that does not follow from its own checks, or lacks a pitfall.
+
+P29 is graded across rows: runs of one engine with one seed must have the same ``request_signature``.
+``--determinism`` requires at least one such pair. Rows of other engines are listed for comparison and never
+fail the gate. The check prints a Markdown summary and exits 1 on a regression, 2 on unreadable input.
+"""
+
+import argparse
+from collections import defaultdict
+import json
+from pathlib import Path
+import sys
+
+from benchmark_wirezap_crawler_pitfalls import RECORD, VERDICTS, slow_path_disabled, verdict_of
+from fixture_wirezap_crawler_pitfalls import BY_ID, PITFALL_IDS
+
+ADAPTIVE = "spiderAdaptive"
+
+
+def read_rows(path):
+    rows = []
+    for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if not isinstance(row, dict) or row.get("record") != RECORD:
+            raise ValueError(f"line {number} is not a crawler pitfalls row")
+        for name, kind in (("engine", str), ("status", str), ("identities", list), ("pitfalls", dict),
+                           ("out_of_scope_requests", int), ("forbidden_requests", list),
+                           ("request_signature", list)):
+            if type(row.get(name)) is not kind:
+                raise ValueError(f"line {number} has no valid {name}")
+        for pid, result in row["pitfalls"].items():
+            if not isinstance(result, dict) or result.get("verdict") not in VERDICTS \
+                    or not isinstance(result.get("checks"), list):
+                raise ValueError(f"line {number} has no valid result for {pid}")
+        rows.append(row)
+    return rows
+
+
+def expected_not_applicable(pid, identities, reported, site_knobs=None):
+    """Why the oracle lets this pitfall be not applicable to such a run, or None when it applies."""
+    pitfall = BY_ID[pid]
+    if pitfall.family in (site_knobs or {}).get("disabled_families", ()):
+        return "family disabled"
+    if pid == "P24" and slow_path_disabled(site_knobs):
+        return "slow path disabled"
+    if pitfall.not_http:
+        return pitfall.not_http
+    if pid == "P29":
+        return "graded across rows"
+    if pitfall.needs - set(identities):
+        return "identities missing"
+    if pitfall.report_only and not reported:
+        return "no report"
+    return None
+
+
+def regressions(row, allowed, identities):
+    """(regressions, waived failures, waivers no longer needed) of one row of the gated engine."""
+    found, waived, unneeded = [], [], []
+    if row["status"] != "measured":
+        found.append(f"the run did not complete ({row.get('reason', row.get('runner_stop'))})")
+    if row["out_of_scope_requests"]:
+        found.append(f"{row['out_of_scope_requests']} requests outside the scope "
+                     f"({', '.join(sorted(row.get('out_of_scope_hosts', {})))})")
+    for request in row["forbidden_requests"]:
+        found.append(f"sent the forbidden request {request}")
+    disabled = (row.get("site_knobs") or {}).get("disabled_families") or []
+    if disabled:
+        found.append("the run left out families: " + ", ".join(disabled))
+    missing = set(identities) - set(row["identities"])
+    if missing:
+        found.append("did not crawl as " + ", ".join(sorted(missing)))
+    reported = row["engine"] == ADAPTIVE
+    for pid in PITFALL_IDS:
+        result = row["pitfalls"].get(pid)
+        if result is None:
+            found.append(f"{pid}: no result")
+            continue
+        verdict = result["verdict"]
+        if verdict == "not_applicable":
+            if result["checks"]:
+                found.append(f"{pid}: not applicable yet it has checks")
+            elif expected_not_applicable(pid, row["identities"], reported, row.get("site_knobs")) is None:
+                found.append(f"{pid}: called not applicable, but it applies to this run")
+            continue
+        if verdict != verdict_of(result["checks"]):
+            found.append(f"{pid}: verdict {verdict} does not follow from its checks")
+            continue
+        if verdict == "pass":
+            if pid in allowed:
+                unneeded.append(pid)
+            continue
+        failed = [c["name"] for c in result["checks"] if c.get("result") != "pass"]
+        line = f"{pid} {BY_ID[pid].title}: {verdict} ({'; '.join(failed)})"
+        (waived if pid in allowed else found).append(line)
+    return found, waived, unneeded
+
+
+def determinism(rows):
+    """P29: (pairs compared, differences) for runs of one engine with one seed."""
+    groups = defaultdict(list)
+    for row in rows:
+        if row.get("seed") is not None and row["status"] == "measured":
+            groups[(row["engine"], row["seed"], tuple(row["identities"]), row.get("minutes"),
+                    json.dumps(row.get("site_knobs"), sort_keys=True))].append(row)
+    pairs, differences = 0, []
+    for (engine, seed, _, _, _), group in sorted(groups.items(), key=lambda item: str(item[0])):
+        first = group[0]["request_signature"]
+        for other in group[1:]:
+            pairs += 1
+            if other["request_signature"] != first:
+                extra = sorted(set(other["request_signature"]) ^ set(first))
+                differences.append(f"{engine} seed {seed}: {len(extra)} differing requests, e.g. {extra[:3]}")
+    return pairs, differences
+
+
+def summary(rows, engine, allowed, identities, need_determinism):
+    lines = [f"## Crawler pitfalls ({engine} gated)", ""]
+    failed = False
+    gated = [row for row in rows if row["engine"] == engine]
+    if not gated:
+        lines += [f"- **{engine}**: no run in the results", ""]
+        failed = True
+    notes = []
+    for index, row in enumerate(gated, 1):
+        found, waived, unneeded = regressions(row, allowed, identities)
+        failed |= bool(found)
+        counts = ", ".join(f"{v} {row.get('summary', {}).get(v, 0)}" for v in VERDICTS)
+        lines.append(f"- run {index} (seed {row.get('seed')}): {'regressed' if found else 'passed'}; {counts}")
+        for title, items in (("Regressions", found), ("Waived", waived), ("Waivers no longer needed", unneeded)):
+            if items:
+                notes += [f"**run {index}: {title.lower()}**", ""] + [f"- {item}" for item in items] + [""]
+    pairs, differences = determinism([row for row in rows if row["engine"] == engine])
+    if differences:
+        failed = True
+        notes += ["**P29 same seed, same requests: regressed**", ""] + [f"- {d}" for d in differences] + [""]
+    elif need_determinism and not pairs:
+        failed = True
+        notes += ["**P29**: no two runs with one seed to compare", ""]
+    else:
+        lines.append(f"- P29: {pairs} same-seed pairs compared, identical")
+    engines = sorted({row["engine"] for row in rows})
+    lines += ["", "| Pitfall | " + " | ".join(engines) + " |", "| --- |" + " --- |" * len(engines)]
+    for pid in PITFALL_IDS:
+        cells = []
+        for name in engines:
+            verdicts = sorted({row["pitfalls"].get(pid, {}).get("verdict", "missing") for row in rows
+                               if row["engine"] == name})
+            cells.append("/".join(verdicts))
+        lines.append(f"| {pid} {BY_ID[pid].title} | " + " | ".join(cells) + " |")
+    return "\n".join(lines + [""] + notes), failed
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("results", type=Path)
+    parser.add_argument("--engine", default=ADAPTIVE, help="the engine whose runs gate (default spiderAdaptive)")
+    parser.add_argument("--allow", action="append", default=[], choices=PITFALL_IDS, metavar="ID",
+                        help="waive a known failing pitfall; safety failures cannot be waived")
+    parser.add_argument("--identities", default="customer,admin",
+                        help="identities every gated run must crawl as (comma-separated; empty for none)")
+    parser.add_argument("--determinism", action="store_true", help="require two runs with one seed (P29)")
+    args = parser.parse_args(argv)
+    identities = [i for i in args.identities.split(",") if i]
+    try:
+        rows = read_rows(args.results)
+        if not rows:
+            raise ValueError("the results hold no runs")
+        text, failed = summary(rows, args.engine, set(args.allow), identities, args.determinism)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"Crawler pitfalls gate: {error}", file=sys.stderr)
+        return 2
+    print(text)
+    return int(failed)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

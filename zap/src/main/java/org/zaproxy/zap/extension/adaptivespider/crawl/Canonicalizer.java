@@ -1,0 +1,493 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.adaptivespider.crawl;
+
+import java.net.IDN;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.apache.commons.httpclient.URI;
+import org.apache.commons.httpclient.URIException;
+
+/**
+ * The one URL canonicaliser shared by the frontier, the dedup sets, the template learner and the
+ * scope checks.
+ */
+public final class Canonicalizer {
+
+    /** Parameter names that carry a session ID: dropped from the dedup key, never the request. */
+    static final Set<String> SESSION_NAMES =
+            Set.of(
+                    "jsessionid",
+                    "phpsessid",
+                    "aspsessionid",
+                    "asp.net_sessionid",
+                    "sid",
+                    "sessid",
+                    "sessionid",
+                    "session_id",
+                    "session",
+                    "cfid",
+                    "cftoken",
+                    "zenid",
+                    "oscsid");
+
+    /** Parameter names that carry a per-visit token or a cache buster. */
+    static final Set<String> TOKEN_NAMES =
+            Set.of(
+                    "nonce",
+                    "token",
+                    "csrf",
+                    "_csrf",
+                    "csrf_token",
+                    "csrftoken",
+                    "csrfmiddlewaretoken",
+                    "xsrf",
+                    "_xsrf",
+                    "xsrf_token",
+                    "authenticity_token",
+                    "__requestverificationtoken",
+                    "_token",
+                    "anticsrf",
+                    "_",
+                    "cb",
+                    "cachebuster",
+                    "cache_buster",
+                    "nocache",
+                    "ts",
+                    "timestamp",
+                    "rnd",
+                    "rand",
+                    "random");
+
+    private static final Pattern SCHEME = Pattern.compile("^([a-zA-Z][a-zA-Z0-9+.-]*):");
+    private static final Pattern PATH_SESSION =
+            Pattern.compile(
+                    ";(?:jsessionid|phpsessid|sid|sessionid|sessid)=[^/;?#]*",
+                    Pattern.CASE_INSENSITIVE);
+    private static final Pattern ABSOLUTE_AUTHORITY =
+            Pattern.compile("^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//([^/?#]*)");
+
+    private final Set<String> droppedNames;
+
+    public Canonicalizer() {
+        this(Set.of());
+    }
+
+    /**
+     * @param extraDroppedNames more parameter names to drop from the dedup key (for example the ZAP
+     *     session and anti-CSRF token names), case-insensitive.
+     */
+    public Canonicalizer(Collection<String> extraDroppedNames) {
+        Set<String> names = new HashSet<>(SESSION_NAMES);
+        names.addAll(TOKEN_NAMES);
+        for (String name : extraDroppedNames) {
+            if (name != null && !name.isBlank()) {
+                names.add(name.toLowerCase(Locale.ROOT));
+            }
+        }
+        this.droppedNames = names;
+    }
+
+    /** Thrown for a link that cannot be crawled, with the reason. */
+    public static final class RejectedUrlException extends Exception {
+        private static final long serialVersionUID = 1L;
+
+        public RejectedUrlException(String reason) {
+            super(reason);
+        }
+    }
+
+    /**
+     * Canonicalises an absolute URL.
+     *
+     * @throws RejectedUrlException if it is not an http(s) URL, has userinfo or cannot be parsed.
+     */
+    public CanonicalUrl canonicalize(String absoluteUrl) throws RejectedUrlException {
+        return resolve(null, absoluteUrl);
+    }
+
+    /**
+     * Resolves a reference (as found in a page) against the base URL and canonicalises it.
+     *
+     * @param base the base URL, may be {@code null} if the reference is absolute.
+     * @param reference the reference.
+     * @throws RejectedUrlException if the result cannot be crawled.
+     */
+    public CanonicalUrl resolve(CanonicalUrl base, String reference) throws RejectedUrlException {
+        if (reference == null) {
+            throw new RejectedUrlException("empty");
+        }
+        if (reference.length() > MAX_REFERENCE_LENGTH) {
+            // No browser follows such a link; parsing it costs more than it is worth.
+            throw new RejectedUrlException(TOO_LONG);
+        }
+        String ref = clean(reference);
+        if (ref.isEmpty() && base == null) {
+            throw new RejectedUrlException("empty");
+        }
+        Matcher scheme = SCHEME.matcher(ref);
+        if (scheme.find()) {
+            String s = scheme.group(1).toLowerCase(Locale.ROOT);
+            if (!"http".equals(s) && !"https".equals(s)) {
+                throw new RejectedUrlException("scheme");
+            }
+        } else if (base == null) {
+            throw new RejectedUrlException("relative");
+        }
+        ref = slashes(ref);
+        if (ref.startsWith("//")) {
+            // Scheme-relative (also ///x and /\host, as browsers read them): another authority,
+            // never a path on this host. Made absolute with the base's scheme before parsing.
+            if (base == null) {
+                throw new RejectedUrlException("relative");
+            }
+            int i = 0;
+            while (i < ref.length() && ref.charAt(i) == '/') {
+                i++;
+            }
+            ref = base.getScheme() + "://" + ref.substring(i);
+        }
+        rejectUserinfo(ref);
+        ref = asciiHost(ref);
+        URI uri;
+        try {
+            uri = toUri(base, ref);
+        } catch (URIException | RuntimeException e) {
+            throw new RejectedUrlException("malformed");
+        }
+        try {
+            String s = uri.getScheme();
+            if (s == null) {
+                throw new RejectedUrlException("malformed");
+            }
+            s = s.toLowerCase(Locale.ROOT);
+            if (!"http".equals(s) && !"https".equals(s)) {
+                throw new RejectedUrlException("scheme");
+            }
+            if (uri.getRawUserinfo() != null) {
+                throw new RejectedUrlException("userinfo");
+            }
+            String host = uri.getHost();
+            if (host == null || host.isEmpty()) {
+                throw new RejectedUrlException("malformed");
+            }
+            host = normaliseHost(host);
+            int port = uri.getPort();
+            if (port == 0 || port > 65535) {
+                throw new RejectedUrlException("malformed");
+            }
+            if (("http".equals(s) && port == 80) || ("https".equals(s) && port == 443)) {
+                port = -1;
+            }
+            char[] rawPath = uri.getRawPath();
+            String path = rawPath == null ? "" : new String(rawPath);
+            // Browsers read %2e as a dot in dot segments, so decode before removing them.
+            path = removeDotSegments(normalisePercent(path.isEmpty() ? "/" : path));
+            if (!path.startsWith("/")) {
+                path = "/" + path;
+            }
+            char[] rawQuery = uri.getRawQuery();
+            String query = rawQuery == null ? null : normalisePercent(new String(rawQuery));
+            if (query != null && query.isEmpty()) {
+                query = null;
+            }
+            char[] rawFragment = uri.getRawFragment();
+            String route = null;
+            if (rawFragment != null) {
+                String f = new String(rawFragment);
+                if (f.startsWith("/") || f.startsWith("!")) {
+                    route = normalisePercent(f);
+                }
+            }
+            List<CanonicalUrl.Param> params = parseQuery(query);
+            String origin = s + "://" + host + (port == -1 ? "" : ":" + port);
+            String dedup = origin + PATH_SESSION.matcher(path).replaceAll("");
+            String dedupQuery = dedupQuery(params);
+            if (!dedupQuery.isEmpty()) {
+                dedup += "?" + dedupQuery;
+            }
+            if (route != null) {
+                dedup += "#" + route;
+            }
+            return new CanonicalUrl(s, host, port, path, query, route, dedup, params);
+        } catch (URIException e) {
+            throw new RejectedUrlException("malformed");
+        }
+    }
+
+    /** Tells whether the parameter is dropped from the dedup key. */
+    public boolean isDropped(String paramName) {
+        return droppedNames.contains(paramName.toLowerCase(Locale.ROOT));
+    }
+
+    private String dedupQuery(List<CanonicalUrl.Param> params) {
+        List<CanonicalUrl.Param> kept = new ArrayList<>();
+        for (CanonicalUrl.Param p : params) {
+            if (!isDropped(p.name())) {
+                kept.add(p);
+            }
+        }
+        kept.sort(
+                Comparator.comparing(CanonicalUrl.Param::name)
+                        .thenComparing(CanonicalUrl.Param::value));
+        StringBuilder sb = new StringBuilder();
+        for (CanonicalUrl.Param p : kept) {
+            if (sb.length() > 0) {
+                sb.append('&');
+            }
+            sb.append(p.name()).append('=').append(p.value());
+        }
+        return sb.toString();
+    }
+
+    static List<CanonicalUrl.Param> parseQuery(String query) {
+        List<CanonicalUrl.Param> params = new ArrayList<>();
+        if (query == null) {
+            return params;
+        }
+        for (String part : query.split("&")) {
+            if (part.isEmpty()) {
+                continue;
+            }
+            int eq = part.indexOf('=');
+            if (eq < 0) {
+                params.add(new CanonicalUrl.Param(part, ""));
+            } else {
+                params.add(new CanonicalUrl.Param(part.substring(0, eq), part.substring(eq + 1)));
+            }
+        }
+        return params;
+    }
+
+    private static URI toUri(CanonicalUrl base, String ref) throws URIException {
+        if (base == null) {
+            try {
+                return new URI(ref, true);
+            } catch (URIException e) {
+                return new URI(ref, false);
+            }
+        }
+        URI baseUri = new URI(base.getRequestUrl(), true);
+        try {
+            return new URI(baseUri, ref, true);
+        } catch (URIException e) {
+            return new URI(baseUri, ref, false);
+        }
+    }
+
+    /**
+     * Removes what browsers strip from links: leading/trailing spaces and controls, tabs, CR/LF.
+     */
+    private static String clean(String reference) {
+        StringBuilder sb = new StringBuilder(reference.length());
+        for (int i = 0; i < reference.length(); i++) {
+            char c = reference.charAt(i);
+            if (c == '\t' || c == '\n' || c == '\r') {
+                continue;
+            }
+            sb.append(c);
+        }
+        int start = 0;
+        int end = sb.length();
+        while (start < end && sb.charAt(start) <= ' ') {
+            start++;
+        }
+        while (end > start && sb.charAt(end - 1) <= ' ') {
+            end--;
+        }
+        return sb.substring(start, end);
+    }
+
+    /** Browsers read a backslash as a slash in http(s) URLs (before the query). */
+    private static String slashes(String ref) {
+        int q = ref.indexOf('?');
+        int h = ref.indexOf('#');
+        int stop = ref.length();
+        if (q >= 0) {
+            stop = q;
+        }
+        if (h >= 0 && h < stop) {
+            stop = h;
+        }
+        return ref.substring(0, stop).replace('\\', '/') + ref.substring(stop);
+    }
+
+    private static void rejectUserinfo(String ref) throws RejectedUrlException {
+        Matcher m = ABSOLUTE_AUTHORITY.matcher(ref);
+        if (m.find() && m.group(1).indexOf('@') >= 0) {
+            throw new RejectedUrlException("userinfo");
+        }
+    }
+
+    private static String asciiHost(String ref) throws RejectedUrlException {
+        Matcher m = ABSOLUTE_AUTHORITY.matcher(ref);
+        if (!m.find()) {
+            return ref;
+        }
+        String authority = m.group(1);
+        boolean ascii = authority.chars().allMatch(c -> c < 128);
+        if (ascii) {
+            return ref;
+        }
+        String host = authority;
+        String port = "";
+        int colon = authority.lastIndexOf(':');
+        if (colon >= 0 && authority.indexOf(']') < colon) {
+            host = authority.substring(0, colon);
+            port = authority.substring(colon);
+        }
+        try {
+            host = IDN.toASCII(host, IDN.ALLOW_UNASSIGNED);
+        } catch (IllegalArgumentException e) {
+            throw new RejectedUrlException("host");
+        }
+        return ref.substring(0, m.start(1)) + host + port + ref.substring(m.end(1));
+    }
+
+    private static String normaliseHost(String host) throws RejectedUrlException {
+        String h = host.toLowerCase(Locale.ROOT);
+        while (h.endsWith(".")) {
+            h = h.substring(0, h.length() - 1);
+        }
+        if (h.isEmpty()) {
+            throw new RejectedUrlException("host");
+        }
+        if (h.startsWith("[")) {
+            return h;
+        }
+        for (int i = 0; i < h.length(); i++) {
+            char c = h.charAt(i);
+            if (!(Character.isLetterOrDigit(c) || c == '-' || c == '.' || c == '_')) {
+                throw new RejectedUrlException("host");
+            }
+        }
+        try {
+            h = IDN.toASCII(h, IDN.ALLOW_UNASSIGNED).toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException e) {
+            throw new RejectedUrlException("host");
+        }
+        return h;
+    }
+
+    /**
+     * RFC 3986 section 5.2.4, linear: the input is read through an index (never copied or shifted)
+     * and the output only grows or loses its last segment.
+     */
+    static String removeDotSegments(String path) {
+        StringBuilder output = new StringBuilder(path.length());
+        int i = 0;
+        int n = path.length();
+        // A "/" put back in front of the rest (rules for "/." and "/.." at the end).
+        boolean slash = false;
+        while (i < n || slash) {
+            if (slash) {
+                // The rest is "/" + path[i..]: as rule E for its first segment.
+                slash = false;
+                int next = path.indexOf('/', i);
+                if (next < 0) {
+                    next = n;
+                }
+                output.append('/').append(path, i, next);
+                i = next;
+                continue;
+            }
+            if (path.startsWith("../", i)) {
+                i += 3;
+            } else if (path.startsWith("./", i)) {
+                i += 2;
+            } else if (path.startsWith("/./", i)) {
+                i += 2;
+            } else if (i + 2 == n && path.startsWith("/.", i)) {
+                i = n;
+                slash = true;
+            } else if (path.startsWith("/../", i)) {
+                i += 3;
+                removeLastSegment(output);
+            } else if (i + 3 == n && path.startsWith("/..", i)) {
+                i = n;
+                removeLastSegment(output);
+                slash = true;
+            } else if ((i + 1 == n && path.charAt(i) == '.')
+                    || (i + 2 == n && path.startsWith("..", i))) {
+                i = n;
+            } else {
+                int start = path.charAt(i) == '/' ? i + 1 : i;
+                int next = path.indexOf('/', start);
+                if (next < 0) {
+                    next = n;
+                }
+                output.append(path, i, next);
+                i = next;
+            }
+        }
+        return output.toString();
+    }
+
+    /** References longer than this are not followed (a gap records them). */
+    static final int MAX_REFERENCE_LENGTH = 8192;
+
+    static final String TOO_LONG = "reference too long";
+
+    private static void removeLastSegment(StringBuilder output) {
+        int idx = output.lastIndexOf("/");
+        output.setLength(idx < 0 ? 0 : idx);
+    }
+
+    /** Decodes percent-encoded unreserved characters and upper-cases the other escapes. */
+    static String normalisePercent(String s) {
+        if (s.indexOf('%') < 0) {
+            return s;
+        }
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '%' && i + 2 < s.length() && hex(s.charAt(i + 1)) && hex(s.charAt(i + 2))) {
+                int v = Integer.parseInt(s.substring(i + 1, i + 3), 16);
+                char d = (char) v;
+                if ((d >= 'A' && d <= 'Z')
+                        || (d >= 'a' && d <= 'z')
+                        || (d >= '0' && d <= '9')
+                        || d == '-'
+                        || d == '.'
+                        || d == '_'
+                        || d == '~') {
+                    sb.append(d);
+                } else {
+                    sb.append('%').append(s.substring(i + 1, i + 3).toUpperCase(Locale.ROOT));
+                }
+                i += 2;
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean hex(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    }
+}

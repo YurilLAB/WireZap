@@ -9,6 +9,9 @@ counts. ``check_wirezap_crawl_gate.py`` compares rows with a recorded baseline.
 Run it through the museum launcher, which resolves the fixture's names to loopback in a network of its own::
 
     tests/run_museum_benchmark.sh --editions <installation> <firefox> --edition expanded --output rows.jsonl
+
+The Adaptive Spider runs only when asked for (``--engine spiderAdaptive``); its rows are gated against
+``tests/fixtures/crawl-baseline-adaptive.json``, not the browser baselines CI uses.
 """
 
 import argparse
@@ -29,11 +32,15 @@ from fixture_wirezap_museum_editions import (
     EDITIONS, MEMBER, SIGN_OUT, SIGNED_IN_MARK, SIGNED_OUT_MARK, TRAP_FAMILIES, controls, edition_site, eligible,
     member_pages, trap_family,
 )
-from live_wirezap_spider_discovery import fixture_spider_job, launch_fixture_plan, terminate_run
+from live_wirezap_spider_discovery import (
+    ADAPTIVE_ENGINE, adaptive_seconds, browser_job, fixture_spider_job, launch_fixture_plan, run_adaptive,
+    terminate_run,
+)
 from tools.wirezap.har import MAX_HAR_BYTES
 from tools.wirezap.json_input import decode_json, read_bytes
 
-ENGINES = ("spider", "spiderClient", "spiderAjax")
+# spiderAdaptive is opt-in: it runs only when asked for with --engine, never by default.
+ENGINES = ("spider", "spiderClient", "spiderAjax", ADAPTIVE_ENGINE)
 SCOPE = ("museum", "collection")
 RECORD = "crawl_edition"
 # The CSRF token in the form replaces this text when ZAP signs in; it appears nowhere else in the body.
@@ -62,7 +69,7 @@ def sign_in_method(engine):
     With the authentication helper installed, as in WireZap, the Client Spider leaves a form user's
     session to the helper's browser sign-in, which only a browser-based method starts.
     """
-    return "form" if engine == "spider" else "browser"
+    return "form" if engine in ("spider", ADAPTIVE_ENGINE) else "browser"
 
 
 def authentication(site, engine, chrome):
@@ -96,6 +103,42 @@ def plan(site, engine, output, *, chrome=False, minutes=3, signed_in=False):
         "jobs": [job, {"type": "export", "parameters": {"type": "har", "source": "all", "context": "docs",
                                                         "fileName": str(output)}}],
     }
+
+
+def adaptive_options(site, signed_in):
+    """The Adaptive Spider's context, sign-in and users, made through the API as the plan makes them.
+
+    Signed in, it crawls as the member alone (guest=false), like the other spiders, with the same sign-out
+    exclusion; anonymous, it crawls as the guest only.
+    """
+    options = {"include": [re.escape(site.origins[o]) + r"(?:/.*)?" for o in SCOPE],
+               "har_bases": [site.origins[o] + "/" for o in SCOPE], "guest": not signed_in}
+    if signed_in:
+        sign_in = site.base + "/friends/sign-in"
+        options.update(
+            exclude=[re.escape(site.base + SIGN_OUT) + r"(?:[?#].*)?"],
+            authentication={"loginUrl": sign_in, "loginPageUrl": sign_in,
+                            "loginRequestData": f"csrf_token={_CSRF_PLACEHOLDER}&username={{%username%}}"
+                                                "&password={%password%}",
+                            "loggedInRegex": _java_literal(SIGNED_IN_MARK),
+                            "loggedOutRegex": _java_literal(SIGNED_OUT_MARK)},
+            users=[{"name": "friend", "credentials": dict(MEMBER)}])
+    return options
+
+
+ADAPTIVE_VIEW_KEYS = {"scanState": "adaptive_scan_state", "gaps": "adaptive_gaps",
+                      "skippedActions": "adaptive_skipped_actions", "accessMatrix": "adaptive_access_matrix"}
+
+
+def adaptive_row(run):
+    """The spider's own account, kept beside the site's truth: extra keys the gate does not read."""
+    views = run.get("views", {})
+    row = {key: views.get(view) for view, key in ADAPTIVE_VIEW_KEYS.items()}
+    states = views.get("states")
+    row["adaptive_states"] = len(states) if isinstance(states, list) else None
+    row["adaptive_scan"] = run.get("scan")
+    row["zap_hosts"] = run.get("all_hosts", {})
+    return row
 
 
 def site_facts(site, arrivals, signed_in):
@@ -163,24 +206,37 @@ def measure(installation, browser, edition, engine, *, chrome=False, signed_in=F
         work = Path(tmp)
         capture = work / "museum.har"
         started = time.monotonic()
+        adaptive = None
         with (work / "automation.log").open("wb") as log:
             try:
-                stop, code = launch_fixture_plan(
-                    plan(site, engine, capture, chrome=chrome, minutes=minutes, signed_in=signed_in),
-                    installation, browser, work, 120 + 60 * minutes, stdout=log, chrome=chrome, config=config)
+                if engine == ADAPTIVE_ENGINE:
+                    adaptive = run_adaptive(installation, work, site.base + "/", minutes=minutes, config=config,
+                                            stdout=log, **adaptive_options(site, signed_in))
+                    stop, code = adaptive["runner_stop"], adaptive["exit_code"]
+                    if (work / "adaptive.har").is_file():
+                        (work / "adaptive.har").replace(capture)
+                else:
+                    stop, code = launch_fixture_plan(
+                        plan(site, engine, capture, chrome=chrome, minutes=minutes, signed_in=signed_in),
+                        installation, browser, work, 120 + 60 * minutes, stdout=log, chrome=chrome, config=config)
             except KeyboardInterrupt as interruption:
                 stop, code = ("terminated", 143) if interruption.args == (signal.SIGTERM,) else ("cancelled", 130)
         arrivals = site.arrivals()
-        spent = job_seconds((work / "automation.log").read_text(encoding="utf-8", errors="replace"))
+        if adaptive is not None:
+            # The Adaptive Spider reports its own run time and why it stopped.
+            spent, limited = adaptive_seconds(adaptive["views"])
+        else:
+            spent = job_seconds((work / "automation.log").read_text(encoding="utf-8", errors="replace"))
+            limited = spent is not None and spent >= 60 * minutes
         row = {"record": RECORD, "edition": edition, "engine": engine, "signed_in": signed_in,
                # A spider stops at its time limit; which pages it reached by then can vary from run to run.
-               "job_seconds": spent, "time_limited": spent is not None and spent >= 60 * minutes,
+               "job_seconds": spent, "time_limited": limited,
                **({"sign_in_method": sign_in_method(engine)} if signed_in else {}),
                "browser": "chrome" if chrome else "firefox", "minutes": minutes, "config": list(config),
                "runner_stop": stop, "exit_code": code, "elapsed_seconds": round(time.monotonic() - started),
                "origin_requests": sum(origin in SCOPE for origin, _ in arrivals),
                "eligible": len(eligible(edition, signed_in)), "status": "incomplete",
-               **site_facts(site, arrivals, signed_in)}
+               **site_facts(site, arrivals, signed_in), **({} if adaptive is None else adaptive_row(adaptive))}
         if keep is not None:
             row["kept_as"] = _keep_run(keep, f"{edition}-{engine}", work, capture, arrivals)
         if stop != "finished" or code != 0:
@@ -197,7 +253,7 @@ def measure(installation, browser, edition, engine, *, chrome=False, signed_in=F
             return {**row, "reason": "invalid_har"}
         if "home" not in row["http"]:
             return {**row, "reason": "missing_entrance"}
-        if engine != "spider" and not row["documents"]:
+        if browser_job(engine) and not row["documents"]:
             return {**row, "reason": "missing_browser_document"}
         row["status"] = "measured"
         return row
@@ -221,7 +277,7 @@ def main(argv=None):
     parser.add_argument("--chrome", action="store_true", help="drive the browser spiders with Chrome")
     parser.add_argument("--edition", choices=EDITIONS, action="append", help="editions to crawl (default all)")
     parser.add_argument("--engine", choices=ENGINES, action="append",
-                        help="spiders to run (default spider and spiderClient)")
+                        help="spiders to run (default spider and spiderClient; spiderAdaptive only when named)")
     parser.add_argument("--no-sign-in", action="store_true", help="crawl the members edition only anonymously")
     parser.add_argument("--repeats", type=int, choices=range(1, 21), default=1, metavar="1-20")
     parser.add_argument("--minutes", type=int, choices=range(1, 11), default=3, metavar="1-10",

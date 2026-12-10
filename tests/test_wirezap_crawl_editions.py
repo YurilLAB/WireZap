@@ -286,6 +286,25 @@ class RecordedBaselineTest(unittest.TestCase):
                 self.assertTrue(all(run["runs"] >= 2 for run in baseline["runs"].values()))
                 self.assertEqual(gate.summary(recorded, baseline, rows)[1], False)
 
+    def test_the_adaptive_spiders_baseline_comes_from_its_recorded_rows(self):
+        # The Adaptive Spider is opt-in: CI never runs it, so its baseline is a file of its own, used with
+        # --engine spiderAdaptive, and the browsers' baselines must not name it.
+        root = Path(__file__).resolve().parents[1]
+        expected = {f"{edition}/spiderAdaptive/{state}" for edition in ("classic", "expanded", "members", "traps")
+                    for state in ("anonymous", "signed-in") if state == "anonymous" or edition == "members"}
+        (rows,) = sorted((root / "docs/benchmarks").glob("crawl-editions-adaptive-*.jsonl"))
+        baseline = json.loads((root / "tests/fixtures/crawl-baseline-adaptive.json").read_text(encoding="utf-8"))
+        recorded = gate.read_rows(rows)
+        self.assertEqual(gate.build_baseline(recorded, baseline["note"]), baseline)
+        self.assertEqual(set(baseline["runs"]), expected)
+        self.assertTrue(all(run["runs"] >= 2 for run in baseline["runs"].values()))
+        self.assertEqual(gate.summary(recorded, baseline, rows)[1], False)
+        for browser in ("chrome", "firefox"):
+            other = root / f"tests/fixtures/crawl-baseline-{browser}.json"
+            if other.exists():
+                runs = json.loads(other.read_text(encoding="utf-8"))["runs"]
+                self.assertFalse([name for name in runs if "/spiderAdaptive/" in name])
+
 
 if __name__ == "__main__":
     unittest.main()

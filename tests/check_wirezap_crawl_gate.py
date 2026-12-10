@@ -23,6 +23,10 @@ than two pages fewer than the fewest any recorded run reached, not when it misse
 finished in time must reach the pages every recorded run that finished in time reached. Control pages never count
 as coverage.
 
+The Adaptive Spider names each soft-404 probe at random (``/visit/abcdefghijkl-wz``), so a probe's name reads
+as ``{probe}``: a probe in a directory no recorded run probed still regresses, another name for the same one does
+not.
+
 Pages reached and requests gone since the baseline pass and are listed, so the baseline can be raised with
 ``--write``. All the rows and the baseline must come from the same browser. The check prints a Markdown summary,
 suitable for a CI job summary, and exits 1 on a regression.
@@ -31,6 +35,7 @@ suitable for a CI job summary, and exits 1 on a regression.
 import argparse
 import json
 from pathlib import Path
+import re
 import sys
 
 RECORD = "crawl_edition"
@@ -39,6 +44,8 @@ TRAP_SLACK = (2, 10)
 REQUEST_SLACK = (2, 50)
 # Pages a run that stopped at its time limit may reach fewer than the fewest recorded.
 TIME_LIMITED_PAGE_SLACK = 2
+# The random name of an Adaptive Spider soft-404 probe, one path segment.
+_PROBE = re.compile(r"(?<=/)[a-z]{12}-wz(?=$|[/?])")
 
 
 def key(row):
@@ -63,6 +70,7 @@ def read_rows(path):
             for name in ("http", "documents", "missing", "control_hits", "not_found"):
                 if type(row.get(name)) is not list or not all(type(item) is str for item in row[name]):
                     raise ValueError(f"line {number} has no valid {name}")
+            row["not_found"] = sorted({_PROBE.sub("{probe}", target) for target in row["not_found"]})
         rows.append(row)
     return rows
 

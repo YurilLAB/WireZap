@@ -1,0 +1,760 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.adaptivespider.crawl;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import net.sf.json.JSON;
+import net.sf.json.JSONArray;
+import net.sf.json.JSONException;
+import net.sf.json.JSONObject;
+import net.sf.json.JSONSerializer;
+
+/** The HTTP analysis and API discovery sources of version 1. */
+public final class HttpSources {
+
+    private static final int MAX_SITEMAP_ENTRIES = 1000;
+    private static final int MAX_OPENAPI_OPERATIONS = 500;
+    private static final Pattern COMMENT_URL =
+            Pattern.compile(
+                    "(?i)(?:https?://[^\\s\"'<>]+|(?<![\\w/<])/[A-Za-z0-9_\\-.~%/]+(?:\\?[^\\s\"'<>]*)?)");
+    private static final int MAX_LOC_LENGTH = 2048;
+    private static final int MAX_PROSE_PATHS = 50;
+    private static final int MAX_ROBOTS_LINES = 10_000;
+    private static final int MAX_JSON_CHARS = 2_000_000;
+
+    /** Markup left in a comment: href and src values, relative ones included. */
+    private static final Pattern COMMENT_ATTRIBUTE =
+            Pattern.compile("(?i)\\b(?:href|src|action)\\s*+=\\s*+[\"']([^\"'<>\\s]{1,2048})[\"']");
+
+    private HttpSources() {}
+
+    /** All version 1 sources, in the order they run. */
+    public static List<DiscoverySource> defaults() {
+        List<DiscoverySource> sources = new ArrayList<>();
+        sources.add(new Html());
+        sources.add(new Js());
+        sources.add(new Robots());
+        sources.add(new Sitemap());
+        sources.add(new Feed());
+        sources.add(new OpenApi());
+        sources.add(new JsonLinks());
+        return sources;
+    }
+
+    /** The keys of a JSON object, sorted (net.sf.json returns a raw set). */
+    static List<String> sortedKeys(JSONObject o) {
+        List<String> keys = new ArrayList<>();
+        for (Object k : o.keySet()) {
+            keys.add(String.valueOf(k));
+        }
+        keys.sort(null);
+        return keys;
+    }
+
+    /** Links, forms, frames, scripts, meta refresh, comments and inline scripts of HTML pages. */
+    static final class Html implements DiscoverySource {
+        @Override
+        public String getName() {
+            return "html";
+        }
+
+        @Override
+        public boolean accepts(Page page) {
+            return page.getHtml() != null;
+        }
+
+        @Override
+        public void discover(Page page, Sink sink) {
+            HtmlPage html = page.getHtml();
+            CanonicalUrl base = page.getUrl();
+            if (html.getBaseHref() != null) {
+                try {
+                    base = new Canonicalizer().resolve(page.getUrl(), html.getBaseHref());
+                } catch (Canonicalizer.RejectedUrlException e) {
+                    // Keep the page URL.
+                }
+            }
+            for (HtmlPage.Link link : html.getLinks()) {
+                sink.link(base, link.href(), Lead.SOURCE_LINK, link.text(), link.labels());
+            }
+            for (String src : html.getFrameSrcs()) {
+                sink.link(base, src, Lead.SOURCE_LINK, "", "");
+            }
+            if (html.getMetaRefresh() != null) {
+                sink.link(base, html.getMetaRefresh(), Lead.SOURCE_LINK, "", "");
+            }
+            for (String src : html.getScriptSrcs()) {
+                sink.link(base, src, Lead.SOURCE_JS, "", "");
+            }
+            for (HtmlPage.PageForm form : html.getForms()) {
+                sink.form(base, form.form(), Lead.SOURCE_FORM);
+            }
+            boolean longComment = false;
+            for (String comment : html.getComments()) {
+                if (comment.length() > 65_536) {
+                    comment = comment.substring(0, 65_536);
+                    longComment = true;
+                }
+                // Markup commented out (<a href="winter-lights">) names relative links too.
+                Matcher a = COMMENT_ATTRIBUTE.matcher(comment);
+                while (a.find()) {
+                    sink.link(base, a.group(1), Lead.SOURCE_LINK, "", "comment");
+                }
+                Matcher m = COMMENT_URL.matcher(comment);
+                while (m.find()) {
+                    sink.link(base, m.group(), Lead.SOURCE_LINK, "", "comment");
+                }
+            }
+            // A path named in the prose ("used to live at /exhibitions/1998-catalogue.").
+            String text = html.getText();
+            if (text.length() > 262_144) {
+                text = text.substring(0, 262_144);
+            }
+            if (longComment) {
+                sink.gap("cap", page.getUrl().getRequestUrl(), "comment over 64 KB cut");
+            }
+            Matcher t = COMMENT_URL.matcher(text);
+            int named = 0;
+            while (t.find()) {
+                // Trailing punctuation off with a loop: a regex is quadratic on a run of dots.
+                int end = t.end();
+                while (end > t.start() && ".,;:!?)".indexOf(text.charAt(end - 1)) >= 0) {
+                    end--;
+                }
+                if (end - t.start() < 3 || end - t.start() > MAX_LOC_LENGTH) {
+                    continue;
+                }
+                String ref = text.substring(t.start(), end);
+                if (ref.chars().anyMatch(Character::isLetter)) {
+                    if (named == MAX_PROSE_PATHS) {
+                        sink.gap(
+                                "cap",
+                                page.getUrl().getRequestUrl(),
+                                "prose: " + MAX_PROSE_PATHS + " paths read, more not");
+                        break;
+                    }
+                    named++;
+                    sink.link(base, ref, Lead.SOURCE_LINK, "", "text");
+                }
+            }
+            int longLiterals = 0;
+            for (String script : html.getInlineScripts()) {
+                longLiterals += JsExtractor.extract(base, script, sink);
+            }
+            for (String handler : html.getEventHandlers()) {
+                longLiterals += JsExtractor.extract(base, handler, sink);
+            }
+            longLiterals(sink, page, longLiterals);
+        }
+    }
+
+    /** Script literals too long to read, counted once per page. */
+    static void longLiterals(DiscoverySource.Sink sink, DiscoverySource.Page page, int count) {
+        if (count > 0) {
+            sink.gap(
+                    "cap",
+                    page.getUrl().getRequestUrl(),
+                    "script literals over "
+                            + JsExtractor.MAX_LITERAL
+                            + " characters skipped: "
+                            + count);
+        }
+    }
+
+    /** JavaScript files: endpoints where they are used, path literals, source maps (listed). */
+    static final class Js implements DiscoverySource {
+        @Override
+        public String getName() {
+            return "js";
+        }
+
+        @Override
+        public boolean accepts(Page page) {
+            String t = page.getMediaType();
+            return t.contains("javascript")
+                    || t.contains("ecmascript")
+                    || (page.getHtml() == null && page.getUrl().getPath().endsWith(".js"));
+        }
+
+        @Override
+        public void discover(Page page, Sink sink) {
+            longLiterals(sink, page, JsExtractor.extract(page.getUrl(), page.getBody(), sink));
+        }
+    }
+
+    /** robots.txt read as discovery: Allow, Disallow and Sitemap lines (not obeyed). */
+    static final class Robots implements DiscoverySource {
+        @Override
+        public String getName() {
+            return "robots";
+        }
+
+        @Override
+        public boolean accepts(Page page) {
+            return page.getUrl().getPath().equals("/robots.txt") && page.getHtml() == null;
+        }
+
+        @Override
+        public void discover(Page page, Sink sink) {
+            String body = page.getBody();
+            int from = 0;
+            int lines = 0;
+            while (from < body.length()) {
+                if (lines++ == MAX_ROBOTS_LINES) {
+                    sink.gap(
+                            "cap",
+                            page.getUrl().getRequestUrl(),
+                            "robots.txt: " + MAX_ROBOTS_LINES + " lines read, more not");
+                    break;
+                }
+                int eol = body.indexOf('\n', from);
+                if (eol < 0) {
+                    eol = body.length();
+                }
+                String line = body.substring(from, eol);
+                from = eol + 1;
+                if (line.endsWith("\r")) {
+                    line = line.substring(0, line.length() - 1);
+                }
+                String l = line;
+                int hash = l.indexOf('#');
+                if (hash >= 0) {
+                    l = l.substring(0, hash);
+                }
+                int colon = l.indexOf(':');
+                if (colon < 0) {
+                    continue;
+                }
+                String field = l.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+                String value = l.substring(colon + 1).trim();
+                if (value.isEmpty()) {
+                    continue;
+                }
+                if ("sitemap".equals(field)) {
+                    sink.link(page.getUrl(), value, Lead.SOURCE_ROBOTS, "", "");
+                } else if ("allow".equals(field) || "disallow".equals(field)) {
+                    int star = value.indexOf('*');
+                    String path = star >= 0 ? value.substring(0, star) : value;
+                    if (path.endsWith("$")) {
+                        path = path.substring(0, path.length() - 1);
+                    }
+                    if (path.startsWith("/") && path.length() > 1) {
+                        sink.link(page.getUrl(), path, Lead.SOURCE_ROBOTS, "", "");
+                    }
+                }
+            }
+        }
+    }
+
+    /** sitemap.xml and sitemap indexes. */
+    /**
+     * RSS and Atom feeds: the channel's and every item's {@code <link>URL</link>}, and Atom's
+     * {@code <link href="URL"/>}. Scanned with indexOf (linear on any input).
+     */
+    static final class Feed implements DiscoverySource {
+        private static final int MAX_FEED_LINKS = 5000;
+
+        @Override
+        public String getName() {
+            return "feed";
+        }
+
+        @Override
+        public boolean accepts(Page page) {
+            if (page.getHtml() != null) {
+                return false;
+            }
+            String body = page.getBody();
+            String head = body.substring(0, Math.min(body.length(), 2048));
+            return head.contains("<rss") || head.contains("<feed") || head.contains("<rdf:RDF");
+        }
+
+        @Override
+        public void discover(Page page, Sink sink) {
+            String body = page.getBody();
+            int from = 0;
+            int n = 0;
+            while (true) {
+                int open = indexOfIgnoreCase(body, "<link", from, body.length());
+                if (open < 0) {
+                    break;
+                }
+                // Every <link> counts, read or not: an unclosed one cannot make the scan long.
+                if (n++ == MAX_FEED_LINKS) {
+                    sink.gap(
+                            "cap",
+                            page.getUrl().getRequestUrl(),
+                            "feed: " + MAX_FEED_LINKS + " links read, more not");
+                    break;
+                }
+                int end = body.indexOf('>', open);
+                if (end < 0) {
+                    break;
+                }
+                from = end + 1;
+                char after = open + 5 < body.length() ? body.charAt(open + 5) : '>';
+                if (after != '>'
+                        && after != ' '
+                        && after != '/'
+                        && after != '\t'
+                        && after != '\n'
+                        && after != '\r') {
+                    continue;
+                }
+                String tag = body.substring(open, end);
+                String href = attribute(tag, "href");
+                if (href == null && body.charAt(end - 1) != '/') {
+                    int close =
+                            indexOfIgnoreCase(
+                                    body, "</link>", end, Math.min(body.length(), end + 4096 + 7));
+                    if (close < 0) {
+                        continue;
+                    }
+                    href = body.substring(end + 1, close).strip();
+                    if (href.startsWith("<![CDATA[") && href.endsWith("]]>")) {
+                        href = href.substring(9, href.length() - 3).strip();
+                    }
+                    from = close + 7;
+                }
+                if (href == null || href.isEmpty() || href.length() > 2048) {
+                    continue;
+                }
+                sink.link(page.getUrl(), href.replace("&amp;", "&"), Lead.SOURCE_FEED, "", "");
+            }
+        }
+
+        private static String attribute(String tag, String name) {
+            String lower = tag.toLowerCase(Locale.ROOT);
+            int i = lower.indexOf(name + "=");
+            if (i < 0 || (i > 0 && !Character.isWhitespace(lower.charAt(i - 1)))) {
+                return null;
+            }
+            int v = i + name.length() + 1;
+            if (v >= tag.length()) {
+                return null;
+            }
+            char q = tag.charAt(v);
+            if (q == '"' || q == '\'') {
+                int close = tag.indexOf(q, v + 1);
+                return close < 0 ? null : tag.substring(v + 1, close);
+            }
+            int stop = v;
+            while (stop < tag.length() && !Character.isWhitespace(tag.charAt(stop))) {
+                stop++;
+            }
+            String value = tag.substring(v, stop);
+            return stop == tag.length() && value.endsWith("/")
+                    ? value.substring(0, value.length() - 1)
+                    : value;
+        }
+    }
+
+    static final class Sitemap implements DiscoverySource {
+        @Override
+        public String getName() {
+            return "sitemap";
+        }
+
+        @Override
+        public boolean accepts(Page page) {
+            if (page.getHtml() != null) {
+                return false;
+            }
+            String body = page.getBody();
+            String head = body.substring(0, Math.min(body.length(), 2048));
+            return head.contains("<urlset") || head.contains("<sitemapindex");
+        }
+
+        @Override
+        public void discover(Page page, Sink sink) {
+            // indexOf, not a regex: linear on any input.
+            String body = page.getBody();
+            int from = 0;
+            int n = 0;
+            int oversized = 0;
+            while (true) {
+                int open = indexOfIgnoreCase(body, "<loc>", from, body.length());
+                if (open < 0) {
+                    break;
+                }
+                if (n == MAX_SITEMAP_ENTRIES) {
+                    sink.gap(
+                            "cap",
+                            page.getUrl().getRequestUrl(),
+                            "sitemap: " + MAX_SITEMAP_ENTRIES + " entries read, more not");
+                    break;
+                }
+                int startOfValue = open + 5;
+                int close = indexOfIgnoreCase(body, "</loc>", startOfValue, body.length());
+                if (close < 0) {
+                    break;
+                }
+                from = close + 6;
+                // Whitespace around the value is skipped without copying it (a <loc> may hold a
+                // megabyte of it); a value still over the limit is dropped and parsing goes on.
+                int a = startOfValue;
+                int z = close;
+                while (a < z && Character.isWhitespace(body.charAt(a))) {
+                    a++;
+                }
+                while (z > a && Character.isWhitespace(body.charAt(z - 1))) {
+                    z--;
+                }
+                if (z - a > MAX_LOC_LENGTH + 32) {
+                    oversized++;
+                    continue;
+                }
+                String loc = body.substring(a, z);
+                if (loc.startsWith("<![CDATA[") && loc.endsWith("]]>")) {
+                    loc = loc.substring(9, loc.length() - 3).strip();
+                }
+                n++;
+                sink.link(page.getUrl(), loc.replace("&amp;", "&"), Lead.SOURCE_SITEMAP, "", "");
+            }
+            if (oversized > 0) {
+                sink.gap(
+                        "cap",
+                        page.getUrl().getRequestUrl(),
+                        "sitemap: <loc> over "
+                                + MAX_LOC_LENGTH
+                                + " characters skipped: "
+                                + oversized);
+            }
+        }
+    }
+
+    /**
+     * The first index of an ASCII needle (lower case) in [from, limit), ignoring case, on the
+     * original text: lower-casing a copy can change its length (U+0130) and shift every index.
+     */
+    static int indexOfIgnoreCase(String s, String needle, int from, int limit) {
+        int m = needle.length();
+        char first = needle.charAt(0);
+        for (int i = Math.max(0, from); i + m <= limit; i++) {
+            char c = s.charAt(i);
+            if ((c == first || Character.toLowerCase(c) == first)
+                    && s.regionMatches(true, i, needle, 0, m)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * OpenAPI 3 and Swagger 2 JSON: GET operations become leads (path parameters from examples or
+     * 1), others are listed. Servers are scope-checked by the sink like every lead.
+     */
+    /**
+     * Links in JSON answers: string values of href, url, link, next, self or path keys that look
+     * like a path or an http URL (a list the page loads with fetch, a HAL or JSON:API link).
+     */
+    static final class JsonLinks implements DiscoverySource {
+        private static final java.util.Set<String> KEYS =
+                java.util.Set.of("href", "url", "link", "next", "prev", "self", "path", "uri");
+        private static final int MAX_NODES = 20_000;
+        private static final int MAX_LINKS = 1000;
+
+        @Override
+        public String getName() {
+            return "json";
+        }
+
+        @Override
+        public boolean accepts(Page page) {
+            if (!page.getMediaType().contains("json")) {
+                return false;
+            }
+            String b = page.getBody();
+            String head = b.substring(0, Math.min(b.length(), 4096));
+            return !head.contains("\"openapi\"") && !head.contains("\"swagger\"");
+        }
+
+        @Override
+        public void discover(Page page, Sink sink) {
+            if (page.getBody().length() > MAX_JSON_CHARS) {
+                sink.gap("cap", page.getUrl().getRequestUrl(), "json: over 2 MB, not parsed");
+                return;
+            }
+            JSON json;
+            try {
+                json = JSONSerializer.toJSON(page.getBody());
+            } catch (JSONException | ClassCastException e) {
+                return;
+            }
+            java.util.ArrayDeque<Object> todo = new java.util.ArrayDeque<>();
+            todo.add(json);
+            int nodes = 0;
+            int links = 0;
+            while (!todo.isEmpty() && nodes++ < MAX_NODES && links < MAX_LINKS) {
+                Object o = todo.poll();
+                if (o instanceof JSONObject) {
+                    JSONObject obj = (JSONObject) o;
+                    for (String k : sortedKeys(obj)) {
+                        Object v = obj.opt(k);
+                        if (v instanceof String
+                                && KEYS.contains(k.toLowerCase(Locale.ROOT))
+                                && looksLikeLink((String) v)) {
+                            links++;
+                            sink.link(page.getUrl(), (String) v, Lead.SOURCE_JSON, "", "");
+                        } else if (v instanceof JSONObject || v instanceof JSONArray) {
+                            todo.add(v);
+                        }
+                    }
+                } else if (o instanceof JSONArray) {
+                    for (Object v : (JSONArray) o) {
+                        if (v instanceof JSONObject || v instanceof JSONArray) {
+                            todo.add(v);
+                        }
+                    }
+                }
+            }
+            if (links >= MAX_LINKS) {
+                sink.gap(
+                        "cap",
+                        page.getUrl().getRequestUrl(),
+                        "json: " + MAX_LINKS + " links read, more not");
+            } else if (!todo.isEmpty()) {
+                sink.gap(
+                        "cap",
+                        page.getUrl().getRequestUrl(),
+                        "json: " + MAX_NODES + " nodes read, more not");
+            }
+        }
+
+        private static boolean looksLikeLink(String v) {
+            return v.length() <= 2048
+                    && !v.startsWith("//")
+                    && (v.startsWith("/") || v.startsWith("http://") || v.startsWith("https://"))
+                    && v.chars().noneMatch(Character::isWhitespace);
+        }
+    }
+
+    static final class OpenApi implements DiscoverySource {
+        @Override
+        public String getName() {
+            return "openapi";
+        }
+
+        @Override
+        public boolean accepts(Page page) {
+            if (!page.getMediaType().contains("json")
+                    && !page.getUrl().getPath().endsWith(".json")) {
+                return false;
+            }
+            String b = page.getBody();
+            String head = b.substring(0, Math.min(b.length(), 4096));
+            return head.contains("\"openapi\"") || head.contains("\"swagger\"");
+        }
+
+        @Override
+        public void discover(Page page, Sink sink) {
+            JSON json;
+            try {
+                json = JSONSerializer.toJSON(page.getBody());
+            } catch (JSONException | ClassCastException e) {
+                return;
+            }
+            if (!(json instanceof JSONObject)) {
+                return;
+            }
+            JSONObject spec = (JSONObject) json;
+            Object pathsObj = spec.opt("paths");
+            if (!(pathsObj instanceof JSONObject)) {
+                return;
+            }
+            List<String> bases = new ArrayList<>();
+            Object servers = spec.opt("servers");
+            if (servers instanceof JSONArray) {
+                for (Object s : (JSONArray) servers) {
+                    if (s instanceof JSONObject && ((JSONObject) s).opt("url") instanceof String) {
+                        bases.add(stripVariables(((JSONObject) s).getString("url")));
+                    }
+                }
+            }
+            if (spec.has("swagger")) {
+                String host = spec.optString("host", "");
+                String basePath = spec.optString("basePath", "");
+                String scheme = "";
+                Object schemes = spec.opt("schemes");
+                if (schemes instanceof JSONArray && !((JSONArray) schemes).isEmpty()) {
+                    scheme = ((JSONArray) schemes).getString(0);
+                }
+                if (host.isEmpty()) {
+                    bases.add(basePath);
+                } else {
+                    bases.add(
+                            (scheme.isEmpty() ? page.getUrl().getScheme() : scheme)
+                                    + "://"
+                                    + host
+                                    + basePath);
+                }
+            }
+            if (bases.isEmpty()) {
+                bases.add("/");
+            }
+            // Every relative or same-origin server is used; another origin's paths go to the
+            // sink too, which records them as scope gaps and never requests them.
+            List<String> usable = new ArrayList<>();
+            List<String> other = new ArrayList<>();
+            for (String b : bases) {
+                if (!b.contains("://")
+                        || b.startsWith(page.getUrl().getOrigin() + "/")
+                        || b.equals(page.getUrl().getOrigin())) {
+                    usable.add(b);
+                } else {
+                    other.add(b);
+                }
+            }
+            List<String> ordered = new ArrayList<>(usable);
+            ordered.addAll(other);
+            for (String base : ordered) {
+                operations(page, sink, base, (JSONObject) pathsObj);
+            }
+        }
+
+        private static void operations(Page page, Sink sink, String base, JSONObject paths) {
+            int n = 0;
+            for (String keyObj : sortedKeys(paths)) {
+                String path = keyObj.toString();
+                Object itemObj = paths.get(path);
+                if (!(itemObj instanceof JSONObject)) {
+                    continue;
+                }
+                JSONObject item = (JSONObject) itemObj;
+                for (String mObj : sortedKeys(item)) {
+                    String method = mObj.toString().toUpperCase(Locale.ROOT);
+                    if (!List.of("GET", "PUT", "POST", "DELETE", "PATCH", "HEAD", "OPTIONS")
+                            .contains(method)) {
+                        continue;
+                    }
+                    if (n++ >= MAX_OPENAPI_OPERATIONS) {
+                        sink.gap(
+                                "cap",
+                                page.getUrl().getRequestUrl(),
+                                "openapi: "
+                                        + MAX_OPENAPI_OPERATIONS
+                                        + " operations read, more not");
+                        return;
+                    }
+                    Object opObj = item.get(mObj);
+                    JSONObject op =
+                            opObj instanceof JSONObject ? (JSONObject) opObj : new JSONObject();
+                    String url = join(base, fillPath(path, item, op)) + requiredQuery(item, op);
+                    if ("GET".equals(method)) {
+                        sink.link(
+                                page.getUrl(),
+                                url,
+                                Lead.SOURCE_OPENAPI,
+                                op.optString("operationId", ""),
+                                "");
+                    } else {
+                        sink.note(
+                                page.getUrl(),
+                                url,
+                                method,
+                                Lead.SOURCE_OPENAPI,
+                                "api operation not called (" + method + ")");
+                    }
+                }
+            }
+        }
+
+        private static String stripVariables(String url) {
+            return url.replaceAll("\\{[^}]*}", "");
+        }
+
+        private static String join(String base, String path) {
+            if (base.endsWith("/") && path.startsWith("/")) {
+                return base + path.substring(1);
+            }
+            return base + path;
+        }
+
+        private static String fillPath(String path, JSONObject item, JSONObject op) {
+            Matcher m = Pattern.compile("\\{([^}]+)}").matcher(path);
+            StringBuffer sb = new StringBuffer();
+            while (m.find()) {
+                String example = example(m.group(1), "path", item, op);
+                m.appendReplacement(sb, Matcher.quoteReplacement(example));
+            }
+            m.appendTail(sb);
+            return sb.toString();
+        }
+
+        private static String requiredQuery(JSONObject item, JSONObject op) {
+            StringBuilder sb = new StringBuilder();
+            for (JSONObject p : parameters(item, op)) {
+                if ("query".equals(p.optString("in")) && p.optBoolean("required", false)) {
+                    sb.append(sb.length() == 0 ? '?' : '&')
+                            .append(p.optString("name"))
+                            .append('=')
+                            .append(example(p.optString("name"), "query", item, op));
+                }
+            }
+            return sb.toString();
+        }
+
+        private static String example(String name, String in, JSONObject item, JSONObject op) {
+            for (JSONObject p : parameters(item, op)) {
+                if (name.equals(p.optString("name")) && in.equals(p.optString("in"))) {
+                    if (p.has("example")) {
+                        return String.valueOf(p.get("example"));
+                    }
+                    Object schema = p.opt("schema");
+                    if (schema instanceof JSONObject) {
+                        JSONObject s = (JSONObject) schema;
+                        if (s.has("example")) {
+                            return String.valueOf(s.get("example"));
+                        }
+                        if (s.has("default")) {
+                            return String.valueOf(s.get("default"));
+                        }
+                        if ("string".equals(s.optString("type"))) {
+                            return "test";
+                        }
+                    }
+                    if (p.has("default")) {
+                        return String.valueOf(p.get("default"));
+                    }
+                }
+            }
+            return "1";
+        }
+
+        private static List<JSONObject> parameters(JSONObject item, JSONObject op) {
+            List<JSONObject> out = new ArrayList<>();
+            for (JSONObject o : new JSONObject[] {item, op}) {
+                Object params = o.opt("parameters");
+                if (params instanceof JSONArray) {
+                    for (Object p : (JSONArray) params) {
+                        if (p instanceof JSONObject) {
+                            out.add((JSONObject) p);
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+    }
+}

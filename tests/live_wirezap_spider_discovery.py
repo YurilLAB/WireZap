@@ -9,6 +9,7 @@ import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import select
@@ -18,6 +19,8 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import time
+from http.client import HTTPConnection, HTTPException
+from urllib.parse import urlencode
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -62,10 +65,14 @@ FETCH_HEADERS = {"sec-fetch-dest", "sec-fetch-mode", "sec-purpose", "purpose"}
 CLIENT_ALIAS_WARNING = "The AJAX Spider has been superseded by the Client Spider, so using that instead."
 
 
+ADAPTIVE_ENGINE = "spiderAdaptive"
+
+
 def browser_job(job):
-    if job not in ("spider", "spiderClient", "spiderAjax"):
+    """Whether the engine drives a browser. The Traditional and Adaptive spiders send HTTP only."""
+    if job not in ("spider", "spiderClient", "spiderAjax", ADAPTIVE_ENGINE):
         raise ValueError("Unknown fixture spider job")
-    return job != "spider"
+    return job not in ("spider", ADAPTIVE_ENGINE)
 
 
 def fetch_metadata(headers):
@@ -139,12 +146,15 @@ def har_headers(message):
 
 def _tree_reference_urls(base, receipts, inventory):
     # SiteMap.createReference synthesizes GETs for the site root and intermediate
-    # path components. A real successful fixture receipt must establish a descendant.
+    # path components. A real fixture receipt must establish a descendant. The Sites tree
+    # adds folders for every response it stores, a 404 included (as the museum grader
+    # allows): the Adaptive Spider's soft-404 and well-known probes, such as /v3/api-docs,
+    # leave such folders, so any receipt for an origin path counts, not only inventory 200s.
     urls = {base, base + "/"}
     for target, _, status, _ in receipts.values():
-        if status != 200 or target not in inventory:
+        if not target.startswith("/"):
             continue
-        parent = target.rpartition("/")[0]
+        parent = target.partition("?")[0].rpartition("/")[0]
         while parent:
             urls.add(base + parent)
             parent = parent.rpartition("/")[0]
@@ -402,6 +412,242 @@ def launch_fixture_plan(plan, installation, browser, work, timeout, *, stdout=No
     ], cwd=installation, env=env, timeout=timeout, stdout=stdout, stderr=stderr)
 
 
+# The WireZap Adaptive Spider is opt-in and has no Automation Framework job: it starts through the API of a
+# daemon. The steps follow the spec's live harness contract: daemon, context and users through the API,
+# adaptiveSpider/action/scan, poll adaptiveSpider/view/scanState, HAR from core/other/messagesHar, shutdown.
+ADAPTIVE_VIEWS = ("scanState", "gaps", "skippedActions", "accessMatrix", "states")
+ADAPTIVE_DONE = frozenset({"FINISHED", "STOPPED"})
+
+
+class ZapApiError(RuntimeError):
+    pass
+
+
+class ZapApi:
+    """A small client for the ZAP API of a daemon on loopback."""
+
+    def __init__(self, port, key, timeout=30):
+        self.port, self.key, self.timeout = port, key, timeout
+
+    def _get(self, path, params, timeout=None):
+        query = ("?" + urlencode(params)) if params else ""
+        connection = HTTPConnection("127.0.0.1", self.port, timeout=timeout or self.timeout)
+        try:
+            connection.request("GET", path + query, headers={"X-ZAP-API-Key": self.key})
+            response = connection.getresponse()
+            body = response.read()
+        finally:
+            connection.close()
+        if response.status != 200:
+            raise ZapApiError(f"{path} answered HTTP {response.status}: {body[:300]!r}")
+        return body
+
+    # Positional-only, so that an API parameter may be called "name".
+    def call(self, component, kind, operation, /, **params):
+        """A JSON view or action; returns the decoded object."""
+        return json.loads(self._get(f"/JSON/{component}/{kind}/{operation}/", params))
+
+    def other(self, component, operation, /, **params):
+        # A whole session exported as HAR can take a while to build.
+        return self._get(f"/OTHER/{component}/other/{operation}/", params, timeout=max(self.timeout, 300))
+
+
+def unwrap(result, name=None):
+    """The payload of an API answer: ZAP wraps a view's value in an object with one key."""
+    if isinstance(result, dict) and len(result) == 1:
+        (only, value), = result.items()
+        if name is None or only == name:
+            return value
+    return result
+
+
+def reserve_port():
+    import socket
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        return reservation.getsockname()[1]
+
+
+def launch_daemon(installation, work, *, stdout=None, config=(), env=None):
+    """Start ZAP as a daemon on a free loopback port with a fresh API key; return (process, api)."""
+    port, key = reserve_port(), secrets.token_hex(32)
+    command = [str(installation / "zap.sh"), "-daemon", "-silent", "-dir", str(work / "profile"),
+               "-host", "127.0.0.1", "-port", str(port), "-config", f"api.key={key}",
+               "-config", "start.checkForUpdates=false", "-config", "view.locale=en_GB",
+               *(arg for option in config for arg in ("-config", option))]
+    process = subprocess.Popen(command, cwd=installation, env={**os.environ, **(env or {})},
+                               start_new_session=True, stdout=stdout, stderr=subprocess.STDOUT)
+    return process, ZapApi(port, key)
+
+
+def wait_for_api(api, process, deadline):
+    while time.monotonic() < deadline and process.poll() is None:
+        try:
+            api.call("core", "view", "version")
+            return True
+        except (OSError, HTTPException, ZapApiError, ValueError):
+            time.sleep(0.25)
+    return False
+
+
+def configure_context(api, name, include, *, exclude=(), authentication=None, users=()):
+    """Create a context, its form sign-in and its users through the API; return the context id."""
+    context = str(unwrap(api.call("context", "action", "newContext", contextName=name), "contextId"))
+    for regex in include:
+        api.call("context", "action", "includeInContext", contextName=name, regex=regex)
+    for regex in exclude:
+        api.call("context", "action", "excludeFromContext", contextName=name, regex=regex)
+    if authentication is not None:
+        settings = {"loginUrl": authentication["loginUrl"], "loginRequestData": authentication["loginRequestData"]}
+        if authentication.get("loginPageUrl"):
+            settings["loginPageUrl"] = authentication["loginPageUrl"]
+        api.call("authentication", "action", "setAuthenticationMethod", contextId=context,
+                 authMethodName="formBasedAuthentication", authMethodConfigParams=urlencode(settings))
+        if authentication.get("loggedInRegex"):
+            api.call("authentication", "action", "setLoggedInIndicator", contextId=context,
+                     loggedInIndicatorRegex=authentication["loggedInRegex"])
+        if authentication.get("loggedOutRegex"):
+            api.call("authentication", "action", "setLoggedOutIndicator", contextId=context,
+                     loggedOutIndicatorRegex=authentication["loggedOutRegex"])
+        # A context made through the API keeps ZAP's default checking strategy, POLL_URL with no URL: every
+        # authenticated request then fails its check and signs in again. The Automation Framework plans set
+        # "response"; do the same (each response is checked against the indicators).
+        api.call("verification", "action", "setVerificationMethod", contextId=context,
+                 checkingStrategy=authentication.get("checkingStrategy", "EACH_RESP"))
+        api.call("sessionManagement", "action", "setSessionManagementMethod", contextId=context,
+                 methodName="cookieBasedSessionManagement")
+    for user in users:
+        user_id = str(unwrap(api.call("users", "action", "newUser", contextId=context, name=user["name"]), "userId"))
+        api.call("users", "action", "setAuthenticationCredentials", contextId=context, userId=user_id,
+                 authCredentialsConfigParams=urlencode(dict(user["credentials"])))
+        api.call("users", "action", "setUserEnabled", contextId=context, userId=user_id, enabled="true")
+    return context
+
+
+def adaptive_views(api, scan):
+    """The spider's own account of a scan: its state, gaps, skipped actions, access matrix and states."""
+    views = {}
+    for view in ADAPTIVE_VIEWS:
+        try:
+            views[view] = unwrap(api.call("adaptiveSpider", "view", view, scanId=scan))
+        except (OSError, HTTPException, ZapApiError, ValueError) as error:
+            views[view] = {"error": str(error)[:300]}
+    return views
+
+
+def export_har_entries(api, bases):
+    """The session's messages under each base URL as HAR entries; all messages with bases None."""
+    entries = []
+    for base in (bases if bases is not None else (None,)):
+        params = {} if base is None else {"baseurl": base}
+        har = decode_json(api.other("core", "messagesHar", **params), allow_bom=True)["log"]
+        if har.get("version") != "1.2" or not isinstance(har.get("entries"), list):
+            raise ValueError("invalid_har")
+        entries.extend(har["entries"])
+    return entries
+
+
+def _stop_daemon(process, api, grace=30):
+    """Ask the daemon to shut down, then make sure nothing of it is left; return its exit code."""
+    if process.poll() is None:
+        with suppress(OSError, HTTPException, ZapApiError, ValueError):
+            api.call("core", "action", "shutdown")
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=grace)
+    with suppress(ProcessLookupError, PermissionError, AttributeError):
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+    return process.returncode
+
+
+def run_adaptive(installation, work, start_url, include, *, har_bases, exclude=(), authentication=None, users=(),
+                 guest=True, minutes=3, seed=None, max_requests=None, max_depth=None, config=(), stdout=None,
+                 startup=120, poll=1.0, wind_down=60):
+    """Run one Adaptive Spider scan in a fresh daemon and write its HAR to ``work / "adaptive.har"``.
+
+    Returns a dict: ``runner_stop`` (finished, launch_error, api_timeout, api_error, scan_timeout),
+    ``exit_code`` of the daemon, ``scan`` id, the spider's ``views`` and ``all_hosts``, the hosts of every
+    message in the session, including any outside ``har_bases``.
+    """
+    result = {"runner_stop": "launch_error", "exit_code": None, "scan": None, "views": {}, "all_hosts": {}}
+    started = time.monotonic()
+    try:
+        process, api = launch_daemon(installation, work, stdout=stdout, config=config)
+    except OSError:
+        return result
+    try:
+        if not wait_for_api(api, process, started + startup):
+            result["runner_stop"] = "api_timeout"
+            return result
+        try:
+            context = "docs"
+            configure_context(api, context, include, exclude=exclude, authentication=authentication, users=users)
+            params = {"url": start_url, "contextName": context, "guest": "true" if guest else "false",
+                      "maxDuration": str(minutes)}
+            if users:
+                params["userNames"] = ",".join(user["name"] for user in users)
+            for name, value in (("seed", seed), ("maxRequests", max_requests), ("maxDepth", max_depth)):
+                if value is not None:
+                    params[name] = str(value)
+            scan = str(unwrap(api.call("adaptiveSpider", "action", "scan", **params), "scan"))
+            result["scan"] = scan
+            # The spider stops itself at maxDuration; allow a minute for it to wind down and report.
+            deadline = time.monotonic() + 60 * minutes + wind_down
+            state = None
+            while time.monotonic() < deadline and process.poll() is None:
+                state = unwrap(api.call("adaptiveSpider", "view", "scanState", scanId=scan))
+                if isinstance(state, dict) and state.get("state") in ADAPTIVE_DONE:
+                    break
+                time.sleep(poll)
+            else:
+                state = None
+            if state is None or state.get("state") not in ADAPTIVE_DONE:
+                with suppress(OSError, HTTPException, ZapApiError, ValueError):
+                    api.call("adaptiveSpider", "action", "stop", scanId=scan)
+                result["runner_stop"] = "scan_timeout" if process.poll() is None else "process_exit"
+            else:
+                result["runner_stop"] = "finished"
+            result["views"] = adaptive_views(api, scan)
+            entries = export_har_entries(api, har_bases)
+            (work / "adaptive.har").write_text(json.dumps({"log": {"version": "1.2", "entries": entries}}),
+                                               encoding="utf-8")
+            hosts = Counter()
+            for entry in export_har_entries(api, None):
+                url = entry.get("request", {}).get("url", "") if isinstance(entry, dict) else ""
+                hosts[url.split("/", 3)[2].lower() if url.count("/") >= 2 else ""] += 1
+            result["all_hosts"] = dict(sorted(hosts.items()))
+        except (OSError, HTTPException, ZapApiError, ValueError, KeyError, TypeError) as error:
+            result["runner_stop"] = "api_error"
+            result["error"] = str(error)[:500]
+    finally:
+        result["exit_code"] = _stop_daemon(process, api)
+    if result["runner_stop"] == "finished" and result["exit_code"] != 0:
+        result["runner_stop"] = "process_error"
+    return result
+
+
+def adaptive_seconds(views):
+    """(seconds the scan ran, whether it stopped at its time limit) from its scanState view."""
+    state = views.get("scanState")
+    if not isinstance(state, dict) or type(state.get("elapsedMillis")) not in (int, float, str):
+        return None, False
+    try:
+        seconds = round(float(state["elapsedMillis"]) / 1000)
+    except ValueError:
+        return None, False
+    return seconds, state.get("stopReason") == "time"
+
+
+def _measure_adaptive(installation, base, work):
+    """The five-page fixture crawled by the Adaptive Spider; returns (runner stop, daemon exit code)."""
+    with (work / "daemon.log").open("wb") as log:
+        run = run_adaptive(installation, work, base + "/", [re.escape(base) + r"(?:/.*)?"], har_bases=[base + "/"],
+                           minutes=1, stdout=log)
+    if (work / "adaptive.har").is_file():
+        (work / "adaptive.har").replace(work / "spider.har")
+    return run["runner_stop"], run["exit_code"]
+
+
 def measure(engine, installation, firefox, *, timeout=130, native_ajax=False, pages=PAGES, chrome=False):
     browser = browser_job(engine)
     legacy = engine == "spiderAjax" and not native_ajax
@@ -427,8 +673,11 @@ def measure(engine, installation, firefox, *, timeout=130, native_ajax=False, pa
                     ],
                 }
                 with ((work / "automation.log").open("w+b") if legacy else nullcontext()) as log:
-                    reason, exit_code = launch_fixture_plan(plan, installation, firefox, work, timeout, stdout=log,
-                                                            chrome=chrome)
+                    if engine == ADAPTIVE_ENGINE:
+                        reason, exit_code = _measure_adaptive(installation, base, work)
+                    else:
+                        reason, exit_code = launch_fixture_plan(plan, installation, firefox, work, timeout,
+                                                                stdout=log, chrome=chrome)
                     if legacy and log.tell() <= 1024 * 1024:
                         log.seek(0)
                         output = log.read().decode("utf-8", errors="replace")
@@ -521,6 +770,8 @@ def main():
                         help="verify the default package handles the legacy AJAX job with Client Spider")
     mode.add_argument("--native-ajax", action="store_true",
                       help="check an installation with the optional native AJAX add-on")
+    mode.add_argument("--adaptive", action="store_true",
+                      help="crawl with the opt-in Adaptive Spider through the API (no browser is started)")
     args = parser.parse_args()
     installation = args.installation.resolve(strict=True)
     firefox = args.firefox.resolve(strict=True)
@@ -528,6 +779,11 @@ def main():
     if args.client_alias or args.native_ajax:
         row = measure("spiderAjax", installation, firefox, native_ajax=args.native_ajax, pages=pages,
                       chrome=args.chrome)
+        if row["runner_stop"] in ("cancelled", "terminated"):
+            return 143 if row["runner_stop"] == "terminated" else 130
+        return int(row["fixture_status"] != "passed")
+    if args.adaptive:
+        row = measure(ADAPTIVE_ENGINE, installation, firefox, pages=pages, timeout=190)
         if row["runner_stop"] in ("cancelled", "terminated"):
             return 143 if row["runner_stop"] == "terminated" else 130
         return int(row["fixture_status"] != "passed")

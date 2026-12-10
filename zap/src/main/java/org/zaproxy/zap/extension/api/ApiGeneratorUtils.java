@@ -22,6 +22,7 @@ package org.zaproxy.zap.extension.api;
 import java.util.ArrayList;
 import java.util.List;
 import org.parosproxy.paros.core.scanner.ScannerParam;
+import org.zaproxy.zap.extension.adaptivespider.AdaptiveSpiderAPI;
 import org.zaproxy.zap.extension.alert.AlertAPI;
 import org.zaproxy.zap.extension.anticsrf.AntiCsrfAPI;
 import org.zaproxy.zap.extension.anticsrf.AntiCsrfParam;
@@ -58,6 +59,8 @@ public class ApiGeneratorUtils {
         List<ApiImplementor> imps = new ArrayList<>();
 
         ApiImplementor api;
+
+        imps.add(new AdaptiveSpiderAPI(null));
 
         imps.add(new AlertAPI(null));
 

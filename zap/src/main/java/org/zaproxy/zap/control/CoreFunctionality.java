@@ -78,6 +78,7 @@ public final class CoreFunctionality {
             extensions.add(new org.parosproxy.paros.extension.edit.ExtensionEdit());
             extensions.add(new org.parosproxy.paros.extension.history.ExtensionHistory());
             extensions.add(new org.parosproxy.paros.extension.option.ExtensionOption());
+            extensions.add(new org.zaproxy.zap.extension.adaptivespider.ExtensionAdaptiveSpider());
             extensions.add(new org.zaproxy.zap.extension.alert.ExtensionAlert());
             extensions.add(new org.zaproxy.zap.extension.anticsrf.ExtensionAntiCSRF());
             extensions.add(new org.zaproxy.zap.extension.api.ExtensionAPI());
