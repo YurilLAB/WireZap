@@ -258,6 +258,11 @@ public class ExtensionAlert extends ExtensionAdaptor
         if (isInvalid(alert)) {
             return;
         }
+        // WireZap: drop a passive alert whose own message disproves it (active alerts are checked
+        // where they are raised, in AbstractPlugin).
+        if (alert.getSource() == Alert.Source.PASSIVE && AlertPrecision.drop(alert)) {
+            return;
+        }
 
         if (alert.getMessage().getHistoryRef() != null) {
             ref = alert.getMessage().getHistoryRef();

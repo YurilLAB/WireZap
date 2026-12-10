@@ -75,7 +75,7 @@ PRIVATE = re.compile(r"(?<![\w.])(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3
 TOKENS = ("csrf_token", "authenticity_token", "__requestverificationtoken", "csrfmiddlewaretoken")
 # The first fixed release of each library the corpus serves; older ones have published vulnerabilities.
 FIXED_LIBRARIES = {"jquery": (3, 5, 0), "angular": (1, 8, 0), "bootstrap": (3, 4, 1), "lodash": (4, 17, 21),
-                   "moment": (2, 29, 4), "handlebars": (4, 7, 7)}
+                   "moment": (2, 29, 4), "handlebars": (4, 7, 7), "jszip": (3, 8, 0)}
 
 
 def passive_issues(status, fields, body):
@@ -104,7 +104,7 @@ def passive_issues(status, fields, body):
         for src in re.findall(r'<script[^>]*src="([^"]+)"', body):
             if src.startswith(("http:", "https:", "//")):
                 shown.add("cross-domain-script")
-            match = re.match(r"/static/([a-z]+)-(\d+)\.(\d+)\.(\d+)\.min\.js$", src)
+            match = re.match(r"/static/([a-z]+)-(\d+)\.(\d+)\.(\d+)[.-]min\.js$", src)
             if match and tuple(map(int, match.groups()[1:])) < FIXED_LIBRARIES[match.group(1)]:
                 shown.add("vulnerable-library")
         if re.search(r"<!--[^>]*\b(TODO|FIXME)\b", body):
@@ -130,13 +130,14 @@ def passive_issues(status, fields, body):
                 shown.add("cookie-httponly")
             if attributes.get("samesite", "").lower() not in ("lax", "strict"):
                 shown.add("cookie-samesite")
-    # A dotted number after "release" or "version" is a version, not an address.
-    if PRIVATE.search(re.sub(r"(release|version)\s+\d+(\.\d+)+", "", body, flags=re.I)):
+    # A dotted number right after a version word, even across a table cell, is a version, not an address.
+    if PRIVATE.search(re.sub(r"\b(release|version|build)\b[\s:\"']*(?:<[^>]*>\s*)*\d+(\.\d+)+", "", body, flags=re.I)):
         shown.add("private-ip")
     for number in re.findall(r"(?<!\d)(\d{13,19})(?!\d)", body):
         if luhn(number) and number[0] in "345":
             shown.add("credit-card")
-    if status >= 500 and re.search(r"Exception|Traceback|Fatal error|Server Error in", body):
+    if status >= 500 and re.search(r"Exception|Traceback|Fatal error|Server Error in|\.(?:js|rb):\d+|goroutine \d",
+                                   body):
         shown.add("error-disclosure")
     if re.search(r"^\s*//\s*(TODO|FIXME)\b", body, re.M):
         shown.add("suspicious-comment")

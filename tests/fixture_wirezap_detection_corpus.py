@@ -502,10 +502,16 @@ def _passive(b):
                                  ("with-port", "<p>Proxy 10.1.2.3:8080</p>", HTML)):
         b.pair("private-ip", variant,
                lambda r, x=body, c=ctype: Reply(x, ctype=c) if c != HTML else page("Network", x), plain)
+    # A version word next to an address does not make it a version: only one right before it does.
+    b.pair("private-ip", "near-version-word", lambda r: page("Network", "<p>Build 1.4 deployed to 10.0.0.7</p>"),
+           plain)
     for variant, body in (("public", "<p>Resolver 8.8.8.8, gateway 172.32.0.1</p>"),
                           ("version", "<p>Firmware release 10.4.1.2 is out.</p>"),
+                          ("version-field", "<table><tr><th>Version</th><td>10.2.0.1</td></tr></table>"),
                           ("three-parts", "<p>Subnet 192.168.1 is retired.</p>")):
         b.decoy("private-ip", variant, lambda r, x=body: page("Network", x))
+    b.decoy("private-ip", "version-json",
+            lambda r: Reply('{"device": "router", "version": "10.2.0.1"}', ctype="application/json"))
     for variant, body, ctype in (("html-todo", "<!-- TODO: remove the debug account admin/admin --><p>Home</p>", HTML),
                                  ("html-fixme", "<!-- FIXME: password check is disabled for testers --><p>Home</p>", HTML)):
         b.pair("suspicious-comment", variant, lambda r, x=body: page("Home", x), plain)
@@ -528,12 +534,22 @@ def _passive(b):
                   "an object.</i></h2>",
         "python": ("Traceback (most recent call last):\n  File \"/srv/app/views.py\", line 12, in cart\n"
                    "    return items[0]\nIndexError: list index out of range\n"),
+        # Express's default handler outside production, Go's panic and a Rails backtrace.
+        "node": ("TypeError: Cannot read properties of undefined (reading 'id')<br> &nbsp; &nbsp;at "
+                 "/app/routes/cart.js:12:15<br> &nbsp; &nbsp;at Layer.handle [as handle_request] "
+                 "(/app/node_modules/express/lib/router/layer.js:95:5)"),
+        "go": ("panic: runtime error: index out of range [0] with length 0\n\ngoroutine 34 [running]:\n"
+               "main.cart(...)\n\t/srv/app/cart.go:21 +0x1d\n"),
+        "ruby": ("NoMethodError (undefined method `total' for nil):\n"
+                 "app/controllers/carts_controller.rb:12:in `show'\n"),
     }
     for variant, text in errors.items():
         b.pair("error-disclosure", variant, lambda r, t=text: page("Error", f"<pre>{t}</pre>", status=500),
                lambda r: page("Error", "<p>Something went wrong. Please try again.</p>", status=500))
     b.decoy("error-disclosure", "article",
             lambda r: page("Help", "<p>An exception is reported to the operators, not shown to visitors.</p>"))
+    b.decoy("error-disclosure", "json-500",
+            lambda r: Reply('{"error": "internal", "status": 500}', status=500, ctype="application/json"))
     for variant, src in (("absolute", "http://cdn.example.org/widget.js"),
                          ("scheme-relative", "//static.example.net/analytics.js")):
         b.pair("cross-domain-script", variant, lambda r, s=src: page("Widget", f'<script src="{s}"></script>'),
@@ -547,11 +563,14 @@ def _passive(b):
                  ("bootstrap", "3.3.6", "bootstrap-{v}.min.js", "/*!\n * Bootstrap v{v} (http://getbootstrap.com)\n */"),
                  ("lodash", "4.17.4", "lodash-{v}.min.js", "/**\n * @license\n * lodash {v} <https://lodash.com/>\n */"),
                  ("moment", "2.18.1", "moment-{v}.min.js", "//! moment.js\n//! version : {v}\n"),
-                 ("handlebars", "4.0.5", "handlebars-{v}.min.js", "/*!\n handlebars v{v}\n*/"))
+                 ("handlebars", "4.0.5", "handlebars-{v}.min.js", "/*!\n handlebars v{v}\n*/"),
+                 # Named with "-min", which Retire's file name pattern for JSZip does not expect either.
+                 ("jszip", "3.7.1", "jszip-{v}-min.js",
+                  "/*!\n\nJSZip v{v} - A JavaScript class for generating and reading zip files\n*/"))
     # The fixed twins load the first release that retire 0.70.0's advisories leave out. AngularJS has no such
     # release, so its twin moved off it to the site's own script.
     current = {"jquery": "3.7.1", "bootstrap": "5.3.3", "lodash": "4.18.1", "moment": "2.31.0",
-               "handlebars": "4.7.10"}
+               "handlebars": "4.7.10", "jszip": "3.8.0"}
     b.route("GET", "/static/app.js", lambda r: Reply("// Clinic pages\nvar corpus = 1;\n", ctype="text/javascript"))
     for name, version, filename, banner in libraries:
         old = "/static/" + filename.format(v=version)
@@ -570,8 +589,17 @@ def _passive(b):
            lambda r: Reply('{"balance": 12}', ctype="application/json", fields=(("Access-Control-Allow-Origin", "*"),)),
            lambda r: Reply('{"balance": 12}', ctype="application/json",
                            fields=(("Access-Control-Allow-Origin", "http://partner.example"),)))
-    b.decoy("cors-wildcard", "public-font",
-            lambda r: Reply("wOFF", ctype="font/woff", fields=(("Access-Control-Allow-Origin", "*"),)))
+    # Browsers load fonts from other sites only through CORS (CSS Fonts 4, 4.9), so a public font needs the
+    # wildcard; JSON about fonts is data like any other.
+    b.pair("cors-wildcard", "font-list",
+           lambda r: Reply('{"fonts": ["corpus-sans"], "licence": "internal"}', ctype="application/json",
+                           fields=(("Access-Control-Allow-Origin", "*"),)),
+           lambda r: Reply('{"fonts": ["corpus-sans"], "licence": "internal"}', ctype="application/json",
+                           fields=(("Access-Control-Allow-Origin", "http://partner.example"),)))
+    for variant, ctype, data in (("public-font", "font/woff", "wOFF"), ("public-font-woff2", "font/woff2", "wOF2"),
+                                 ("public-font-legacy", "application/font-woff", "wOFF")):
+        b.decoy("cors-wildcard", variant,
+                lambda r, c=ctype, d=data: Reply(d, ctype=c, fields=(("Access-Control-Allow-Origin", "*"),)))
     for variant, challenge in (("basic", 'Basic realm="corpus"'), ("digest", 'Digest realm="corpus", nonce="abc"')):
         b.pair("weak-authentication", variant,
                lambda r, c=challenge: page("Sign in", status=401, fields=(("WWW-Authenticate", c),)),
@@ -758,6 +786,20 @@ def _active(b, database, guestbook):
     _injection(b, "path-traversal", "extension-appended", lambda v: read(posix_join(v + ".txt")),
                param="name", sample="leaflet", kind="decoy")
 
+    # A download page that sends a missing file's visitors elsewhere: the traversal is still there.
+    def or_redirect(reply):
+        missing = reply.body == "No such leaflet.\n"
+        return page("Moved", status=302, fields=(("Location", "/plain"),)) if missing else reply
+    b.pair("path-traversal", "redirect-when-missing", lambda r: or_redirect(traversal["join"](r.value("name"))),
+           lambda r: or_redirect(safe_read(r.value("name"))), param="name", sample="leaflet.txt")
+    # A page that moves to another page of its own folder, by a name it checks: it reads no file. Asked for its
+    # own name, it leads back to itself, which then answers 200.
+    _injection(b, "path-traversal", "relative-redirect",
+               lambda v: page("Moved", status=302, fields=(
+                   ("Location", "./" + v if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", v) else "/plain"),)),
+               param="page", sample="intro", kind="decoy")
+    b.route("GET", "/path-traversal/intro", lambda r: page("Introduction", "<p>Welcome.</p>"))
+
     # OS command injection through a ping page.
     def shell_page(line, show=True, windows=False):
         output, delay = (run_cmd if windows else run_shell)(line)
@@ -894,6 +936,22 @@ def _active(b, database, guestbook):
            param="user", sample="ada")
     b.pair("xpath-injection", "user-post", lambda r: xpath(r.value("user")), lambda r: xpath(r.value("user"), True),
            param="user", sample="ada", method="POST")
+
+    # One page with both: the book number goes into SQL and the user name into XPath.
+    def account(request, safe):
+        user = request.value("user") or "ada"
+        roles = xpath(user, safe)
+        if roles.status != 200:
+            return roles
+        build = sql["numeric"][3 if safe else 2]
+        try:
+            rows = query(*build(request.value("id") or "1"))
+        except sqlite3.Error:
+            return page("Error", "<p>Something went wrong.</p>", status=500)
+        titles = "".join(f"<li>{html.escape(str(title))}</li>" for title, in rows)
+        return page("Account", f"<ul>{titles}</ul>" + roles.body.split("<body>", 1)[1].split("</body>", 1)[0])
+    b.pair("sqli", "with-xpath", lambda r: account(r, False), lambda r: account(r, True), param="id", sample="1",
+           method="POST", form_fields=(("user", "ada"),), also=(("xpath-injection", "user"),))
 
     # CORS that trusts the request's own Origin.
     def cors(check):

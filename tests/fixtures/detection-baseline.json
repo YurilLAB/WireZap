@@ -1,5 +1,5 @@
 {
-  "note": "Three runs of each edition on 9 December 2026: Linux package a4274c4a (15682f3 with the corpus), Firefox 162, loopback only.",
+  "note": "Three runs of each edition on 10 December 2026: Linux package 230b72d9 (2937d40 with the alert precision checks and the extended corpus), Firefox 162, loopback only.",
   "editions": {
     "browser": {
       "runs": 3,
@@ -39,18 +39,18 @@
     },
     "server": {
       "runs": 3,
-      "seeded": 152,
-      "negatives": 167,
+      "seeded": 161,
+      "negatives": 182,
       "categories": {
         "passive": {
-          "seeded": 84,
-          "precision": 0.874,
-          "recall": 0.988
+          "seeded": 90,
+          "precision": 0.957,
+          "recall": 0.989
         },
         "active": {
-          "seeded": 68,
-          "precision": 0.941,
-          "recall": 0.941
+          "seeded": 71,
+          "precision": 1.0,
+          "recall": 0.944
         }
       },
       "detected": [
@@ -90,6 +90,7 @@
         "cors-reflection/reflect-any",
         "cors-reflection/reflect-null",
         "cors-wildcard/api",
+        "cors-wildcard/font-list",
         "credit-card/amex",
         "credit-card/mastercard",
         "credit-card/visa",
@@ -112,9 +113,12 @@
         "directory-browsing/files",
         "directory-browsing/uploads",
         "error-disclosure/aspnet",
+        "error-disclosure/go",
         "error-disclosure/java",
+        "error-disclosure/node",
         "error-disclosure/php",
         "error-disclosure/python",
+        "error-disclosure/ruby",
         "exposed-file/dotenv-octet-stream",
         "exposed-file/elmah",
         "exposed-file/git",
@@ -133,11 +137,13 @@
         "path-traversal/join",
         "path-traversal/join-post",
         "path-traversal/prefix-check",
+        "path-traversal/redirect-when-missing",
         "path-traversal/windows",
         "permissions-policy/absent",
         "private-ip/comment",
         "private-ip/json",
         "private-ip/link",
+        "private-ip/near-version-word",
         "private-ip/text",
         "private-ip/with-port",
         "remote-file-inclusion/page",
@@ -164,6 +170,7 @@
         "sqli/string",
         "sqli/string-double",
         "sqli/string-post",
+        "sqli/with-xpath",
         "suspicious-comment/html-fixme",
         "suspicious-comment/html-todo",
         "suspicious-comment/script",
@@ -175,6 +182,7 @@
         "vulnerable-library/handlebars-4.0.5",
         "vulnerable-library/jquery-1.8.1",
         "vulnerable-library/jquery-2.2.4",
+        "vulnerable-library/jszip-3.7.1",
         "vulnerable-library/lodash-4.17.4",
         "vulnerable-library/moment-2.18.1",
         "weak-authentication/basic",
@@ -186,6 +194,7 @@
         "x-powered-by/servlet",
         "xpath-injection/user",
         "xpath-injection/user-post",
+        "xpath-injection/with-xpath",
         "xss-persistent/guestbook",
         "xss-reflected/attribute-double",
         "xss-reflected/attribute-double-post",
@@ -206,20 +215,8 @@
       "false_positives": [
         "cookie-poisoning /cookie-poisoning/language-fixed lang (twin language-fixed)",
         "cookie-poisoning /crlf-injection/cookie-fixed lang (twin cookie-fixed)",
-        "cors-wildcard /cors-wildcard/public-font (decoy public-font)",
-        "error-disclosure /directory-browsing/files/",
-        "error-disclosure /error-disclosure/aspnet-fixed (twin aspnet-fixed)",
-        "error-disclosure /error-disclosure/java-fixed (twin java-fixed)",
-        "error-disclosure /error-disclosure/php-fixed (twin php-fixed)",
-        "error-disclosure /error-disclosure/python-fixed (twin python-fixed)",
-        "path-traversal /open-redirect/location next",
-        "path-traversal /open-redirect/location-post next",
-        "private-ip /private-ip/version (decoy version)",
         "sensitive-url /xpath-injection/user",
-        "sensitive-url /xpath-injection/user-fixed",
-        "sqli /xpath-injection/user user",
-        "sqli /xpath-injection/user-post user",
-        "vulnerable-library /static/moment-2.31.0.min.js (twin moment-2.18.1-fixed)"
+        "sensitive-url /xpath-injection/user-fixed"
       ]
     }
   }

@@ -1112,6 +1112,41 @@ class ExtensionAlertUnitTest {
         }
     }
 
+    private static Alert statusOnlyErrorAlert(Alert.Source source, String body) throws Exception {
+        Alert alert =
+                new Alert(90022, Alert.RISK_LOW, Alert.CONFIDENCE_MEDIUM, "Application Error");
+        alert.setUri("https://www.example.com/cart");
+        HttpMessage msg = new HttpMessage(new URI("https://www.example.com/cart", true));
+        msg.setResponseHeader("HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/html\r\n");
+        msg.setResponseBody(body);
+        alert.setMessage(msg);
+        alert.setEvidence("HTTP/1.1 500 Internal Server Error");
+        alert.setSource(source);
+        return alert;
+    }
+
+    @Test
+    void shouldDropPassiveAlertItsOwnMessageDisproves() throws Exception {
+        // Given - a passive alert on a status 500 alone, whose body shows no error detail
+        HistoryReference href = setUpExtensionWithDb();
+        Alert disproved = statusOnlyErrorAlert(Alert.Source.PASSIVE, "<p>Sorry.</p>");
+        Alert shown =
+                statusOnlyErrorAlert(Alert.Source.PASSIVE, "Traceback (most recent call last)");
+        Alert active = statusOnlyErrorAlert(Alert.Source.ACTIVE, "<p>Sorry.</p>");
+        try (MockedStatic<HistoryReference> hr = mockStatic(HistoryReference.class)) {
+            hr.when(() -> HistoryReference.getTags(anyInt())).thenReturn(List.of());
+            // When
+            extAlert.alertFound(disproved, href);
+            extAlert.alertFound(shown, href);
+            extAlert.alertFound(active, href);
+        }
+        // Then - only the disproved passive alert is not stored; active alerts are checked where
+        // the scan rule raises them
+        assertEquals(-1, disproved.getAlertId());
+        assertTrue(shown.getAlertId() > 0);
+        assertTrue(active.getAlertId() > 0);
+    }
+
     @Test
     void shouldUpdateStoredTagsWhenAlertUpdatedWithTags() throws Exception {
         // Given - an alert stored with tags, updated with an alert that has its tags loaded

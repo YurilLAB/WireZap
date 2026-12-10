@@ -1,0 +1,656 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.alert;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.apache.commons.configuration.FileConfiguration;
+import org.apache.commons.httpclient.URI;
+import org.apache.commons.httpclient.URIException;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.parosproxy.paros.Constant;
+import org.parosproxy.paros.control.Control;
+import org.parosproxy.paros.core.scanner.Alert;
+import org.parosproxy.paros.extension.Extension;
+import org.parosproxy.paros.model.Model;
+import org.parosproxy.paros.model.OptionsParam;
+import org.parosproxy.paros.network.HttpHeader;
+import org.parosproxy.paros.network.HttpMessage;
+import org.zaproxy.zap.utils.ContentMatcher;
+import org.zaproxy.zap.utils.Stats;
+
+/**
+ * Checks an alert against its own message, and drops it when the message shows that the condition
+ * the rule reports does not hold.
+ *
+ * <p>Each check covers one rule (or one alert of a rule) of the bundled scan rule add-ons, matches
+ * only the alerts with the shape that rule gives them, and keeps any alert it cannot judge, so a
+ * rule that changes keeps its alerts. A check never adds or changes an alert. The checks:
+ *
+ * <ul>
+ *   <li>Application Error Disclosure (90022) on a status 500 alone, when the response body shows no
+ *       error detail, and on a directory listing, which the Directory Browsing rule reports.
+ *   <li>Cross-Domain Misconfiguration (10098) and the CORS rule's wildcard alert (40040-2) on a
+ *       font, which browsers fetch across origins only through CORS.
+ *   <li>Private IP Disclosure (2) when every address it lists is a version number.
+ *   <li>SQL Injection (40018) on a status 500 alone, when the response is an XPath error.
+ *   <li>Vulnerable JS Library (10003) when the version came from a file name with a {@code .min} or
+ *       {@code -min} suffix, which the Retire.js reference drops before comparing versions.
+ *   <li>Path Traversal's file name check (6-5) when the response it saw came through a redirect to
+ *       the parameter's value: see {@link #redirectsToValue(HttpMessage, String)}.
+ * </ul>
+ *
+ * <p>{@code -config wirezap.alerts.precision=false} turns the checks off. Dropped alerts are
+ * counted in {@code stats.wirezap.alerts.precision.<rule ID>}.
+ */
+public final class AlertPrecision {
+
+    /** The option that turns the checks off. */
+    public static final String ENABLED_KEY = "wirezap.alerts.precision";
+
+    /** The prefix of the statistics of dropped alerts, followed by the rule ID. */
+    public static final String STATS_PREFIX = "stats.wirezap.alerts.precision.";
+
+    static final int APPLICATION_ERROR = 90022;
+    static final int CROSS_DOMAIN = 10098;
+    static final int CORS = 40040;
+    static final String CORS_WILDCARD = "40040-2";
+    static final int PRIVATE_ADDRESS = 2;
+    static final int SQL_INJECTION = 40018;
+    static final int VULNERABLE_LIBRARY = 10003;
+    static final int PATH_TRAVERSAL = 6;
+    static final String PATH_TRAVERSAL_FILE_NAME = "6-5";
+
+    private static final Logger LOGGER = LogManager.getLogger(AlertPrecision.class);
+
+    /**
+     * Error details a response can show: a stack frame, an exception, or the error page of a
+     * language or framework that names the code that failed. Each one tells an attacker about the
+     * code, which is what the Application Error Disclosure rule reports (CWE-550).
+     */
+    private static final List<Pattern> ERROR_DETAILS =
+            List.of(
+                    // Java and other JVM languages: a stack frame or a qualified exception.
+                    Pattern.compile(
+                            "\\bat [\\w$]+(?:\\.[\\w$<>]+)+\\((?:[\\w$-]+\\.(?:java|kt|scala|groovy|clj):\\d+|Native Method|Unknown Source)\\)"),
+                    Pattern.compile(
+                            "\\b(?:java|javax|jakarta|org\\.springframework|org\\.hibernate|org\\.apache)\\.[\\w.$]*(?:Exception|Error)\\b"),
+                    // .NET: the error page, a qualified exception or a frame with its source line.
+                    Pattern.compile("Server Error in '[^'\\n]{0,200}' Application"),
+                    Pattern.compile("\\bSystem\\.[\\w.]{1,200}Exception\\b"),
+                    Pattern.compile(
+                            "\\bat [\\w.`<>\\[\\]]+\\([^)\\n]{0,300}\\) in [^\\n]{1,300}:line \\d+"),
+                    // Python.
+                    Pattern.compile(
+                            "Traceback\\s*(?:<[^>]{1,40}>\\s*)?\\(most recent call last\\)"),
+                    Pattern.compile("File \"[^\"\\n]{1,300}\", line \\d+, in "),
+                    // PHP.
+                    Pattern.compile(
+                            "(?:Fatal error|Parse error|Warning|Notice|Deprecated)(?:</b>)?:\\s[^\\n]{0,400}? in (?:<b>)?[^<\\n]{1,300}?(?:</b>)? on line (?:<b>)?\\d+"),
+                    Pattern.compile("Stack trace:\\s*(?:<br\\s*/?>\\s*)?#0 "),
+                    // Node.js and other JavaScript: a frame with a file, line and column.
+                    Pattern.compile(
+                            "\\bat (?:[^\\n()]{1,200} )?\\(?(?:/|[A-Za-z]:\\\\|file://|node:)[^\\s()]{1,300}:\\d+:\\d+\\)?"),
+                    // Ruby, Go, Perl and classic ASP.
+                    Pattern.compile("[\\w/.-]{1,300}\\.rb:\\d+:in [`']"),
+                    Pattern.compile("goroutine \\d+ \\[[a-z ]{1,40}\\]:"),
+                    Pattern.compile(" at [\\w/.-]{1,300}\\.p[lm] line \\d+"),
+                    Pattern.compile("Microsoft VBScript (?:runtime|compilation) error"));
+
+    /**
+     * The XPath engine errors the XPath Injection rule (90021) looks for, without the OLE DB error
+     * code it shares with SQL drivers. From zap-extensions ascanrules {@code
+     * XpathInjectionScanRule.DEFAULT_ERRORS}.
+     */
+    private static final List<String> XPATH_ERRORS =
+            List.of(
+                    "XPathException",
+                    "MS.Internal.Xml.",
+                    "Unknown error in XPath",
+                    "org.apache.xpath.XPath",
+                    "A closing bracket expected in",
+                    "An operand in Union Expression does not produce a node-set",
+                    "Cannot convert expression to a number",
+                    "Document Axis does not allow any context Location Steps",
+                    "Empty Path Expression",
+                    "Empty Relative Location Path",
+                    "Empty Union Expression",
+                    "Expected ')' in",
+                    "Expected node test or name specification after axis operator",
+                    "Incompatible XPath key",
+                    "Incorrect Variable Binding",
+                    "libxml2 library function failed",
+                    "Expression must evaluate to a node-set.",
+                    "Expected token ']'",
+                    "4005 Notes error: Query is not understandable",
+                    "SimpleXMLElement::xpath()",
+                    "xmlXPathEval: evaluation failed");
+
+    /** Words that show a response is about SQL, so a 500 there may be a SQL error after all. */
+    private static final Pattern SQL_HINT =
+            Pattern.compile(
+                    "(?i)\\bsql|sqlstate|sqlite|mysql|mariadb|postgres|\\bora-\\d{5}|odbc|jdbc|ole ?db|syntax error at or near|unclosed quotation mark|quoted string not properly terminated");
+
+    /** A directory listing as the Directory Browsing rule (10033) recognises one. */
+    private static final List<Pattern> DIRECTORY_LISTINGS =
+            List.of(
+                    Pattern.compile("<title>Index of /[^<]+?</title>", Pattern.DOTALL),
+                    Pattern.compile(
+                            "<pre><A\\s+HREF\\s*=\\s*\"/[^>]*\">\\[To Parent Directory\\]</A><br><br>",
+                            Pattern.DOTALL | Pattern.CASE_INSENSITIVE));
+
+    /** Font media types (RFC 8081 and the older ones still served). */
+    private static final Pattern FONT_TYPE =
+            Pattern.compile(
+                    "^\\s*(?:font/[\\w.+-]+|application/(?:font-woff2?|font-sfnt|x-font-[\\w.+-]+|vnd\\.ms-fontobject))\\s*(?:;.*)?$");
+
+    /**
+     * A version word right before a number, across markup, quotes or a separator (as in {@code
+     * "version": "10.2.0.1"}): the number is a version, not an address.
+     */
+    private static final Pattern VERSION_BEFORE =
+            Pattern.compile(
+                    "(?i)\\b(?:version|ver|release|build|firmware|revision)\\.?(?:\\s|&nbsp;|<[^>]{0,60}>|[:#=\"'])*$");
+
+    /** A file name with a minified suffix after the version, before the extension. */
+    private static final Pattern MINIFIED_NAME = Pattern.compile("(?i)^(.*\\d)[.-]min(\\.js)$");
+
+    private static final String RETIRE_EXTENSION = "ExtensionRetire";
+    private static final String RETIRE_REPO_CLASS = "org.zaproxy.addon.retire.model.Repo";
+    private static final String RETIRE_REPO_RESOURCE =
+            "/org/zaproxy/addon/retire/resources/jsrepository.json";
+
+    /** Answers whether the Retire add-on finds a message vulnerable, or {@code null}. */
+    interface LibraryScanner {
+        /**
+         * @return {@code true} if vulnerable, {@code false} if not, {@code null} if unknown.
+         */
+        Boolean vulnerable(HttpMessage message);
+    }
+
+    private static volatile LibraryScanner libraryScanner = new RetireScanner();
+    private static volatile ContentMatcher applicationErrors;
+
+    private AlertPrecision() {}
+
+    /**
+     * Tells whether the checks are on.
+     *
+     * @return {@code true} unless {@value #ENABLED_KEY} is {@code false}.
+     */
+    public static boolean isEnabled() {
+        try {
+            OptionsParam options = Model.getSingleton().getOptionsParam();
+            FileConfiguration config = options == null ? null : options.getConfig();
+            return config == null || config.getBoolean(ENABLED_KEY, true);
+        } catch (RuntimeException e) {
+            LOGGER.warn("Unreadable {}, checking alerts.", ENABLED_KEY);
+            return true;
+        }
+    }
+
+    /**
+     * Tells whether the alert should be dropped, and counts and logs it if so. Sends nothing.
+     *
+     * @param alert the alert, with its message.
+     * @return {@code true} if its message shows the reported condition does not hold.
+     */
+    public static boolean drop(Alert alert) {
+        String reason = reject(alert);
+        if (reason == null || !isEnabled()) {
+            return false;
+        }
+        dropped(alert, reason);
+        return true;
+    }
+
+    /**
+     * Counts and logs a dropped alert.
+     *
+     * @param alert the alert.
+     * @param reason why it was dropped.
+     */
+    static void dropped(Alert alert, String reason) {
+        Stats.incCounter(STATS_PREFIX + alert.getPluginId());
+        LOGGER.debug(
+                "Dropped alert {} ({}) on {}: {}",
+                alert.getAlertRef(),
+                alert.getName(),
+                alert.getUri(),
+                reason);
+    }
+
+    /**
+     * Why an alert's own message disproves it, or {@code null} to keep it.
+     *
+     * @param alert the alert.
+     * @return the reason, or {@code null}.
+     */
+    static String reject(Alert alert) {
+        switch (alert.getPluginId()) {
+            case APPLICATION_ERROR:
+            case CROSS_DOMAIN:
+            case CORS:
+            case PRIVATE_ADDRESS:
+            case SQL_INJECTION:
+            case VULNERABLE_LIBRARY:
+                break;
+            default:
+                return null;
+        }
+        HttpMessage message = alert.getMessage();
+        if (message == null
+                || message.getResponseHeader() == null
+                || message.getResponseHeader().isEmpty()) {
+            return null;
+        }
+        try {
+            switch (alert.getPluginId()) {
+                case APPLICATION_ERROR:
+                    return applicationError(alert, message);
+                case CROSS_DOMAIN:
+                    return wildcardOnFont(message);
+                case CORS:
+                    return CORS_WILDCARD.equals(alert.getAlertRef())
+                            ? wildcardOnFont(message)
+                            : null;
+                case PRIVATE_ADDRESS:
+                    return versionNotAddress(alert, message);
+                case SQL_INJECTION:
+                    return xpathError(alert, message);
+                case VULNERABLE_LIBRARY:
+                    return minifiedVersion(alert, message);
+                default:
+                    return null;
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warn("Could not check alert {}, keeping it.", alert.getAlertRef(), e);
+            return null;
+        }
+    }
+
+    /** The Application Error Disclosure rule on a bare status 500 or a directory listing. */
+    static String applicationError(Alert alert, HttpMessage message) {
+        String evidence = alert.getEvidence();
+        if (evidence == null) {
+            return null;
+        }
+        String body = message.getResponseBody().toString();
+        if (message.getResponseHeader().getStatusCode() == 500
+                && evidence.equals(message.getResponseHeader().getPrimeHeader())) {
+            // The rule reports any 500 by its status line alone and does not read the body.
+            return showsErrorDetail(body) ? null : "a status 500 whose body shows no error detail";
+        }
+        if ("Parent Directory".equals(evidence) && isDirectoryListing(body)) {
+            return "a directory listing, which the Directory Browsing rule reports";
+        }
+        return null;
+    }
+
+    /**
+     * Tells whether a response body shows an error detail: a stack frame, an exception, a
+     * language's error page, or a pattern of the Application Error Disclosure rule's own list.
+     */
+    static boolean showsErrorDetail(String body) {
+        if (body.isEmpty()) {
+            return false;
+        }
+        String text = unescape(body);
+        for (Pattern pattern : ERROR_DETAILS) {
+            if (pattern.matcher(text).find()) {
+                return true;
+            }
+        }
+        ContentMatcher matcher = applicationErrors();
+        return matcher != null
+                && (matcher.findInContent(body) != null || matcher.findInContent(text) != null);
+    }
+
+    /** Undoes the escapes an error detail commonly has in HTML and JSON bodies. */
+    static String unescape(String body) {
+        return body.replace("\\/", "/")
+                .replace("\\n", "\n")
+                .replace("\\\"", "\"")
+                .replace("\\\\", "\\")
+                .replace("&nbsp;", " ")
+                .replace("&#160;", " ")
+                .replace("&quot;", "\"")
+                .replace("&#34;", "\"")
+                .replace("&#39;", "'")
+                .replace("&#x27;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&");
+    }
+
+    private static ContentMatcher applicationErrors() {
+        ContentMatcher matcher = applicationErrors;
+        if (matcher != null) {
+            return matcher;
+        }
+        // The rule's own list, which the passive rules add-on installs in the home directory.
+        String home = Constant.getZapHome();
+        if (home == null) {
+            return null;
+        }
+        Path file = Paths.get(home, "xml", "application_errors.xml");
+        if (!Files.isRegularFile(file)) {
+            return null;
+        }
+        try (InputStream in = Files.newInputStream(file)) {
+            matcher = ContentMatcher.getInstance(in);
+            applicationErrors = matcher;
+            return matcher;
+        } catch (IOException | IllegalArgumentException e) {
+            LOGGER.debug("Could not read {}: {}", file, e.getMessage());
+            return null;
+        }
+    }
+
+    static void resetApplicationErrors() {
+        applicationErrors = null;
+    }
+
+    static boolean isDirectoryListing(String body) {
+        for (Pattern pattern : DIRECTORY_LISTINGS) {
+            if (pattern.matcher(body).find()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * {@code Access-Control-Allow-Origin: *} on a font. CSS Fonts 4 (4.9) makes browsers fetch
+     * fonts across origins in CORS mode, so a font served for other sites must have it; with the
+     * wildcard a browser never sends credentials, so it shares nothing an attacker could not fetch.
+     */
+    static String wildcardOnFont(HttpMessage message) {
+        String type = message.getResponseHeader().getNormalisedContentTypeValue();
+        if (type == null || !FONT_TYPE.matcher(type).matches()) {
+            return null;
+        }
+        String origin = message.getResponseHeader().getHeader("Access-Control-Allow-Origin");
+        if (origin == null || !"*".equals(origin.trim())) {
+            return null;
+        }
+        return "a font, which other sites can only load through CORS";
+    }
+
+    /**
+     * The Private IP Disclosure rule lists the addresses it found in the other information, one a
+     * line. Drop the alert when every occurrence of every one in the body directly follows a
+     * version word, as in "Firmware release 10.4.1.2".
+     */
+    static String versionNotAddress(Alert alert, HttpMessage message) {
+        String listed = alert.getOtherInfo();
+        if (listed == null || listed.isBlank()) {
+            return null;
+        }
+        String body = message.getResponseBody().toString();
+        for (String line : listed.split("\n")) {
+            String address = line.trim();
+            if (address.isEmpty()) {
+                continue;
+            }
+            if (!address.matches("\\d{1,3}(?:\\.\\d{1,3}){3}")) {
+                // A port, or the dashed form of a cloud host name: not a version.
+                return null;
+            }
+            Matcher found =
+                    Pattern.compile("(?<![\\d.])" + Pattern.quote(address) + "(?!\\.?\\d)")
+                            .matcher(body);
+            boolean any = false;
+            while (found.find()) {
+                any = true;
+                String before = body.substring(Math.max(0, found.start() - 80), found.start());
+                if (!VERSION_BEFORE.matcher(before).find()) {
+                    return null;
+                }
+            }
+            if (!any) {
+                return null;
+            }
+        }
+        return "every address it lists follows a version word";
+    }
+
+    /**
+     * The SQL Injection rule reports a status 500 that a quote causes and a safe value does not,
+     * with the status line as evidence. A quote breaks any query language; when the 500 shows an
+     * XPath engine's error and nothing about SQL, the injection is into XPath, which the XPath
+     * Injection rule reports.
+     */
+    static String xpathError(Alert alert, HttpMessage message) {
+        if (message.getResponseHeader().getStatusCode() != 500
+                || !message.getResponseHeader().getPrimeHeader().equals(alert.getEvidence())) {
+            return null;
+        }
+        String body = message.getResponseBody().toString();
+        if (SQL_HINT.matcher(body).find()) {
+            return null;
+        }
+        for (String error : XPATH_ERRORS) {
+            if (body.contains(error)) {
+                return "the status 500 is an XPath error (" + error + ")";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Retire.js drops a {@code .min} or {@code -min} suffix from every version it extracts
+     * (retire.js {@code node/lib/retire.js}, {@code scan()}); the ZAP add-on does not, so for a
+     * library whose file name pattern has no minified suffix, {@code name-2.31.0.min.js} is read as
+     * version {@code 2.31.0.min}, which compares below {@code 2.31.0}. Ask the add-on again with
+     * the suffix gone and drop the alert if it then finds nothing.
+     */
+    static String minifiedVersion(Alert alert, HttpMessage message) {
+        String evidence = alert.getEvidence();
+        if (evidence == null || evidence.contains("/")) {
+            // The version came from the URL's path or the content, not the file name.
+            return null;
+        }
+        URI uri = message.getRequestHeader().getURI();
+        String name;
+        try {
+            name = uri.getName();
+        } catch (URIException e) {
+            return null;
+        }
+        if (name == null || !name.endsWith(evidence)) {
+            return null;
+        }
+        Matcher minified = MINIFIED_NAME.matcher(name);
+        if (!minified.matches() || !MINIFIED_NAME.matcher(evidence).find()) {
+            return null;
+        }
+        HttpMessage renamed = message.cloneAll();
+        try {
+            URI copy = (URI) uri.clone();
+            String path = copy.getEscapedPath();
+            String escapedName = path.substring(path.lastIndexOf('/') + 1);
+            Matcher escaped = MINIFIED_NAME.matcher(escapedName);
+            if (!escaped.matches()) {
+                return null;
+            }
+            copy.setEscapedPath(
+                    path.substring(0, path.length() - escapedName.length())
+                            + escaped.group(1)
+                            + escaped.group(2));
+            renamed.getRequestHeader().setURI(copy);
+        } catch (URIException | CloneNotSupportedException e) {
+            return null;
+        }
+        Boolean vulnerable = libraryScanner.vulnerable(renamed);
+        return Boolean.FALSE.equals(vulnerable)
+                ? "the version is vulnerable only with the minified suffix in it"
+                : null;
+    }
+
+    static void setLibraryScanner(LibraryScanner scanner) {
+        libraryScanner = scanner == null ? new RetireScanner() : scanner;
+    }
+
+    /**
+     * Tells whether a Path Traversal file name alert (6-5) came from a redirect to the value. The
+     * rule sends the page's own file name as the value and follows redirects; a page that redirects
+     * to its parameter then leads back to itself with a 200, which the rule reads as a file it
+     * served. The probe is the same request sent again without following redirects.
+     *
+     * @param probe the alert's request, sent again without following redirects, with its response.
+     * @param value the value the rule sent (the alert's attack).
+     * @return {@code true} if the response redirects to a path that ends with the value.
+     */
+    public static boolean redirectsToValue(HttpMessage probe, String value) {
+        if (probe == null || value == null || probe.getResponseHeader().isEmpty()) {
+            return false;
+        }
+        int status = probe.getResponseHeader().getStatusCode();
+        if (status < 300 || status > 399) {
+            return false;
+        }
+        String location = probe.getResponseHeader().getHeader(HttpHeader.LOCATION);
+        if (location == null) {
+            return false;
+        }
+        String target = value.replaceFirst("^[/\\\\]+", "");
+        if (target.isEmpty()) {
+            return false;
+        }
+        String path = location.trim();
+        int end = indexOfAny(path, '?', '#');
+        if (end >= 0) {
+            path = path.substring(0, end);
+        }
+        try {
+            path = URLDecoder.decode(path.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            // Keep it as sent.
+        }
+        if (!path.endsWith(target)) {
+            return false;
+        }
+        int at = path.length() - target.length();
+        return at == 0 || path.charAt(at - 1) == '/' || path.charAt(at - 1) == '\\';
+    }
+
+    /**
+     * Tells whether an active alert needs a probe before it is kept: a Path Traversal file name
+     * alert, which {@link #dropAfterProbe(Alert, HttpMessage)} checks, while the checks are on.
+     *
+     * @param alert the alert.
+     * @return {@code true} if the caller should send the probe.
+     */
+    public static boolean needsProbe(Alert alert) {
+        return alert.getPluginId() == PATH_TRAVERSAL
+                && PATH_TRAVERSAL_FILE_NAME.equals(alert.getAlertRef())
+                && alert.getMessage() != null
+                && alert.getAttack() != null
+                && isEnabled();
+    }
+
+    /**
+     * Tells whether the alert should be dropped after its probe, and counts and logs it if so.
+     *
+     * @param alert an alert for which {@link #needsProbe(Alert)} is {@code true}.
+     * @param probe the alert's request sent again without following redirects, or {@code null} if
+     *     it could not be sent.
+     * @return {@code true} if the response the rule saw came through a redirect to its value.
+     */
+    public static boolean dropAfterProbe(Alert alert, HttpMessage probe) {
+        if (!redirectsToValue(probe, alert.getAttack())) {
+            return false;
+        }
+        dropped(alert, "the page redirects to the value, and the 200 came from the redirect");
+        return true;
+    }
+
+    private static int indexOfAny(String text, char a, char b) {
+        int first = text.indexOf(a);
+        int second = text.indexOf(b);
+        if (first < 0) {
+            return second;
+        }
+        return second < 0 ? first : Math.min(first, second);
+    }
+
+    /** Asks the Retire add-on's own repository, through its public model class. */
+    private static final class RetireScanner implements LibraryScanner {
+
+        private Object repo;
+        private Method scan;
+        private boolean failed;
+
+        @Override
+        public synchronized Boolean vulnerable(HttpMessage message) {
+            if (!load()) {
+                return null;
+            }
+            try {
+                return scan.invoke(repo, message) != null;
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                LOGGER.debug("Retire scan failed: {}", e.getMessage());
+                return null;
+            }
+        }
+
+        private boolean load() {
+            if (repo != null) {
+                return true;
+            }
+            if (failed) {
+                return false;
+            }
+            try {
+                Extension extension =
+                        Control.getSingleton().getExtensionLoader().getExtension(RETIRE_EXTENSION);
+                if (extension == null) {
+                    return false;
+                }
+                Class<?> type =
+                        Class.forName(
+                                RETIRE_REPO_CLASS, true, extension.getClass().getClassLoader());
+                Constructor<?> constructor = type.getConstructor(String.class);
+                Object loaded = constructor.newInstance(RETIRE_REPO_RESOURCE);
+                scan = type.getMethod("scanJS", HttpMessage.class);
+                repo = loaded;
+                return true;
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                failed = true;
+                LOGGER.warn(
+                        "Cannot read the Retire repository, keeping its alerts: {}",
+                        e.getMessage());
+                return false;
+            }
+        }
+    }
+}

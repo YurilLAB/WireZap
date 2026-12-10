@@ -107,6 +107,7 @@ import org.parosproxy.paros.network.HttpMessage;
 import org.parosproxy.paros.network.HttpRequestHeader;
 import org.parosproxy.paros.network.HttpStatusCode;
 import org.zaproxy.zap.control.AddOn;
+import org.zaproxy.zap.extension.alert.AlertPrecision;
 import org.zaproxy.zap.extension.anticsrf.ExtensionAntiCSRF;
 import org.zaproxy.zap.extension.custompages.CustomPage;
 import org.zaproxy.zap.model.Tech;
@@ -374,6 +375,28 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
             }
             backOff.retrying();
         }
+    }
+
+    /**
+     * WireZap: tells whether an alert's own message shows that the condition it reports does not
+     * hold (see {@link AlertPrecision}). A Path Traversal file name alert is checked by sending its
+     * request once more without following redirects; if that cannot be sent, it is kept.
+     */
+    private boolean disprovedByOwnMessage(Alert alert) {
+        if (AlertPrecision.drop(alert)) {
+            return true;
+        }
+        if (!AlertPrecision.needsProbe(alert)) {
+            return false;
+        }
+        HttpMessage probe = alert.getMessage().cloneRequest();
+        try {
+            sendAndReceive(probe, false, false);
+        } catch (IOException | RuntimeException e) {
+            logger.debug("Could not check alert {}: {}", alert.getAlertRef(), e.getMessage());
+            return false;
+        }
+        return AlertPrecision.dropAfterProbe(alert, probe);
     }
 
     private void sendOnce(HttpMessage message, boolean isFollowRedirect) throws IOException {
@@ -1671,6 +1694,9 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
                     alert.getPluginId(),
                     alert.getName(),
                     alert.getUri());
+            if (plugin.disprovedByOwnMessage(alert)) {
+                return;
+            }
             plugin.parent.alertFound(alert);
         }
     }
