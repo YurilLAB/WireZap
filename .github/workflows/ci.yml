@@ -210,10 +210,6 @@ jobs:
         shell: bash
         run: |
           baseline=tests/fixtures/crawl-baseline-firefox.json
-          if [[ ! -f "$baseline" ]]; then
-            echo "::warning::No Firefox crawl baseline yet: the rows are in the crawl step's log."
-            exit 0
-          fi
           python3 tests/check_wirezap_crawl_gate.py "$RUNNER_TEMP/wirezap-crawls.jsonl" "$baseline" \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload the crawl results
@@ -264,10 +260,6 @@ jobs:
         shell: bash
         run: |
           baseline=tests/fixtures/clinic-baseline-firefox.json
-          if [[ ! -f "$baseline" ]]; then
-            echo "::warning::No Firefox clinic baseline yet: the rows are in the scan step's log."
-            exit 0
-          fi
           python3 tests/check_wirezap_clinic_gate.py "$RUNNER_TEMP/wirezap-clinic.jsonl" "$baseline" \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload the clinic results
