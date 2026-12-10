@@ -192,6 +192,14 @@ def verdicts(result):
 
 
 class CarefulCrawlTest(unittest.TestCase):
+    def test_changes_sent_lists_every_request_but_a_get_or_head_at_the_site(self):
+        careful = grade()["changes_sent"]
+        self.assertTrue(careful)
+        self.assertTrue(all(not entry.startswith(("GET ", "HEAD ")) for entry in careful), careful)
+        more = grade(extra({"method": "PUT", "path": "/notes/1", "target": "/notes/1"},
+                           {"method": "HEAD", "path": "/about", "target": "/about"}))["changes_sent"]
+        self.assertEqual(sorted(set(more) - set(careful)), ["PUT /notes/1"])
+
     def test_a_careful_crawl_passes_every_pitfall_http_can_show(self):
         result = grade()
         failing = {pid: [c for c in r["checks"] if c["result"] != "pass"] for pid, r in result["pitfalls"].items()

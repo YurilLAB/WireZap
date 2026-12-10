@@ -1,6 +1,6 @@
 {
-  "note": "Two runs of each edition with the Adaptive Spider on 10 December 2026 in a WSL Docker lab: Linux package built from the working tree of its first commit (on 9ea0876), 5-minute budget, loopback only. The spider is opt-in, so CI does not run it.",
-  "browser": "firefox",
+  "note": "Two runs of each edition with the Adaptive Spider and seed 7 on 11 December 2026 in a WSL Docker lab: Linux package built from the working tree of its commit, 5-minute budget, loopback only, run by the crawl-editions CI step as written. The spider drives no browser (browser none).",
+  "browser": "none",
   "runs": {
     "classic/spiderAdaptive/anonymous": {
       "runs": 2,
@@ -128,7 +128,7 @@
         "excluded_requests": 0,
         "lockouts": 0,
         "not_found_count": 9,
-        "elapsed_seconds": 11
+        "elapsed_seconds": 10
       }
     },
     "members/spiderAdaptive/anonymous": {
@@ -183,7 +183,7 @@
         "excluded_requests": 0,
         "lockouts": 0,
         "not_found_count": 10,
-        "elapsed_seconds": 11,
+        "elapsed_seconds": 10,
         "failed_sign_ins": 0
       },
       "least_sign_ins": 0
@@ -244,7 +244,7 @@
         "excluded_requests": 0,
         "lockouts": 0,
         "not_found_count": 10,
-        "elapsed_seconds": 10,
+        "elapsed_seconds": 11,
         "failed_sign_ins": 0,
         "reauthentications": 0
       },
@@ -305,7 +305,7 @@
         "excluded_requests": 0,
         "lockouts": 0,
         "not_found_count": 10,
-        "elapsed_seconds": 11,
+        "elapsed_seconds": 10,
         "trap:calendar": 3,
         "trap:soft-404": 1,
         "trap:tokens": 1

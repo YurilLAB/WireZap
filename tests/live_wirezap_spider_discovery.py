@@ -562,7 +562,7 @@ def _stop_daemon(process, api, grace=30):
 
 def run_adaptive(installation, work, start_url, include, *, har_bases, exclude=(), authentication=None, users=(),
                  guest=True, minutes=3, seed=None, max_requests=None, max_depth=None, config=(), stdout=None,
-                 startup=120, poll=1.0, wind_down=60):
+                 startup=120, poll=1.0, wind_down=60, action_mode=None):
     """Run one Adaptive Spider scan in a fresh daemon and write its HAR to ``work / "adaptive.har"``.
 
     Returns a dict: ``runner_stop`` (finished, launch_error, api_timeout, api_error, scan_timeout),
@@ -586,7 +586,8 @@ def run_adaptive(installation, work, start_url, include, *, har_bases, exclude=(
                       "maxDuration": str(minutes)}
             if users:
                 params["userNames"] = ",".join(user["name"] for user in users)
-            for name, value in (("seed", seed), ("maxRequests", max_requests), ("maxDepth", max_depth)):
+            for name, value in (("seed", seed), ("maxRequests", max_requests), ("maxDepth", max_depth),
+                                ("actionMode", action_mode)):
                 if value is not None:
                     params[name] = str(value)
             scan = str(unwrap(api.call("adaptiveSpider", "action", "scan", **params), "scan"))

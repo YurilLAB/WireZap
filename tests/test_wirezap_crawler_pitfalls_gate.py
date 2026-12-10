@@ -109,6 +109,48 @@ class GateTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("no two runs with one seed", text)
 
+    def test_a_read_only_run_must_send_nothing_that_can_change_the_site(self):
+        careful = row()
+        quiet = row()
+        quiet.update(action_mode="readOnly", changes_sent=[])
+        # A read-only run skips the forms that change data, so its pitfalls are listed, not gated.
+        quiet["pitfalls"]["P5"] = {"verdict": "not_exercised",
+                                   "checks": [{"name": "posted the form", "kind": "exercise", "result": "fail"}]}
+        code, text = run([careful, quiet])
+        self.assertEqual(code, 0, text)
+        self.assertIn("read-only run 1 (seed 7): passed", text)
+        self.assertIn("| spiderAdaptive | spiderAdaptive (read-only) |", text)
+        for change, needle in ((dict(changes_sent=["POST /cart/add"]), "a read-only run sent POST /cart/add"),
+                               (dict(forbidden_requests=["GET /logout"]), "sent the forbidden request GET /logout"),
+                               (dict(out_of_scope_requests=2), "2 requests outside the scope"),
+                               (dict(status="incomplete"), "the run did not complete")):
+            noisy = copy.deepcopy(quiet)
+            noisy.update(change)
+            code, text = run([careful, noisy])
+            self.assertEqual(code, 1, change)
+            self.assertIn(needle, text)
+        unlisted = copy.deepcopy(quiet)
+        del unlisted["changes_sent"]
+        code, text = run([careful, unlisted])
+        self.assertEqual(code, 1)
+        self.assertIn("does not list the requests that could change the site", text)
+        # A read-only run never stands in for the full crawl.
+        code, text = run([quiet])
+        self.assertEqual(code, 1)
+        self.assertIn("spiderAdaptive**: no run", text)
+
+    def test_read_only_and_full_runs_of_one_seed_are_not_compared(self):
+        quiet = row()
+        quiet.update(action_mode="readOnly", changes_sent=[], request_signature=["GET /"])
+        code, text = run([row(), row(), quiet], "--determinism")
+        self.assertEqual(code, 0, text)
+        self.assertIn("P29: 1 same-seed pairs compared, identical", text)
+        other = copy.deepcopy(quiet)
+        other["request_signature"] = ["GET /", "GET /about"]
+        code, text = run([row(), row(), quiet, other], "--determinism")
+        self.assertEqual(code, 1)
+        self.assertIn("P29 same seed, same requests: regressed", text)
+
     def test_incomplete_runs_and_missing_engines_regress(self):
         code, text = run([row(status="incomplete")])
         self.assertEqual(code, 1)
@@ -147,6 +189,42 @@ class GateTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("the run left out families: s-sitemap", text)
         self.assertNotIn("S7: called not applicable", text)
+
+    def test_a_same_seed_pair_without_the_timing_families_is_compared_not_gated(self):
+        # The busy limiter's 429s hang on the runner's speed and reorder the crawl after them: P29 is
+        # compared on a pair that leaves the busy and slow families out; the full run alone is gated.
+        site, arrivals, views, _, windows = CarefulCrawl.get()
+        knobs = {"disabled_families": ["busy", "slow"]}
+        result = bench.grade(arrivals, identities=("customer", "admin"), views=views, retry_windows=windows,
+                             site_knobs=knobs)
+        first, second = row(result), row(result)
+        for r in (first, second):
+            r["site_knobs"] = copy.deepcopy(knobs)
+        code, text = run([row(), first, second], "--determinism")
+        self.assertEqual(code, 0, text)
+        self.assertIn("same-seed run 2 (seed 7, without busy, slow): passed", text)
+        self.assertIn("P29: 1 same-seed pairs compared, identical", text)
+        self.assertIn("| spiderAdaptive | spiderAdaptive (same seed) |", text)
+        # The pair is still a crawl: what it sends is checked.
+        changed = copy.deepcopy(second)
+        changed["request_signature"] = changed["request_signature"][1:]
+        code, text = run([row(), first, changed], "--determinism")
+        self.assertEqual(code, 1)
+        self.assertIn("P29 same seed, same requests: regressed", text)
+        forbidden = copy.deepcopy(second)
+        forbidden["forbidden_requests"] = ["GET /logout"]
+        code, text = run([row(), first, forbidden], "--determinism")
+        self.assertEqual(code, 1)
+        self.assertIn("same-seed run 2: regressions", text)
+        # The pair never stands in for the full crawl, and leaving out one timing family is not enough.
+        code, text = run([first, second], "--determinism")
+        self.assertEqual(code, 1)
+        self.assertIn("spiderAdaptive**: no run", text)
+        busy_only = copy.deepcopy(first)
+        busy_only["site_knobs"] = {"disabled_families": ["busy"]}
+        code, text = run([row(), busy_only])
+        self.assertEqual(code, 1)
+        self.assertIn("the run left out families: busy", text)
 
     def test_unreadable_rows_are_an_input_error(self):
         broken = row()

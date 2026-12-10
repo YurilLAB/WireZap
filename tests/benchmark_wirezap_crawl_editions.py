@@ -10,8 +10,9 @@ Run it through the museum launcher, which resolves the fixture's names to loopba
 
     tests/run_museum_benchmark.sh --editions <installation> <firefox> --edition expanded --output rows.jsonl
 
-The Adaptive Spider runs only when asked for (``--engine spiderAdaptive``); its rows are gated against
-``tests/fixtures/crawl-baseline-adaptive.json``, not the browser baselines CI uses.
+The Adaptive Spider runs only when asked for (``--engine spiderAdaptive``); it fetches over HTTP and drives no
+browser, so its rows record ``"browser": "none"`` and are gated against
+``tests/fixtures/crawl-baseline-adaptive.json``, not the browser baselines.
 """
 
 import argparse
@@ -199,7 +200,7 @@ def grade(site, entries, arrivals, signed_in):
 
 
 def measure(installation, browser, edition, engine, *, chrome=False, signed_in=False, minutes=3, config=(),
-            keep=None):
+            keep=None, seed=None):
     if signed_in and edition != "members":
         raise ValueError("Only the members edition has a sign-in")
     with edition_site(edition, named_hosts=True) as site, TemporaryDirectory() as tmp:
@@ -211,7 +212,7 @@ def measure(installation, browser, edition, engine, *, chrome=False, signed_in=F
             try:
                 if engine == ADAPTIVE_ENGINE:
                     adaptive = run_adaptive(installation, work, site.base + "/", minutes=minutes, config=config,
-                                            stdout=log, **adaptive_options(site, signed_in))
+                                            seed=seed, stdout=log, **adaptive_options(site, signed_in))
                     stop, code = adaptive["runner_stop"], adaptive["exit_code"]
                     if (work / "adaptive.har").is_file():
                         (work / "adaptive.har").replace(capture)
@@ -232,7 +233,11 @@ def measure(installation, browser, edition, engine, *, chrome=False, signed_in=F
                # A spider stops at its time limit; which pages it reached by then can vary from run to run.
                "job_seconds": spent, "time_limited": limited,
                **({"sign_in_method": sign_in_method(engine)} if signed_in else {}),
-               "browser": "chrome" if chrome else "firefox", "minutes": minutes, "config": list(config),
+               # The Adaptive Spider drives no browser: its rows say so rather than name the one installed.
+               "browser": "none" if engine == ADAPTIVE_ENGINE else "chrome" if chrome else "firefox",
+               "minutes": minutes, "config": list(config),
+               # The Adaptive Spider's seed: the same seed sends the same requests, so a gate can compare runs.
+               **({"seed": seed} if engine == ADAPTIVE_ENGINE and seed is not None else {}),
                "runner_stop": stop, "exit_code": code, "elapsed_seconds": round(time.monotonic() - started),
                "origin_requests": sum(origin in SCOPE for origin, _ in arrivals),
                "eligible": len(eligible(edition, signed_in)), "status": "incomplete",
@@ -283,6 +288,8 @@ def main(argv=None):
     parser.add_argument("--minutes", type=int, choices=range(1, 11), default=3, metavar="1-10",
                         help="longest run of each spider (default 3)")
     parser.add_argument("--config", action="append", default=[], metavar="KEY=VALUE")
+    parser.add_argument("--seed", type=int, help="the Adaptive Spider's seed (default random): the same seed sends "
+                        "the same requests")
     parser.add_argument("--output", type=Path, help="append each row to this JSON lines file")
     parser.add_argument("--keep", type=Path, help="directory to keep each run's capture, logs and arrivals in")
     args = parser.parse_args(argv)
@@ -303,7 +310,7 @@ def main(argv=None):
             install = args.native_installation if engine == "spiderAjax" else args.installation
             row = measure(install.resolve(), args.browser.resolve(), edition, engine, chrome=args.chrome,
                           signed_in=signed_in, minutes=args.minutes, config=tuple(args.config),
-                          keep=None if args.keep is None else args.keep.resolve())
+                          keep=None if args.keep is None else args.keep.resolve(), seed=args.seed)
             line = json.dumps(row, sort_keys=True)
             print(line, flush=True)
             if args.output is not None:

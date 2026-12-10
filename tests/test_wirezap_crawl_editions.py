@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 
 import benchmark_wirezap_crawl_editions as runner
 import check_wirezap_crawl_gate as gate
+import summarize_wirezap_crawl_comparison as comparison
 from fixture_wirezap_museum_editions import MEMBER, SIGN_OUT, edition_site, eligible
 from test_wirezap_museum_benchmark import visit
 from test_wirezap_museum_editions import request
@@ -287,8 +288,9 @@ class RecordedBaselineTest(unittest.TestCase):
                 self.assertEqual(gate.summary(recorded, baseline, rows)[1], False)
 
     def test_the_adaptive_spiders_baseline_comes_from_its_recorded_rows(self):
-        # The Adaptive Spider is opt-in: CI never runs it, so its baseline is a file of its own, used with
-        # --engine spiderAdaptive, and the browsers' baselines must not name it.
+        # The Adaptive Spider is opt-in for users. CI crawls with it in a step of its own (--engine
+        # spiderAdaptive) and gates it against a file of its own; it drives no browser, so its rows and
+        # baseline say "none", and the browsers' baselines must not name it.
         root = Path(__file__).resolve().parents[1]
         expected = {f"{edition}/spiderAdaptive/{state}" for edition in ("classic", "expanded", "members", "traps")
                     for state in ("anonymous", "signed-in") if state == "anonymous" or edition == "members"}
@@ -296,6 +298,7 @@ class RecordedBaselineTest(unittest.TestCase):
         baseline = json.loads((root / "tests/fixtures/crawl-baseline-adaptive.json").read_text(encoding="utf-8"))
         recorded = gate.read_rows(rows)
         self.assertEqual(gate.build_baseline(recorded, baseline["note"]), baseline)
+        self.assertEqual(baseline["browser"], "none")
         self.assertEqual(set(baseline["runs"]), expected)
         self.assertTrue(all(run["runs"] >= 2 for run in baseline["runs"].values()))
         self.assertEqual(gate.summary(recorded, baseline, rows)[1], False)
@@ -304,6 +307,74 @@ class RecordedBaselineTest(unittest.TestCase):
             if other.exists():
                 runs = json.loads(other.read_text(encoding="utf-8"))["runs"]
                 self.assertFalse([name for name in runs if "/spiderAdaptive/" in name])
+
+
+class ComparisonTest(unittest.TestCase):
+    """The side-by-side table of the spiders from one run's rows."""
+
+    def test_tabulates_each_spider_per_edition_with_ranges(self):
+        rows = [row(engine="spiderAdaptive", browser="none", http=["home", "visit", "archive", "calendar"],
+                    origin_requests=36, trap_requests={"calendar": 3}),
+                row(), row(http=["home", "visit"], origin_requests=44, time_limited=True),
+                row(engine="spiderClient", status="incomplete"),
+                row(edition="members", signed_in=True, eligible=22, http=["home"], trap_requests={})]
+        text = comparison.summary(rows)
+        self.assertIn("5 runs from one session (Adaptive: none; Client: firefox; Traditional: firefox)", text)
+        self.assertIn("| traps | Traditional | 2 | 2-3/20 | 40-44 | 16 | 1 | 0 | 1 |", text)
+        self.assertIn("| traps | Client | 1 | incomplete | | | | | |", text)
+        self.assertIn("| traps | Adaptive | 1 | 4/20 | 36 | 3 | 1 | 0 | 0 |", text)
+        self.assertIn("| members (signed in) | Traditional | 1 | 1/22 | 40 | 0 | 1 | 0 | 0 |", text)
+        lines = text.splitlines()
+        self.assertLess(lines.index(next(line for line in lines if "| traps | Traditional" in line)),
+                        lines.index(next(line for line in lines if "| traps | Adaptive" in line)))
+        # A control page is no coverage.
+        self.assertIn("| traps | Adaptive | 1 | 3/20 |",
+                      comparison.summary([row(engine="spiderAdaptive", browser="none",
+                                              http=["home", "visit", "archive", "calendar"],
+                                              control_hits=["calendar"])]))
+
+    def test_command_line_reads_several_files_and_refuses_unreadable_rows(self):
+        with TemporaryDirectory() as tmp:
+            first, second, bad = Path(tmp) / "a.jsonl", Path(tmp) / "b.jsonl", Path(tmp) / "bad.jsonl"
+            first.write_text(json.dumps(row()) + "\n", encoding="utf-8")
+            second.write_text(json.dumps(row(engine="spiderAdaptive", browser="none")) + "\n", encoding="utf-8")
+            bad.write_text(json.dumps({"record": "crawl_edition"}) + "\n", encoding="utf-8")
+            out = io.StringIO()
+            with patch("sys.stdout", out):
+                self.assertEqual(comparison.main([str(first), str(second)]), 0)
+            self.assertIn("| traps | Adaptive | 1 |", out.getvalue())
+            with patch("sys.stderr", io.StringIO()):
+                self.assertEqual(comparison.main([str(bad)]), 2)
+
+
+class AdaptiveRowTest(unittest.TestCase):
+    def test_an_adaptive_row_names_no_browser(self):
+        # It fetches over HTTP: a row that named the installed Firefox would claim a browser crawl.
+        with edition_site("classic", named_hosts=False) as site, \
+                patch.object(runner, "edition_site", return_value=nullcontext(site)), \
+                patch.object(runner, "run_adaptive",
+                             return_value={"runner_stop": "launch_error", "exit_code": None, "views": {}}):
+            adaptive = runner.measure(Path("installation"), Path("firefox"), "classic", runner.ADAPTIVE_ENGINE)
+        self.assertEqual(adaptive["browser"], "none")
+        self.assertEqual(adaptive["status"], "incomplete")
+        self.assertNotIn("seed", adaptive)
+        site = edition_site("classic", named_hosts=False)
+        with site as served:
+            spider, _ = run(served, None, stop="launch_error", code=None)
+        self.assertEqual(spider["browser"], "chrome")
+
+
+    def test_a_seed_reaches_the_adaptive_scan_and_its_row(self):
+        # Unseeded crawls order their frontier at random: one run probes a directory for soft 404s, the next
+        # does not, and the gate would call that a regression.
+        stopped = {"runner_stop": "launch_error", "exit_code": None, "views": {}}
+        with edition_site("classic", named_hosts=False) as site, \
+                patch.object(runner, "edition_site", return_value=nullcontext(site)), \
+                patch.object(runner, "run_adaptive", return_value=stopped) as run_adaptive:
+            adaptive = runner.measure(Path("installation"), Path("firefox"), "classic", runner.ADAPTIVE_ENGINE,
+                                      seed=7)
+        self.assertEqual(run_adaptive.call_args.kwargs["seed"], 7)
+        self.assertEqual(adaptive["seed"], 7)
 
 
 if __name__ == "__main__":

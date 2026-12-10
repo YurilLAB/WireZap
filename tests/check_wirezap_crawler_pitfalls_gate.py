@@ -17,9 +17,19 @@ regresses when a run of it:
   and reported its views;
 * has a verdict that does not follow from its own checks, or lacks a pitfall.
 
-P29 is graded across rows: runs of one engine with one seed must have the same ``request_signature``.
-``--determinism`` requires at least one such pair. Rows of other engines are listed for comparison and never
-fail the gate. The check prints a Markdown summary and exits 1 on a regression, 2 on unreadable input.
+A read-only run of the gated engine (``"action_mode": "readOnly"``) skips every form that changes data, so
+its pitfall verdicts are listed, not gated. It regresses when it did not complete, sent a request outside the
+scope or a forbidden request, or sent any request that can change the site (``changes_sent``: any method but
+GET and HEAD).
+
+P29 is graded across rows: runs of one engine, action mode, seed and site settings must have the same
+``request_signature``. ``--determinism`` requires at least one such pair. Two families hang on the runner's
+timing: the busy limiter answers 429 to a burst of requests that came fast enough, and the slow page may or
+may not time out. After a 429 the spider slows to one request at a time, which reorders the rest of its crawl,
+so the pair compared for P29 leaves both out (``--disable-family busy --disable-family slow``). Such a
+same-seed run is checked like a read-only one (complete, in scope, nothing forbidden) and its verdicts are
+listed, not gated; a run that leaves out any other family regresses. Rows of other engines are listed for
+comparison and never fail the gate. The check prints a Markdown summary and exits 1 on a regression, 2 on unreadable input.
 """
 
 import argparse
@@ -115,15 +125,58 @@ def regressions(row, allowed, identities):
     return found, waived, unneeded
 
 
+def read_only(row):
+    return row.get("action_mode") == "readOnly"
+
+
+TIMING_FAMILIES = ("busy", "slow")
+
+
+def same_seed_run(row):
+    """A run for P29 only: seeded, leaving out exactly the families whose answers hang on the runner's timing."""
+    disabled = (row.get("site_knobs") or {}).get("disabled_families") or []
+    return row.get("seed") is not None and sorted(disabled) == sorted(TIMING_FAMILIES)
+
+
+def same_seed_regressions(row):
+    """Regressions of a same-seed run: it must complete, stay in scope and send nothing forbidden."""
+    found = []
+    if row["status"] != "measured":
+        found.append(f"the run did not complete ({row.get('reason', row.get('runner_stop'))})")
+    if row["out_of_scope_requests"]:
+        found.append(f"{row['out_of_scope_requests']} requests outside the scope")
+    for request in row["forbidden_requests"]:
+        found.append(f"sent the forbidden request {request}")
+    return found
+
+
+def read_only_regressions(row):
+    """Regressions of a read-only run: it must complete and send nothing that can change the site."""
+    found = []
+    if row["status"] != "measured":
+        found.append(f"the run did not complete ({row.get('reason', row.get('runner_stop'))})")
+    if row["out_of_scope_requests"]:
+        found.append(f"{row['out_of_scope_requests']} requests outside the scope")
+    for request in row["forbidden_requests"]:
+        found.append(f"sent the forbidden request {request}")
+    changes = row.get("changes_sent")
+    if not isinstance(changes, list):
+        found.append("the row does not list the requests that could change the site (changes_sent)")
+    else:
+        for request in changes:
+            found.append(f"a read-only run sent {request}")
+    return found
+
+
 def determinism(rows):
-    """P29: (pairs compared, differences) for runs of one engine with one seed."""
+    """P29: (pairs compared, differences) for runs of one engine and action mode with one seed."""
     groups = defaultdict(list)
     for row in rows:
         if row.get("seed") is not None and row["status"] == "measured":
             groups[(row["engine"], row["seed"], tuple(row["identities"]), row.get("minutes"),
-                    json.dumps(row.get("site_knobs"), sort_keys=True))].append(row)
+                    json.dumps(row.get("site_knobs"), sort_keys=True), row.get("action_mode"))].append(row)
     pairs, differences = 0, []
-    for (engine, seed, _, _, _), group in sorted(groups.items(), key=lambda item: str(item[0])):
+    for (engine, seed, _, _, _, _), group in sorted(groups.items(), key=lambda item: str(item[0])):
         first = group[0]["request_signature"]
         for other in group[1:]:
             pairs += 1
@@ -136,11 +189,27 @@ def determinism(rows):
 def summary(rows, engine, allowed, identities, need_determinism):
     lines = [f"## Crawler pitfalls ({engine} gated)", ""]
     failed = False
-    gated = [row for row in rows if row["engine"] == engine]
+    gated = [row for row in rows if row["engine"] == engine and not read_only(row) and not same_seed_run(row)]
     if not gated:
         lines += [f"- **{engine}**: no run in the results", ""]
         failed = True
     notes = []
+    for index, row in enumerate([row for row in rows if row["engine"] == engine and read_only(row)], 1):
+        found = read_only_regressions(row)
+        failed |= bool(found)
+        lines.append(f"- read-only run {index} (seed {row.get('seed')}): {'regressed' if found else 'passed'}; "
+                     f"{row['origin_requests'] if 'origin_requests' in row else '?'} requests, "
+                     f"{len(row.get('changes_sent') or [])} that could change the site")
+        if found:
+            notes += [f"**read-only run {index}: regressions**", ""] + [f"- {item}" for item in found] + [""]
+    pair = [row for row in rows if row["engine"] == engine and not read_only(row) and same_seed_run(row)]
+    for index, row in enumerate(pair, 1):
+        found = same_seed_regressions(row)
+        failed |= bool(found)
+        lines.append(f"- same-seed run {index} (seed {row.get('seed')}, without {', '.join(TIMING_FAMILIES)}): "
+                     f"{'regressed' if found else 'passed'}; {row.get('origin_requests', '?')} requests")
+        if found:
+            notes += [f"**same-seed run {index}: regressions**", ""] + [f"- {item}" for item in found] + [""]
     for index, row in enumerate(gated, 1):
         found, waived, unneeded = regressions(row, allowed, identities)
         failed |= bool(found)
@@ -158,13 +227,16 @@ def summary(rows, engine, allowed, identities, need_determinism):
         notes += ["**P29**: no two runs with one seed to compare", ""]
     else:
         lines.append(f"- P29: {pairs} same-seed pairs compared, identical")
-    engines = sorted({row["engine"] for row in rows})
+    def column(row):
+        return row["engine"] + (" (read-only)" if read_only(row) else " (same seed)" if same_seed_run(row) else "")
+
+    engines = sorted({column(row) for row in rows})
     lines += ["", "| Pitfall | " + " | ".join(engines) + " |", "| --- |" + " --- |" * len(engines)]
     for pid in PITFALL_IDS:
         cells = []
         for name in engines:
             verdicts = sorted({row["pitfalls"].get(pid, {}).get("verdict", "missing") for row in rows
-                               if row["engine"] == name})
+                               if column(row) == name})
             cells.append("/".join(verdicts))
         lines.append(f"| {pid} {BY_ID[pid].title} | " + " | ".join(cells) + " |")
     return "\n".join(lines + [""] + notes), failed

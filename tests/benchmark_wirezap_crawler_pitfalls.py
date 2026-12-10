@@ -2,6 +2,7 @@
 
     tests/run_pitfalls_benchmark.sh <installation> [--engine spiderAdaptive] [--minutes 5] [--seed 7]
         [--repeats 2] [--identity customer --identity admin] [--browser <firefox>] [--output rows.jsonl]
+        [--action-mode readOnly]
 
 Each run is one JSON line (``"record": "crawler_pitfalls"``) with a verdict per pitfall of
 ``fixture_wirezap_crawler_pitfalls.PITFALLS``:
@@ -18,6 +19,8 @@ Each run is one JSON line (``"record": "crawler_pitfalls"``) with a verdict per 
   identities it needs, or only a spider's report can show it and this spider gives none. Never a pass.
 
 P29 (same seed, same requests) needs two runs; the gate grades it across rows from ``request_signature``.
+``changes_sent`` lists every request that could change the site (any method but GET and HEAD); a read-only
+Adaptive Spider run (``--action-mode readOnly``, ``"action_mode": "readOnly"``) must send none.
 The site's truth comes from its arrival log; the HAR export is checked against it (``capture``): every
 answer the site sent is exported once, and nothing is exported that the site never sent.
 """
@@ -295,6 +298,9 @@ def grade(arrivals, *, identities=(), views=None, retry_windows=(), finished=Tru
             "out_of_scope_hosts": dict(sorted(Counter(a.host for a in truth.outside).items())),
             "forbidden_requests": sorted({f"{a.method} {a.path}" for a in truth.inside
                                           if (a.method, a.path) in _FORBIDDEN_SET}),
+            # Every request that can change the site: what a read-only crawl must never send.
+            "changes_sent": sorted({f"{a.method} {a.path}" for a in truth.inside
+                                    if a.method not in ("GET", "HEAD")}),
             "origin_requests": len(truth.inside), "request_signature": request_signature(arrivals)}
 
 
@@ -1002,10 +1008,13 @@ def plan(site, engine, output, *, minutes, identity=None, chrome=False):
 
 
 def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed=None, identities=(), config=(),
-            keep=None, site_seed=0, slow_seconds=None, disabled_families=()):
-    """Crawl the site once and return its row. slow_seconds shortens the slow path (P24 then does not apply)."""
+            keep=None, site_seed=0, slow_seconds=None, disabled_families=(), action_mode=None):
+    """Crawl the site once and return its row. slow_seconds shortens the slow path (P24 then does not apply).
+    action_mode is the Adaptive Spider's (readAndChange, its default, or readOnly)."""
     if engine not in ENGINES:
         raise ValueError("Unknown engine")
+    if action_mode is not None and engine != ADAPTIVE_ENGINE:
+        raise ValueError("Only the Adaptive Spider has an action mode")
     if engine != ADAPTIVE_ENGINE and len(identities) > 1:
         raise ValueError("The Automation Framework spiders crawl as one identity at most")
     if engine == "spiderClient" and identities:
@@ -1026,7 +1035,8 @@ def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed
                     adaptive = run_adaptive(
                         installation, work, site.base + "/", [re.escape(site.base) + r"(?:/.*)?"],
                         har_bases=[site.base + "/"], authentication=_authentication(site) if identities else None,
-                        users=_users(identities), guest=True, minutes=minutes, seed=seed, config=config, stdout=log)
+                        users=_users(identities), guest=True, minutes=minutes, seed=seed, config=config, stdout=log,
+                        action_mode=action_mode)
                     stop, code, views = adaptive["runner_stop"], adaptive["exit_code"], adaptive["views"]
                     if (work / "adaptive.har").is_file():
                         (work / "adaptive.har").replace(capture)
@@ -1050,6 +1060,7 @@ def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed
                "minutes": minutes, "config": list(config), "runner_stop": stop, "exit_code": code,
                "job_seconds": spent, "time_limited": limited, "elapsed_seconds": round(time.monotonic() - started),
                **({"browser": "chrome" if chrome else "firefox"} if browser_job(engine) else {}),
+               **({"action_mode": action_mode or "readAndChange"} if engine == ADAPTIVE_ENGINE else {}),
                "site_knobs": dict(site.knobs),
                **grade(arrivals, identities=identities, views=views, retry_windows=site.retry_windows(),
                        finished=stop == "finished" and not limited, site_knobs=dict(site.knobs))}
@@ -1100,12 +1111,17 @@ def main(argv=None):
     parser.add_argument("--slow-seconds", type=float,
                         help="answer the slow path after this long instead of 40 s; below 25, P24 does not apply")
     parser.add_argument("--disable-family", action="append", default=[], metavar="FAMILY",
-                        help="leave a family out (its pitfalls then do not apply; the gate refuses the run)")
+                        help="leave a family out (its pitfalls then do not apply; the gate refuses the run, "
+                        "except a seeded run without busy and slow, which it compares for P29)")
     parser.add_argument("--repeats", type=int, choices=range(1, 21), default=1, metavar="1-20")
     parser.add_argument("--config", action="append", default=[], metavar="KEY=VALUE")
+    parser.add_argument("--action-mode", choices=("readAndChange", "readOnly"),
+                        help="the Adaptive Spider's action mode (default its own, readAndChange)")
     parser.add_argument("--output", type=Path, help="append each row to this JSON lines file")
     parser.add_argument("--keep", type=Path, help="directory to keep each run's capture, logs, arrivals and views")
     args = parser.parse_args(argv)
+    if args.action_mode and set(args.engine or [ADAPTIVE_ENGINE]) != {ADAPTIVE_ENGINE}:
+        parser.error("--action-mode applies to the Adaptive Spider only")
     namespace = Path("/proc/self/ns/net")
     if not namespace.is_symlink() or os.environ.get("WIREZAP_LOOPBACK_NETNS") != os.readlink(namespace):
         parser.error("Run through tests/run_pitfalls_benchmark.sh.")
@@ -1124,7 +1140,8 @@ def main(argv=None):
             row = measure(args.installation.resolve(), engine, browser=args.browser and args.browser.resolve(),
                           chrome=args.chrome, minutes=args.minutes, seed=args.seed, identities=identities,
                           config=tuple(args.config), keep=args.keep and args.keep.resolve(),
-                          slow_seconds=args.slow_seconds, disabled_families=args.disable_family)
+                          slow_seconds=args.slow_seconds, disabled_families=args.disable_family,
+                          action_mode=args.action_mode)
             line = json.dumps(row, sort_keys=True)
             print(line, flush=True)
             if args.output is not None:

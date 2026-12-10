@@ -212,12 +212,132 @@ jobs:
           baseline=tests/fixtures/crawl-baseline-firefox.json
           python3 tests/check_wirezap_crawl_gate.py "$RUNNER_TEMP/wirezap-crawls.jsonl" "$baseline" \
             | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Crawl each edition with the Adaptive Spider in an isolated network
+        # Opt-in for users, but gated here: the same build and runner as the spiders above, so the comparison
+        # below is a matched one. It drives no browser; the benchmark only checks the path it is given.
+        if: always()
+        timeout-minutes: 10
+        run: |
+          installations=("$RUNNER_TEMP"/wirezap/*/)
+          [[ ${#installations[@]} -eq 1 ]]
+          sudo -n /usr/bin/unshare --net -- /bin/sh -ec '
+            /usr/sbin/ip link set lo up
+            exec "$@"
+          ' sh /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            --bounding-set=-all --no-new-privs /usr/bin/env -i HOME="$HOME" JAVA_HOME="$JAVA_HOME" \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 tests/with_loopback_only.py \
+            --inside "$(readlink /proc/self/ns/net)" /usr/bin/python3 tests/benchmark_wirezap_crawl_editions.py \
+            "${installations[0]}" /usr/bin/true --engine spiderAdaptive --minutes 5 --seed 7 \
+            --output "$RUNNER_TEMP/wirezap-crawls-adaptive.jsonl"
+      - name: Fail on an Adaptive Spider crawl regression
+        if: always()
+        shell: bash
+        run: |
+          python3 tests/check_wirezap_crawl_gate.py "$RUNNER_TEMP/wirezap-crawls-adaptive.jsonl" \
+            tests/fixtures/crawl-baseline-adaptive.json | sed 's/^## Crawls of the museum editions$/## Adaptive Spider crawls of the museum editions/' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
+      - name: Compare the spiders
+        if: always()
+        run: |
+          rows=()
+          for f in "$RUNNER_TEMP/wirezap-crawls.jsonl" "$RUNNER_TEMP/wirezap-crawls-adaptive.jsonl"; do
+            [[ -s "$f" ]] && rows+=("$f")
+          done
+          if [[ ${#rows[@]} -gt 0 ]]; then
+            python3 tests/summarize_wirezap_crawl_comparison.py "${rows[@]}" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Upload the crawl results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wirezap-crawls
-          path: ${{ runner.temp }}/wirezap-crawls.jsonl
+          path: |
+            ${{ runner.temp }}/wirezap-crawls.jsonl
+            ${{ runner.temp }}/wirezap-crawls-adaptive.jsonl
+          if-no-files-found: warn
+
+  adaptive-pitfalls:
+    name: Adaptive Spider on the crawler-pitfalls site
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Build the Linux archive
+        run: ./gradlew :zap:distLinux
+      - name: Unpack the Linux archive and name the pitfalls hosts
+        run: |
+          archives=(zap/build/distributions/*_Linux.tar.gz)
+          [[ ${#archives[@]} -eq 1 && -f "${archives[0]}" ]]
+          mkdir "$RUNNER_TEMP/wirezap"
+          tar -xzf "${archives[0]}" -C "$RUNNER_TEMP/wirezap"
+          # Every fixture name, the look-alikes included, resolves to loopback; the namespace has nothing else,
+          # so a request that leaves the scope reaches the fixture and is counted instead of leaving the runner.
+          names=$(cd tests && python3 -c 'from fixture_wirezap_crawler_pitfalls import HOST_NAMES; print(" ".join(HOST_NAMES))')
+          echo "127.0.0.1 $names" | sudo -n tee -a /etc/hosts
+      - name: Crawl the site with the Adaptive Spider in an isolated network
+        # Once signed in as both identities (every pitfall gated); twice more with one seed for P29 (same seed,
+        # same requests) without the busy limiter and the slow page, whose answers hang on the runner's timing
+        # (after a 429 the spider slows to one request at a time and the rest of its crawl is reordered); then
+        # once read-only as the guest, which must send no request that can change the site (signed in, ZAP's own
+        # sign-in posts).
+        timeout-minutes: 30
+        run: |
+          installations=("$RUNNER_TEMP"/wirezap/*/)
+          [[ ${#installations[@]} -eq 1 ]]
+          pitfalls() {
+            sudo -n /usr/bin/unshare --net -- /bin/sh -ec '
+              /usr/sbin/ip link set lo up
+              exec "$@"
+            ' sh /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+              --bounding-set=-all --no-new-privs /usr/bin/env -i HOME="$HOME" JAVA_HOME="$JAVA_HOME" \
+              PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 tests/with_loopback_only.py \
+              --inside "$(readlink /proc/self/ns/net)" /usr/bin/python3 tests/benchmark_wirezap_crawler_pitfalls.py \
+              "${installations[0]}" --minutes 5 --output "$RUNNER_TEMP/wirezap-pitfalls.jsonl" "$@"
+          }
+          pitfalls --engine spiderAdaptive --identity customer --identity admin --seed 7
+          pitfalls --engine spiderAdaptive --identity customer --identity admin --seed 7 --repeats 2 \
+            --disable-family busy --disable-family slow
+          pitfalls --engine spiderAdaptive --seed 7 --action-mode readOnly
+      - name: Crawl the site with the Traditional and Client spiders to compare
+        # Listed next to the Adaptive Spider in the summary; they never fail the job.
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          firefox=$(command -v firefox)
+          "$firefox" --version
+          installations=("$RUNNER_TEMP"/wirezap/*/)
+          [[ ${#installations[@]} -eq 1 ]]
+          sudo -n /usr/bin/unshare --net -- /bin/sh -ec '
+            /usr/sbin/ip link set lo up
+            exec "$@"
+          ' sh /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            --bounding-set=-all --no-new-privs /usr/bin/env -i HOME="$HOME" JAVA_HOME="$JAVA_HOME" \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 tests/with_loopback_only.py \
+            --inside "$(readlink /proc/self/ns/net)" /usr/bin/python3 tests/benchmark_wirezap_crawler_pitfalls.py \
+            "${installations[0]}" --minutes 5 --engine spider --engine spiderClient --identity customer \
+            --browser "$firefox" --output "$RUNNER_TEMP/wirezap-pitfalls.jsonl"
+      - name: Fail on a pitfall regression
+        if: always()
+        shell: bash
+        run: |
+          python3 tests/check_wirezap_crawler_pitfalls_gate.py "$RUNNER_TEMP/wirezap-pitfalls.jsonl" --determinism \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
+      - name: Upload the pitfalls results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wirezap-pitfalls
+          path: ${{ runner.temp }}/wirezap-pitfalls.jsonl
           if-no-files-found: warn
 
   clinic-editions:
