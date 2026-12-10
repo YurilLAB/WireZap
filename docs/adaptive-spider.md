@@ -56,7 +56,7 @@ In `readOnly` mode a GET that the classes call a read is still refused when it m
 - a parameter is named for a change: `?add-to-cart=15`, `addtocart`, `mark_read=1`, `toggle`, `subscribe`, `vote` and others;
 - a parameter switches a setting: `?phpids=on`, `?debug=false`, `?feature=enabled`, unless the parameter itself names a read (`download=true`, `print=true`).
 
-For the URL a GET form builds, only the first two rules apply: the form's other values are the crawl's own inputs (a checkbox's `on`, a button's `Submit=Submit`), not the page's. The rules are conservative on purpose. On the development corpus they give up 2 of 84 reads, and the test lists both.
+For the URL a GET form builds, the last two rules skip the values the crawl chose itself: text it typed, a ticked checkbox's `on`, an option it picked. Hidden fields and the submit button hold what the page set, so they are judged like a link's parameters: a GET form with a hidden `phpids=on` is refused. The rules are conservative on purpose. On the development corpus they give up 2 of 84 reads, and the test lists both.
 
 To set the mode:
 
@@ -74,14 +74,14 @@ The change allowlist is matched against the canonical URL: the scheme and host a
 
 ### Unit tests and mutants
 
-The package has 219 JUnit tests. They run in every `Java CI` build, on Java 17 and 21.
+The package has 220 JUnit tests. They run in every `Java CI` build, on Java 17 and 21.
 
 Deliberate faults were inserted to check that the tests catch them, and every fault was caught:
 
 - **Action policy (8 faults):** the policy not applied, a read-only crawl that sends, partial allowlist matches, an ignored allowlist, an unknown mode that fails open, and others.
 - **Round 6 classifier rules (8 faults):** no action context for links or forms, no payment actions, read-only crawls that send GETs with a token, verbs that match any suffix, newsletters treated as credentials, accents kept, and cart words read from the link text.
 - **Script-route back-off (3 faults):** the back-off removed, a prefix given up despite routes that answer, and files given up with routes.
-- **Read-only default and read-only GETs (7 faults, 11 December 2026):** the library default or the options default back to sending changes, each of the three new read-only rules removed, the policy's read-only check ignored, and GET-form URLs judged like links.
+- **Read-only default and read-only GETs (8 faults, 11 December 2026):** the library default or the options default back to sending changes, each of the three new read-only rules removed, the policy's read-only check ignored, GET-form values the crawl chose judged like links, and a GET form's hidden fields trusted as the crawl's own.
 - **Allowlist and held routes (3 faults):** no match budget, held script routes never sent when the prefix answers, and held routes dropped without a record.
 
 ### Action corpus

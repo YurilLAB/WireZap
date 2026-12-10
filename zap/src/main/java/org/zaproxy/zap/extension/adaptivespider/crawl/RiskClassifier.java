@@ -345,13 +345,13 @@ public final class RiskClassifier {
     }
 
     /**
-     * Classifies the URL a GET form builds from the crawl's inputs: as a link, but a read-only
-     * policy judges only what the page put in it (see {@link ActionPolicy#refusal(RiskClass,
-     * CanonicalUrl, boolean)}).
+     * Classifies the URL a GET form builds: as a link, but a read-only policy does not judge the
+     * values the crawl chose itself for the fields in {@code crawlInputs} (see {@link
+     * ActionPolicy#refusal(RiskClass, CanonicalUrl, Set)}).
      */
-    public Verdict classifyFormUrl(CanonicalUrl url, String label) {
+    public Verdict classifyFormUrl(CanonicalUrl url, String label, Set<String> crawlInputs) {
         Verdict v = linkVerdict("GET", url, label, "");
-        String refusal = policy.refusal(v.riskClass(), url, true);
+        String refusal = policy.refusal(v.riskClass(), url, crawlInputs);
         return refusal == null
                 ? v
                 : new Verdict(v.riskClass(), refusal + " (" + v.reason() + ")", false);
@@ -717,15 +717,17 @@ public final class RiskClassifier {
      * </ul>
      */
     public static String readOnlyRefusal(CanonicalUrl url) {
-        return readOnlyRefusal(url, false);
+        return readOnlyRefusal(url, Set.of());
     }
 
     /**
-     * As {@link #readOnlyRefusal(CanonicalUrl)}; for the URL a GET form builds only the token and
-     * action-parameter rules apply: its other values are the crawl's own inputs (a checkbox's
-     * {@code on}, a button's {@code Submit=Submit}), not the page's.
+     * As {@link #readOnlyRefusal(CanonicalUrl)}, for the URL a GET form builds: the parameters in
+     * {@code crawlInputs} hold values the crawl chose itself (text it typed, a checkbox's {@code
+     * on}, an option it picked), so the rules for names and setting values skip them. Hidden fields
+     * and the submit control hold what the page set, and are judged like a link's parameters; the
+     * token and action-parameter rules apply to every parameter.
      */
-    public static String readOnlyRefusal(CanonicalUrl url, boolean builtByForm) {
+    public static String readOnlyRefusal(CanonicalUrl url, Set<String> crawlInputs) {
         if (carriesCsrfToken(url)) {
             return "a GET with an anti-CSRF token is an action";
         }
@@ -739,7 +741,7 @@ public final class RiskClassifier {
                 }
                 continue;
             }
-            if (builtByForm) {
+            if (crawlInputs.contains(p.name())) {
                 continue;
             }
             List<String> nameWords = words(p.name());

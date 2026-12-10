@@ -21,6 +21,7 @@ package org.zaproxy.zap.extension.adaptivespider.crawl;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -175,20 +176,20 @@ public final class ActionPolicy {
      * @param target the URL the action is sent to.
      */
     public String refusal(RiskClass riskClass, CanonicalUrl target) {
-        return refusal(riskClass, target, false);
+        return refusal(riskClass, target, Set.of());
     }
 
     /**
-     * As {@link #refusal(RiskClass, CanonicalUrl)}; {@code builtByForm} for the URL a GET form
-     * builds, where read-only judges only the anti-CSRF token and the action parameters (the other
-     * values are the crawl's own inputs).
+     * As {@link #refusal(RiskClass, CanonicalUrl)}, for the URL a GET form builds: read-only does
+     * not judge the names and values of {@code crawlInputs}, the fields whose values the crawl
+     * chose itself. Hidden fields and the submit control are judged like a link's parameters.
      */
-    public String refusal(RiskClass riskClass, CanonicalUrl target, boolean builtByForm) {
+    public String refusal(RiskClass riskClass, CanonicalUrl target, Set<String> crawlInputs) {
         if (mode == Mode.READ_ONLY && riskClass == RiskClass.READ) {
             // WordPress, Drupal and others guard GETs that change something with an anti-CSRF
             // token (post.php?action=...&_wpnonce=...); others switch a setting or fill a cart
             // with a plain GET (?phpids=on, ?add-to-cart=15). A read-only crawl sends none.
-            String why = RiskClassifier.readOnlyRefusal(target, builtByForm);
+            String why = RiskClassifier.readOnlyRefusal(target, crawlInputs);
             if (why != null) {
                 return "read-only crawl: " + why;
             }

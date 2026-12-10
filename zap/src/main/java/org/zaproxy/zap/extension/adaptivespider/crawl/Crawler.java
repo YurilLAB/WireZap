@@ -3075,7 +3075,18 @@ public final class Crawler {
                         continue;
                     }
                     // The URL the GET form builds is classified too (?do=logout, ?op=delete).
-                    RiskClassifier.Verdict built = classifier.classifyFormUrl(u, label);
+                    // Read-only judges what the page set (hidden fields, the button), not what
+                    // the crawl typed or ticked.
+                    Set<String> crawlInputs = new HashSet<>();
+                    for (FormModel.Field f : form.getFields()) {
+                        if (!"hidden".equalsIgnoreCase(f.type())
+                                && f.name() != null
+                                && !f.name().isEmpty()) {
+                            crawlInputs.add(f.name());
+                        }
+                    }
+                    RiskClassifier.Verdict built =
+                            classifier.classifyFormUrl(u, label, crawlInputs);
                     if (!built.allowed()) {
                         skip(ic, u, "GET", built.riskClass(), built.reason(), parentId);
                         continue;

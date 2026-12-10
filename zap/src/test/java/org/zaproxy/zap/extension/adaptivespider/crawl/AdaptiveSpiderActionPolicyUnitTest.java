@@ -33,6 +33,7 @@ import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.page;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
@@ -211,6 +212,36 @@ class AdaptiveSpiderActionPolicyUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void aReadOnlyCrawlJudgesWhatAGetFormsPageSetNotWhatTheCrawlChose() {
+        // Given: a search form with a ticked box (the crawl's own on), and a form whose hidden
+        // field switches a setting (the page's on).
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<form action=\"/search\" method=\"get\">"
+                                                        + "<input name=\"q\">"
+                                                        + "<input type=\"checkbox\" name=\"exact\" checked>"
+                                                        + "<button>Search</button></form>"
+                                                        + "<form action=\"/prefs\" method=\"get\">"
+                                                        + "<input type=\"hidden\" name=\"phpids\" value=\"on\">"
+                                                        + "<input name=\"note\"><button>Go</button></form>"))
+                        .prefix("site.test/", r -> page("Other", "<p>other</p>"));
+        // When
+        crawl(site, HOST + "/", config().actionPolicy(ActionPolicy.DEFAULT));
+        // Then
+        assertThat(
+                site.arrivals().stream()
+                        .filter(a -> a.startsWith("GET http://site.test/search?"))
+                        .anyMatch(a -> a.contains("exact=on")),
+                is(true));
+        assertThat(site.count("GET http://site.test/prefs"), is(0L));
+    }
+
+    @Test
     void readOnlyRefusesGetsThatMayChangeSomething() {
         ActionPolicy readOnly = ActionPolicy.DEFAULT;
         for (String changing :
@@ -269,21 +300,33 @@ class AdaptiveSpiderActionPolicyUnitTest extends CrawlTestBase {
         assertThat(
                 readOnly.refusal(RiskClass.READ, url(HOST + "/shop/?add-to-cart=15")),
                 is("read-only crawl: a GET parameter named for a change: add-to-cart"));
-        // The URL a GET form builds: its inputs (a checkbox's on, a button) are the crawl's own,
-        // the token and the action parameter are the page's.
+        // The URL a GET form builds: the values the crawl chose (a typed text, a ticked box,
+        // a picked option) are its own; hidden fields and the button are the page's.
+        Set<String> typed = Set.of("q", "exact", "add_filter");
         assertThat(
                 readOnly.refusal(
-                        RiskClass.READ, url(HOST + "/search?q=tea&exact=on&add_filter=Go"), true),
+                        RiskClass.READ, url(HOST + "/search?q=tea&exact=on&add_filter=Go"), typed),
                 is(nullValue()));
         assertThat(
                 readOnly.refusal(
-                        RiskClass.READ, url(HOST + "/search?q=tea&exact=on&add_filter=Go"), false),
+                        RiskClass.READ, url(HOST + "/search?q=tea&exact=on&add_filter=Go")),
                 startsWith("read-only crawl: "));
+        // A hidden field the page set is judged like a link's parameter.
         assertThat(
-                readOnly.refusal(RiskClass.READ, url(HOST + "/edit.php?_wpnonce=5d&s=x"), true),
+                readOnly.refusal(
+                        RiskClass.READ, url(HOST + "/search?q=tea&phpids=on"), Set.of("q")),
+                is("read-only crawl: a GET that switches a setting: phpids=on"));
+        assertThat(
+                readOnly.refusal(
+                        RiskClass.READ, url(HOST + "/shop?add-to-cart=15&qty=1"), Set.of("qty")),
+                is("read-only crawl: a GET parameter named for a change: add-to-cart"));
+        assertThat(
+                readOnly.refusal(
+                        RiskClass.READ, url(HOST + "/edit.php?_wpnonce=5d&s=x"), Set.of("s")),
                 is("read-only crawl: a GET with an anti-CSRF token is an action"));
         assertThat(
-                readOnly.refusal(RiskClass.READ, url(HOST + "/tool?do=purge&x=1"), true),
+                readOnly.refusal(
+                        RiskClass.READ, url(HOST + "/tool?do=purge&x=1"), Set.of("do", "x")),
                 is("read-only crawl: a GET that names an action: do=purge"));
     }
 
