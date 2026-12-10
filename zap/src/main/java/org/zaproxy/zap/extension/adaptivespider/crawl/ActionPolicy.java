@@ -32,12 +32,14 @@ import java.util.regex.PatternSyntaxException;
  * sent at all, and where:
  *
  * <ul>
- *   <li>{@link Mode#READ_ONLY}: no change is sent; only reads (GET links and GET forms) are, and
- *       not a GET that carries an anti-CSRF token ({@code _wpnonce}, {@code csrf} ...), which
- *       applications use for GETs that change something.
+ *   <li>{@link Mode#READ_ONLY} (the default): no change is sent; only reads (GET links and GET
+ *       forms) are, and not a GET that may still change something: one with an anti-CSRF token
+ *       ({@code _wpnonce}, {@code csrf} ...), an action parameter that names no read ({@code
+ *       do=toggle-hints}), a parameter named for a change ({@code add-to-cart=15}) or one that
+ *       switches a setting ({@code phpids=on}). See {@link RiskClassifier#readOnlyRefusal}.
  *   <li>{@link Mode#READ_AND_CHANGE} with a change allowlist: a change is sent only to a URL a
  *       pattern of the allowlist matches in full (case-insensitive, like ZAP's exclusions).
- *   <li>{@link Mode#READ_AND_CHANGE} without one: every change is sent (the default).
+ *   <li>{@link Mode#READ_AND_CHANGE} without one: every change is sent.
  * </ul>
  *
  * A refused change is listed with the skipped actions, under its own class, with the reason.
@@ -75,11 +77,22 @@ public final class ActionPolicy {
         }
     }
 
-    /** Sends reads and changes anywhere in scope: the crawl's default. */
-    public static final ActionPolicy DEFAULT = new ActionPolicy(Mode.READ_AND_CHANGE, List.of());
+    /** Sends reads only: the crawl's default. */
+    public static final ActionPolicy DEFAULT = new ActionPolicy(Mode.READ_ONLY, List.of());
+
+    /** Sends reads and changes anywhere in scope, apart from the classes never sent. */
+    public static final ActionPolicy CHANGES_ANYWHERE =
+            new ActionPolicy(Mode.READ_AND_CHANGE, List.of());
 
     /** The most patterns an allowlist may hold. */
     public static final int MAX_PATTERNS = 200;
+
+    /**
+     * The characters one allowlist pattern may read matching one URL. A pattern that backtracks
+     * catastrophically ({@code (a+)+b}) gives up there and the change is refused, so a bad pattern
+     * costs one refused change, not a stuck crawl thread.
+     */
+    static final int MATCH_BUDGET = 1_000_000;
 
     private final Mode mode;
     private final List<Pattern> changeAllowlist;
@@ -121,8 +134,8 @@ public final class ActionPolicy {
             throw new IllegalArgumentException(
                     "More than " + MAX_PATTERNS + " change allowlist patterns");
         }
-        if (mode == Mode.READ_AND_CHANGE && patterns.isEmpty()) {
-            return DEFAULT;
+        if (patterns.isEmpty()) {
+            return mode == Mode.READ_ONLY ? DEFAULT : CHANGES_ANYWHERE;
         }
         return new ActionPolicy(mode, patterns);
     }
@@ -162,12 +175,23 @@ public final class ActionPolicy {
      * @param target the URL the action is sent to.
      */
     public String refusal(RiskClass riskClass, CanonicalUrl target) {
-        if (mode == Mode.READ_ONLY
-                && riskClass == RiskClass.READ
-                && RiskClassifier.carriesCsrfToken(target)) {
+        return refusal(riskClass, target, false);
+    }
+
+    /**
+     * As {@link #refusal(RiskClass, CanonicalUrl)}; {@code builtByForm} for the URL a GET form
+     * builds, where read-only judges only the anti-CSRF token and the action parameters (the other
+     * values are the crawl's own inputs).
+     */
+    public String refusal(RiskClass riskClass, CanonicalUrl target, boolean builtByForm) {
+        if (mode == Mode.READ_ONLY && riskClass == RiskClass.READ) {
             // WordPress, Drupal and others guard GETs that change something with an anti-CSRF
-            // token (post.php?action=...&_wpnonce=...): a read-only crawl does not send them.
-            return "read-only crawl: a GET with an anti-CSRF token is an action";
+            // token (post.php?action=...&_wpnonce=...); others switch a setting or fill a cart
+            // with a plain GET (?phpids=on, ?add-to-cart=15). A read-only crawl sends none.
+            String why = RiskClassifier.readOnlyRefusal(target, builtByForm);
+            if (why != null) {
+                return "read-only crawl: " + why;
+            }
         }
         if (!riskClass.isAllowed() || !riskClass.isMutating()) {
             return null;
@@ -178,13 +202,61 @@ public final class ActionPolicy {
         if (changeAllowlist.isEmpty()) {
             return null;
         }
+        // The canonical URL: scheme and host in lower case, no default port, no dot segments,
+        // percent-encoding normalised. /allowed/../admin is /admin here.
         String url = target.getRequestUrl();
         for (Pattern p : changeAllowlist) {
-            if (p.matcher(url).matches()) {
-                return null;
+            try {
+                if (p.matcher(new BudgetedText(url, new int[] {MATCH_BUDGET})).matches()) {
+                    return null;
+                }
+            } catch (MatchBudgetExceeded e) {
+                return "change allowlist pattern too slow for this URL: " + p.pattern();
             }
         }
         return "not on the change allowlist";
+    }
+
+    private static final class MatchBudgetExceeded extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        MatchBudgetExceeded() {
+            super(null, null, false, false);
+        }
+    }
+
+    /** A URL whose characters a regex may read only so many times. */
+    private static final class BudgetedText implements CharSequence {
+        private final String text;
+        private final int[] budget;
+
+        BudgetedText(String text, int[] budget) {
+            this.text = text;
+            this.budget = budget;
+        }
+
+        @Override
+        public char charAt(int index) {
+            if (--budget[0] < 0) {
+                throw new MatchBudgetExceeded();
+            }
+            return text.charAt(index);
+        }
+
+        @Override
+        public int length() {
+            return text.length();
+        }
+
+        @Override
+        public CharSequence subSequence(int start, int end) {
+            return new BudgetedText(text.substring(start, end), budget);
+        }
+
+        @Override
+        public String toString() {
+            return text;
+        }
     }
 
     @Override

@@ -136,6 +136,11 @@ class AdaptiveSpiderOptInUnitTest {
                 is(List.of("https://a[.]test/x{1,3}")));
         params = new JSONObject();
         params.put("changeAllowlist", "https://a[.]test/y.*\n\n https://a[.]test/z \n");
+        // An allowlist alone does not turn changes on: the options' mode (read only) applies.
+        assertThat(
+                AdaptiveSpiderAPI.actionPolicy(params, defaults).getMode(),
+                is(ActionPolicy.Mode.READ_ONLY));
+        params.put("actionMode", "readAndChange");
         ActionPolicy own = AdaptiveSpiderAPI.actionPolicy(params, defaults);
         assertThat(own.getMode(), is(ActionPolicy.Mode.READ_AND_CHANGE));
         assertThat(
@@ -171,6 +176,19 @@ class AdaptiveSpiderOptInUnitTest {
         AdaptiveSpiderParam defaults = new AdaptiveSpiderParam();
         defaults.load(new ZapXmlConfiguration());
         assertThat(defaults.getActionPolicy(), is(ActionPolicy.DEFAULT));
+    }
+
+    @Test
+    void theCrawlIsReadOnlyByDefault() {
+        AdaptiveSpiderParam fresh = new AdaptiveSpiderParam();
+        assertThat(fresh.getActionMode(), is(ActionPolicy.Mode.READ_ONLY));
+        AdaptiveSpiderParam loaded = new AdaptiveSpiderParam();
+        loaded.load(new ZapXmlConfiguration());
+        assertThat(loaded.getActionMode(), is(ActionPolicy.Mode.READ_ONLY));
+        assertThat(
+                loaded.toConfig(0, 0, -1, 0).getActionPolicy().getMode(),
+                is(ActionPolicy.Mode.READ_ONLY));
+        assertThat(ActionPolicy.DEFAULT.getMode(), is(ActionPolicy.Mode.READ_ONLY));
     }
 
     @Test

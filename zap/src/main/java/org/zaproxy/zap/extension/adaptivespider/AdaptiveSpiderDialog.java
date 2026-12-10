@@ -45,6 +45,7 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
     private static final String FIELD_MINUTES = "adaptiveSpider.dialog.minutes";
     private static final String FIELD_REQUESTS = "adaptiveSpider.dialog.requests";
     private static final String FIELD_READ_ONLY = "adaptiveSpider.dialog.readOnly";
+    private static final String FIELD_CHANGES_WARNING = "adaptiveSpider.dialog.changesWarning";
     private static final String FIELD_ALLOWLIST = "adaptiveSpider.dialog.allowlist";
 
     private final ExtensionAdaptiveSpider extension;
@@ -60,6 +61,8 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
         addNumberField(FIELD_MINUTES, 1, 1440, p.getMaxDurationMinutes());
         addNumberField(FIELD_REQUESTS, 1, 10_000_000, p.getMaxRequests());
         addCheckBoxField(FIELD_READ_ONLY, p.getActionMode() == ActionPolicy.Mode.READ_ONLY);
+        addReadOnlyField(
+                FIELD_CHANGES_WARNING, Constant.messages.getString(FIELD_CHANGES_WARNING), true);
         addMultilineField(FIELD_ALLOWLIST, String.join("\n", p.getChangeAllowlist()));
         pack();
     }
@@ -67,6 +70,19 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
     @Override
     public String getSaveButtonText() {
         return Constant.messages.getString("adaptiveSpider.dialog.start");
+    }
+
+    /** Changes are opt-in: with Read only off, asks before the crawl submits forms. */
+    @Override
+    protected boolean validateFieldsCustomMessage() {
+        if (getBoolValue(FIELD_READ_ONLY)) {
+            return true;
+        }
+        return View.getSingleton()
+                        .showConfirmDialog(
+                                this,
+                                Constant.messages.getString("adaptiveSpider.dialog.confirmChanges"))
+                == javax.swing.JOptionPane.OK_OPTION;
     }
 
     @Override

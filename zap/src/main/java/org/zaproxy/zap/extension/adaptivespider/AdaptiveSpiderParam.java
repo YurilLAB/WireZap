@@ -63,7 +63,7 @@ public class AdaptiveSpiderParam extends AbstractParam {
     private int simhashThreshold = CrawlConfig.DEFAULT_SIMHASH_THRESHOLD;
     private boolean probeWellKnown = true;
     private boolean graphqlIntrospection;
-    private ActionPolicy.Mode actionMode = ActionPolicy.Mode.READ_AND_CHANGE;
+    private ActionPolicy.Mode actionMode = ActionPolicy.Mode.READ_ONLY;
     private List<String> changeAllowlist = List.of();
 
     @Override
@@ -82,7 +82,7 @@ public class AdaptiveSpiderParam extends AbstractParam {
         simhashThreshold = getInt(SIMHASH_THRESHOLD_KEY, CrawlConfig.DEFAULT_SIMHASH_THRESHOLD);
         probeWellKnown = getBoolean(PROBE_WELL_KNOWN_KEY, true);
         graphqlIntrospection = getBoolean(GRAPHQL_INTROSPECTION_KEY, false);
-        String mode = getString(ACTION_MODE_KEY, ActionPolicy.Mode.READ_AND_CHANGE.getId());
+        String mode = getString(ACTION_MODE_KEY, ActionPolicy.Mode.READ_ONLY.getId());
         try {
             actionMode = ActionPolicy.Mode.of(mode);
         } catch (IllegalArgumentException e) {

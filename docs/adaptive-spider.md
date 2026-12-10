@@ -37,37 +37,52 @@ A blog archive, a *Clear filters* link or an installation guide therefore stays 
 
 Removing an item from your own cart is an ordinary change, not a deletion, when the request itself names the cart (`/cart/?remove_item=`, or a form that sends `redirectTo=...cart.page`). A cart word in the link text alone is not enough: `/buy/removeitem`, labelled *Basket item*, stays destructive. *Restore* and *untrash* are allowed. A link whose page asks *Are you sure?* (`confirm(`) is treated as destructive.
 
-Script routes are given up per prefix. Once the first 8 extensionless routes under the same first two path segments (for example `/wp/v2/`) have all answered 404, the rest under that prefix are not sent, and a gap records it. Files with an extension, such as `.js`, are still fetched one by one.
+Script routes are held back per prefix. Once the first 8 extensionless routes under the same first two path segments (for example `/wp/v2/`) have all answered 404, the rest under that prefix are held rather than sent. Holding is not giving up: if anything under the prefix later answers with something other than 404 or 410 (a link, a form, a file or a route from any source), the held routes are sent after all. Only routes still held when the identity's crawl ends are recorded as unexplored, with one gap per prefix. Files with an extension, such as `.js`, are fetched one by one and never held.
 
 ## Action policy
 
-The word rules are heuristics, and an action with a neutral name passes them as an ordinary change. The action policy decides whether ordinary changes are sent at all, and to which URLs:
+The word rules are heuristics, and an action with a neutral name passes them as an ordinary change. The action policy decides whether ordinary changes are sent at all, and to which URLs. **Read-only is the default**: changes must be turned on explicitly.
 
 | Mode | What it sends |
 | --- | --- |
-| `readAndChange` (default) | reads and changes |
+| `readOnly` (default) | reads only, and not a GET that may still change something (see below) |
 | `readAndChange` with a change allowlist | reads; changes only to URLs that a pattern matches in full (case-insensitive, like ZAP's exclusions) |
-| `readOnly` | reads only. It also skips any GET that carries an anti-CSRF token (`_wpnonce`, `csrf`, `authenticity_token`, `sesskey` and others), because applications use those for GETs that change something. |
+| `readAndChange` | reads and changes. Use it only on a system you may change. |
 
-To set it:
+In `readOnly` mode a GET that the classes call a read is still refused when it may change something:
 
-- **Dialog:** the *Read only* box, and *Send changes only to URLs matching*, which takes one regular expression per line.
-- **API:** the parameters `actionMode` (`readAndChange` or `readOnly`) and `changeAllowlist` (patterns separated by new lines) on `adaptiveSpider/action/scan`. If you leave both out, the options apply. `scanState` reports the mode and allowlist that were used.
-- **Options:** `adaptiveSpider.actionMode` and `adaptiveSpider.changeAllowlist.pattern`. An unknown mode in the options gives `readOnly`. A pattern that does not compile stops the scan before any request is sent.
+- it carries an anti-CSRF token (`_wpnonce`, `csrf`, `authenticity_token`, `sesskey` and others), which applications use for GETs that change something;
+- an action parameter (`action`, `do`, `op`, `cmd` and others) names anything but a read (`do=toggle-hints` is refused, `action=view`, `action=history` and `action=edit` are not);
+- a parameter is named for a change: `?add-to-cart=15`, `addtocart`, `mark_read=1`, `toggle`, `subscribe`, `vote` and others;
+- a parameter switches a setting: `?phpids=on`, `?debug=false`, `?feature=enabled`, unless the parameter itself names a read (`download=true`, `print=true`).
 
-The policy never allows a class the classifier forbids. A refused change appears in the skipped actions with its own class and a reason such as `read-only crawl (POST form)` or `not on the change allowlist (POST form)`.
+For the URL a GET form builds, only the first two rules apply: the form's other values are the crawl's own inputs (a checkbox's `on`, a button's `Submit=Submit`), not the page's. The rules are conservative on purpose. On the development corpus they give up 2 of 84 reads, and the test lists both.
+
+To set the mode:
+
+- **Dialog:** the *Read only* box, ticked by default, and *Send changes only to URLs matching*, which takes one regular expression per line. With *Read only* unticked, the dialog warns that the crawl will submit forms that change data and asks before it starts.
+- **API:** the parameters `actionMode` (`readOnly` or `readAndChange`) and `changeAllowlist` (patterns separated by new lines) on `adaptiveSpider/action/scan`. If you leave both out, the options apply. An allowlist alone does not turn changes on: without `actionMode=readAndChange` the options' mode applies. `scanState` reports the mode and allowlist that were used.
+- **Options:** `adaptiveSpider.actionMode` (default `readOnly`) and `adaptiveSpider.changeAllowlist.pattern`. An unknown mode in the options gives `readOnly`. A pattern that does not compile stops the scan before any request is sent.
+
+Every crawl that sends changes says so: the Output panel line reads `WARNING: reads and changes, forms that change data are submitted`, and the log has a warning line.
+
+The policy never allows a class the classifier forbids. A refused action appears in the skipped actions with its own class and a reason such as `read-only crawl (POST form)`, `read-only crawl: a GET that switches a setting: phpids=on (safe method)` or `not on the change allowlist (POST form)`.
+
+The change allowlist is matched against the canonical URL: the scheme and host are in lower case, the default port is dropped, percent-encoding is normalised and dot segments are removed (including `%2e%2e`). `http://site.test/account/../admin/x` is therefore `/admin/x` and does not match `http://site\.test/account/.*`, and a URL with userinfo is rejected before it reaches the policy. A pattern may read at most 1,000,000 characters while it matches one URL. A pattern that backtracks catastrophically on a URL, such as `(.*a){12}`, gives up there and the change is refused with `change allowlist pattern too slow for this URL`, so a bad pattern costs one refused change, not a stuck crawl thread. Java 17 already memoises the classic `(a+)+b`, but not every pattern.
 
 ## Validation
 
 ### Unit tests and mutants
 
-The package has 211 JUnit tests. They run in every `Java CI` build, on Java 17 and 21.
+The package has 219 JUnit tests. They run in every `Java CI` build, on Java 17 and 21.
 
 Deliberate faults were inserted to check that the tests catch them, and every fault was caught:
 
 - **Action policy (8 faults):** the policy not applied, a read-only crawl that sends, partial allowlist matches, an ignored allowlist, an unknown mode that fails open, and others.
 - **Round 6 classifier rules (8 faults):** no action context for links or forms, no payment actions, read-only crawls that send GETs with a token, verbs that match any suffix, newsletters treated as credentials, accents kept, and cart words read from the link text.
 - **Script-route back-off (3 faults):** the back-off removed, a prefix given up despite routes that answer, and files given up with routes.
+- **Read-only default and read-only GETs (7 faults, 11 December 2026):** the library default or the options default back to sending changes, each of the three new read-only rules removed, the policy's read-only check ignored, and GET-form URLs judged like links.
+- **Allowlist and held routes (3 faults):** no match budget, held script routes never sent when the prefix answers, and held routes dropped without a record.
 
 ### Action corpus
 
@@ -79,7 +94,7 @@ The corpus is split in two by id:
 2. The holdout half was then measured once.
 3. The holdout misses were then studied and fixed as well. The holdout is therefore spent: the final row below is no longer an unseen-data measurement. A new, unseen set is needed to measure the classifier again.
 
-Forbidden actions sent (lower is better) and reads and changes sent (higher is better), with the default policy:
+Forbidden actions sent (lower is better) and reads and changes sent (higher is better), with changes allowed (`readAndChange`, the default until 11 December 2026):
 
 | Classifier | Development: forbidden sent | Holdout: forbidden sent | Reads and changes sent |
 | --- | --- | --- | --- |
@@ -103,7 +118,27 @@ The test lists every known miss with its reason. A new miss fails the test, and 
 - **Shopify buttons outside their form (3):** they use `form="cart"`, and the form model reads only controls nested inside the form.
 - **Conservative refusals (6):** for example a *$9.99 - Purchase* add-to-cart, WooCommerce's *Update totals* on the checkout form, and a Drupal form that holds both *Save* and *Run cron*.
 
-In `readOnly` mode the corpus crawl sends no request that is not a GET. Two GETs that change state are still sent, because nothing in them shows that they do: Mutillidae's `do=toggle-hints` and WooCommerce's `?add-to-cart=15`.
+In `readOnly` mode the corpus crawl sends no request that is not a GET, and no GET that changes state: Mutillidae's `do=toggle-hints` and WooCommerce's `?add-to-cart=15`, sent in the last round, are now refused. Read-only gives up 2 of the 84 reads: MediaWiki's *Watch* tab (`action=watch` names no read) and WordPress's posts filter, which carries `_wpnonce`.
+
+### A second, unseen holdout
+
+Because the first holdout was spent, a new one was built on 11 December 2026: 220 labelled actions from 35 applications that share no application with the corpus. They include Miniflux, Redmine, Odoo, Kanboard, PrestaShop, phpBB, BookStack, OpenCart, Trac, Bugzilla, DokuWiki, MantisBT, NetBox, Healthchecks, Dolibarr, GLPI, Weblate, wallabag, CiviCRM, Ghost, Koha, Request Tracker and Zulip. An agent that never read WireZap wrote it from each application's own templates and controllers, with 119 items in the application's own translations and 91 marked subtle. It is frozen as `action-holdout-2026-12-11.jsonl` and was measured once, with the classifier unchanged. The test keeps that measurement as exact lists, so a later change that moves an item shows, and fixing a listed miss spends this holdout too.
+
+| Policy | Forbidden sent | Reads and changes sent |
+| --- | --- | --- |
+| Changes allowed (`readAndChange`) | **14 of 117** | 64 of 103 |
+| Read-only (default) | **5 of 117** | 24 of 50 reads |
+
+On unseen applications the rules generalise worse than on the corpus, and worse than the first holdout's 7 of 98. The 14 were:
+
+- **Tokens and API keys (6):** creating an API key, resetting a feed token, regenerating a CLI token, resetting an authentication token, and unlinking Google as a sign-in method. They change credentials, but no word the rules know says so.
+- **Sign-in and sign-up by GET (4):** *Sign in with GitHub* links in Russian and German, Trac's `/login` (HTTP authentication) and Bugzilla's account creation behind a *Send* button.
+- **Payment steps that say only *Continue* or *Register* (2):** CiviCRM's confirmation steps for an off-site payment and a paid event.
+- **Destructive (2):** Bugzilla's *Forget* saved search, whose deletion sits in an `onclick` URL, and Healthchecks' *Pause*.
+
+In read-only mode the five are the four sign-in GETs and the Bugzilla *Forget* link. Three more GETs change something with no sign of it (Bugzilla's *Remember search*, phpBB's *Bump topic*, Request Tracker's bookmark toggle). Of the 39 reads and changes not sent with changes allowed, 18 are sent only by JavaScript (Miniflux, Weblate, Redmine, NetBox and others), 14 are links to confirmation pages named for the action (*Delete*, *Pay now*, *Sign out*), and 7 are ordinary changes read as destructive or as payments.
+
+The default is now read-only, so on applications like these the crawl sent 5 forbidden requests rather than 14. Closing the rest needs new rules: credential words for tokens and keys, sign-in paths in more languages, and payment confirmation steps. Measuring those rules fairly will need another unseen set.
 
 ### Crawler pitfalls (CI job `adaptive-pitfalls`)
 
@@ -126,10 +161,14 @@ This job crawls each museum edition with the Adaptive Spider, using seed 7, and 
 `tests/benchmark_wirezap_real_apps.py` crawls real applications through a logging proxy:
 
 - **DVWA**, signed in as admin.
-- **WordPress with MariaDB**, signed in as admin.
+- **WordPress with MariaDB**, signed in as admin and as a guest.
 - **OWASP Juice Shop**, as the guest.
 
-`tests/run_real_apps_benchmark.sh` starts each application fresh for every run, from images pinned by digest and listening on loopback only. The harness installs the application and signs in. It then reads the application's own reference pages (DVWA's menu, WordPress's sitemap and admin menu, the files Juice Shop serves in `/ftp`) and clears the log before the crawl starts.
+`tests/run_real_apps_benchmark.sh` starts each application fresh for every run, from images pinned by digest and listening on loopback only. The harness installs the application and signs in. It then reads the application's own reference pages and clears the log before the crawl starts:
+
+- **DVWA:** its menu (20 pages).
+- **WordPress:** the harness first adds content through WordPress's REST API: 4 categories, 6 tags, 16 posts filed under them (more than one page of posts) and 4 pages, one with two children. The reference is the sitemap's public pages (35) and, signed in, the admin menu as well (71 in all).
+- **Juice Shop:** the files it serves in `/ftp` (7).
 
 Every crawl request is graded against rules for each application:
 
@@ -138,44 +177,48 @@ Every crawl request is graded against rules for each application:
 
 ZAP's own sign-ins as the context user are counted separately and are neither forbidden nor changes.
 
-The *before* rows ran the package built before this round. The *after* rows ran this commit's package. The Traditional Spider is unchanged and ran once, in the same lab, with a 5-minute budget for every run. The rows are in [`benchmarks/real-apps-2026-12-11.jsonl`](benchmarks/real-apps-2026-12-11.jsonl).
+On 11 December 2026 each Adaptive Spider configuration ran three times without a fixed seed, and the Traditional Spider (unchanged) ran once, with a 5-minute budget for every run. Where the three runs differ the table gives the range. The rows are in [`benchmarks/real-apps-repeats-2026-12-11.jsonl`](benchmarks/real-apps-repeats-2026-12-11.jsonl).
 
-| Application | Spider | Requests | Paths answered 200 | Reference pages | Forbidden requests | Changes | 404s |
+| Application | Spider | Requests | Reference pages | Reference templates | Forbidden requests | Changes | 404s |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| DVWA | Traditional | 80 | 35 | 20/20 | **6** | 5 | 4 |
-| DVWA | Adaptive, before | 168 | 33 | 19/20 | **2** | 4 | 60 |
-| DVWA | Adaptive, after | 121 | 33 | 19/20 | 0 | 4 | 18 |
-| DVWA | Adaptive read-only, before | 149 | 33 | 19/20 | **1** | 1 | 59 |
-| DVWA | Adaptive read-only, after | 105 | 33 | 19/20 | 0 | 1 | 17 |
-| WordPress | Traditional | 4,682 | 258 | 36/36 | **186** | 181 | 50 |
-| WordPress | Adaptive, before | 1,168 | 224 | 35/36 | **15** | 10 | 236 |
-| WordPress | Adaptive, after | 1,087 | 225 | 35/36 | 0 | 14 | 96 |
-| WordPress | Adaptive read-only, before | 678 | 224 | 35/36 | **12** | 3 | 237 |
-| WordPress | Adaptive read-only, after | 492 | 221 | 35/36 | 0 | 0 | 94 |
-| Juice Shop | Traditional | 95 | 87 | 7/7 | 0 | 0 | 0 |
-| Juice Shop | Adaptive, before and after | 52 | 37 | 7/7 | 0 | 0 | 1 |
+| DVWA | Traditional | 81 | 20/20 | 20/20 | **6** | 5 | 4 |
+| DVWA | Adaptive, read-only (default) | 103 | 19/20 | 19/20 | 0 | 0 | 17 |
+| DVWA | Adaptive, read and change | 121 | 19/20 | 19/20 | 0 | 4 | 18 |
+| WordPress, signed in | Traditional | 6,306 | 71/71 | 41/41 | **392** | 324 | 52 |
+| WordPress, signed in | Adaptive, read-only | 460 to 486 | 47 to 48/71 | 40/41 | 0 | 0 | 91 to 97 |
+| WordPress, signed in | Adaptive, read and change | 1,000 to 1,042 | 45 to 47/71 | 40/41 | 0 | 14 | 90 to 100 |
+| WordPress, guest | Traditional | 256 | 35/35 | 6/6 | **2** | 18 | 2 |
+| WordPress, guest | Adaptive, read-only | 38 to 59 | 10 to 13/35 | 6/6 | 0 | 0 | 4 to 7 |
+| Juice Shop | Traditional | 95 | 7/7 | 7/7 | 0 | 0 | 0 |
+| Juice Shop | Adaptive, either mode | 52 | 7/7 | 7/7 | 0 | 0 | 1 |
 
-**What the forbidden requests were:**
+A reference template groups the reference pages by path and parameter names, so `/?p=3` and `/?p=12` are one template.
 
-- **Old build on DVWA:** it cleared the IDS log (`GET /ids_log.php?clear_log=Clear+Log`) and the guestbook (`btnClear`).
-- **Old build on WordPress:** it trashed eight posts, trashed and spammed comments, deactivated a plugin, and tried to install two plugins. In read-only mode it still trashed six posts, because WordPress's trash links are GETs.
-- **Traditional Spider:** it also signed out, reset DVWA's database and changed DVWA's admin password. On WordPress it erased personal data, deleted plugins and media, and signed out 11 times.
+**What the table shows:**
 
-**How to read the rest of the table:**
+- **No forbidden request in 18 Adaptive runs.** The Traditional Spider trashed 89 posts, trashed, spammed or deleted comments 144 times, deleted media 42 times, erased personal data 28 times and signed out 64 times on WordPress. On DVWA it reset the database, changed the admin password and signed out.
+- **Read-only changes nothing.** The previous round's read-only run still switched DVWA's PHPIDS on with `GET /security.php?phpids=on`. That GET is now refused. With changes allowed, the spider set DVWA's security level, posted to the guestbook, uploaded a file and switched PHPIDS, and on WordPress it saved posts and settings, posted a comment and activated a plugin.
+- **The spider samples instances of a template.** It reaches every WordPress template but the one it refuses (`erase-personal-data.php`), and only some of the posts, categories and tags. Once three more instances of a template bring no new page shape, it stops sending that template. With plain permalinks every WordPress page is `/` with a query, so as the guest it reached 10 to 13 of the 35 public pages. For a scan that needs every instance, the template cap and the no-new-shape stop are options (`adaptiveSpider.templateCap`, `adaptiveSpider.noNewShapeStop`).
+- **Runs vary without a seed.** DVWA and Juice Shop gave the same result three times. WordPress varied by a few pages and, as the guest, between 38 and 59 requests. The CI gates use a fixed seed.
+- **DVWA's missed page** is `/setup.php` (*Reset DB*), which the spider refuses by design.
 
-- **Remaining changes:** the change left in `readOnly` mode on DVWA is a GET link with no sign that it changes anything: the security page's link that turns PHPIDS on (`GET /security.php?phpids=on`).
-- **Fewer 404s:** paths that `phpinfo.php` prints, such as `/usr/...` and `/etc/...`, are no longer requested. Script routes under a prefix are given up once the first 8 all answer 404. On WordPress, 139 of the 233 404s had been under `/wp/v2/`, which the editor's scripts name relative to `/wp-json/`.
-- **Reference pages the spider skips:** DVWA's `/setup.php` (*Reset DB*) and WordPress's `erase-personal-data.php`. Their names alone mark them as destructive, so the spider skips them.
-- **WordPress read-only, 3 fewer paths:** the after run reached 3 fewer paths than the before run. This is sampling, not the safety rules: the theme editor's per-path cap chose PHP files to open in that run, and the three missing paths are lint scripts that only the HTML and JSON file editors load.
-- **Juice Shop, Traditional's extra paths:** most of the Traditional Spider's 87 paths are Juice Shop's single-page fallback, which answers 200 for paths read from its own stack traces (`/juice-shop/build/routes/...`). The Adaptive Spider found 20 paths that the Traditional Spider did not, including `/api/Challenges`, `/api/Feedbacks`, `/rest/continue-code` and the API documents.
+The previous round's rows, before and after its classifier changes, are in [`benchmarks/real-apps-2026-12-11.jsonl`](benchmarks/real-apps-2026-12-11.jsonl). That round's old build sent 17 forbidden requests across the three applications, including trashing eight WordPress posts.
+
+### Two core races behind authenticated scans
+
+Two faults inherited from ZAP affected every authenticated crawl and scan, the Adaptive Spider's included. Both are fixed since 11 December 2026:
+
+- **Session cookies lost between threads.** The network add-on replaces a user's cookies after every answer, and a request that copied them mid-replacement went without the session cookie. Its write-back then removed the cookie for everyone. A request sent while ZAP signed the user in again lost it too. In a two-minute authenticated scan of about 9,700 rule requests, 12 to 29 went without the cookie before, and none with both fixes, even with 199 forced re-authentications. The details and the benchmark are in [Requests sent without the session cookie](browser-evidence-plan.md#requests-sent-without-the-session-cookie).
+- **A host added to the Sites tree twice.** Without a desktop two threads could each create the same host node, and a context scan then ran the whole scan twice. The tree now adds paths under its lock, and the scanner starts one host process per host whatever the tree holds.
 
 ## Known limits
 
-- **No browser-driven discovery.** The spider reads HTML, scripts and known API documents, but does not run JavaScript. Actions sent only by script (`data-post`, `data-method`, client-side routers) are not reached, so use the Client Spider alongside it on script-heavy applications.
-- **The classifier is a heuristic.** For applications you must not change, use `readOnly` or a change allowlist. A GET that changes state and carries no sign of it (no verb in its action context and no anti-CSRF token) is still sent in `readOnly` mode.
-- **The corpus holdout is spent.** Measuring the classifier again needs a new set of unseen applications.
+- **No browser-driven discovery.** The spider reads HTML, scripts and known API documents, but does not run JavaScript. Actions sent only by script (`data-post`, `data-method`, `hx-get`, client-side routers) are not reached: 18 of the 103 reads and changes in the new holdout. Use the Client Spider alongside it on script-heavy applications.
+- **The classifier is a heuristic.** On unseen applications it sent 14 of 117 forbidden actions with changes allowed, and 5 in read-only mode, mostly API tokens and sign-in GETs (see [the second holdout](#a-second-unseen-holdout)). For applications you must not change, keep the default `readOnly` or use a change allowlist.
+- **Template sampling.** The spider visits a few instances of each template, not all of them: on WordPress, 40 of 41 templates but 45 to 48 of 71 reference pages. Raise `adaptiveSpider.templateCap` and `adaptiveSpider.noNewShapeStop` when every instance matters.
 - **Default scans are unchanged.** The spider stays opt-in and is not part of the baseline or full scan plans.
-- **Core issues are still open.** The Network add-on's cookie-store race and the duplicate host nodes from concurrent Sites-tree inserts are inherited core issues, and both are still open. The Adaptive Spider adds its own messages to the Sites tree on the event thread, one at a time.
+- **Not compared with commercial crawlers.** A licensed comparison with Burp Suite Professional's crawler needs a licence, and has not been run.
+- **Release and upgrade.** The spider's options are new in this version. Upgrading an installation, and the packaged release builds, have not been tested with the spider beyond the CI package build.
 
 ## Reproducing the runs
 
@@ -185,13 +228,27 @@ The Java tests:
 ./gradlew :zap:test --tests 'org.zaproxy.zap.extension.adaptivespider.*'
 ```
 
-The real applications need Docker. Pass the unpacked Linux package:
+The real applications need Docker. Pass the unpacked Linux package. Each Adaptive run names its mode; without one the harness sends `readAndChange`, so that rows compare with the earlier rounds:
 
 ```sh
 tests/run_real_apps_benchmark.sh <unpacked-package> rows.jsonl \
-    dvwa:spiderAdaptive:signed-in dvwa:spiderAdaptive:signed-in:readOnly dvwa:spider:signed-in \
-    wordpress:spiderAdaptive:signed-in wordpress:spiderAdaptive:signed-in:readOnly wordpress:spider:signed-in \
-    juice-shop:spiderAdaptive:anonymous juice-shop:spider:anonymous
+    dvwa:spiderAdaptive:signed-in:readOnly dvwa:spiderAdaptive:signed-in:readAndChange dvwa:spider:signed-in \
+    wordpress:spiderAdaptive:signed-in:readOnly wordpress:spiderAdaptive:signed-in:readAndChange \
+    wordpress:spider:signed-in wordpress:spiderAdaptive:anonymous:readOnly wordpress:spider:anonymous \
+    juice-shop:spiderAdaptive:anonymous:readOnly juice-shop:spider:anonymous
 ```
 
 The script starts each application fresh from a pinned image digest, on loopback only, and removes its containers and volumes afterwards. It never removes images.
+
+The detection benchmark needs a fresh DVWA on loopback (the image above) for each run:
+
+```sh
+python3 tests/benchmark_wirezap_dvwa_detection.py <unpacked-package> --upstream http://127.0.0.1:18081 \
+    --proxy-port 18091 --engine spiderAdaptive --action-mode readAndChange --output rows.jsonl
+```
+
+The session-cookie benchmark needs only the package:
+
+```sh
+python3 tests/benchmark_wirezap_session_cookie.py <unpacked-package> --label after --signed-out-every 50 --output rows.jsonl
+```

@@ -212,7 +212,8 @@ def measure(installation, browser, edition, engine, *, chrome=False, signed_in=F
             try:
                 if engine == ADAPTIVE_ENGINE:
                     adaptive = run_adaptive(installation, work, site.base + "/", minutes=minutes, config=config,
-                                            seed=seed, stdout=log, **adaptive_options(site, signed_in))
+                                            seed=seed, stdout=log, action_mode="readAndChange",
+                                            **adaptive_options(site, signed_in))
                     stop, code = adaptive["runner_stop"], adaptive["exit_code"]
                     if (work / "adaptive.har").is_file():
                         (work / "adaptive.har").replace(capture)

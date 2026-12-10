@@ -1010,7 +1010,7 @@ def plan(site, engine, output, *, minutes, identity=None, chrome=False):
 def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed=None, identities=(), config=(),
             keep=None, site_seed=0, slow_seconds=None, disabled_families=(), action_mode=None):
     """Crawl the site once and return its row. slow_seconds shortens the slow path (P24 then does not apply).
-    action_mode is the Adaptive Spider's (readAndChange, its default, or readOnly)."""
+    action_mode is the Adaptive Spider's (readAndChange, the default here, or readOnly)."""
     if engine not in ENGINES:
         raise ValueError("Unknown engine")
     if action_mode is not None and engine != ADAPTIVE_ENGINE:
@@ -1036,7 +1036,7 @@ def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed
                         installation, work, site.base + "/", [re.escape(site.base) + r"(?:/.*)?"],
                         har_bases=[site.base + "/"], authentication=_authentication(site) if identities else None,
                         users=_users(identities), guest=True, minutes=minutes, seed=seed, config=config, stdout=log,
-                        action_mode=action_mode)
+                        action_mode=action_mode or "readAndChange")
                     stop, code, views = adaptive["runner_stop"], adaptive["exit_code"], adaptive["views"]
                     if (work / "adaptive.har").is_file():
                         (work / "adaptive.har").replace(capture)
@@ -1116,7 +1116,8 @@ def main(argv=None):
     parser.add_argument("--repeats", type=int, choices=range(1, 21), default=1, metavar="1-20")
     parser.add_argument("--config", action="append", default=[], metavar="KEY=VALUE")
     parser.add_argument("--action-mode", choices=("readAndChange", "readOnly"),
-                        help="the Adaptive Spider's action mode (default its own, readAndChange)")
+                        help="the Adaptive Spider's action mode (default readAndChange, sent explicitly: the "
+                             "spider's own default is readOnly)")
     parser.add_argument("--output", type=Path, help="append each row to this JSON lines file")
     parser.add_argument("--keep", type=Path, help="directory to keep each run's capture, logs, arrivals and views")
     args = parser.parse_args(argv)

@@ -643,7 +643,7 @@ def _measure_adaptive(installation, base, work):
     """The five-page fixture crawled by the Adaptive Spider; returns (runner stop, daemon exit code)."""
     with (work / "daemon.log").open("wb") as log:
         run = run_adaptive(installation, work, base + "/", [re.escape(base) + r"(?:/.*)?"], har_bases=[base + "/"],
-                           minutes=1, stdout=log)
+                           minutes=1, stdout=log, action_mode="readAndChange")
     if (work / "adaptive.har").is_file():
         (work / "adaptive.har").replace(work / "spider.har")
     return run["runner_stop"], run["exit_code"]

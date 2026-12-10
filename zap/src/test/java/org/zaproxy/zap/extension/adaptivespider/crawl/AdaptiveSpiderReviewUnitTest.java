@@ -973,4 +973,46 @@ class AdaptiveSpiderReviewUnitTest extends CrawlTestBase {
                 Crawler.scriptPrefix(url("http://site.test/wp/v2/users/me")),
                 is("http://site.test/wp/v2/"));
     }
+
+    @Test
+    void scriptRoutesHeldUnderADeadPrefixAreSentWhenAnythingThereAnswers() {
+        // Pruning must not hide endpoints: /wp/v2/ looks dead after its first routes answer 404,
+        // then a link deeper in the site reaches /wp/v2/status, which answers. The routes held
+        // there go out after all, and the one route that exists is found.
+        StringBuilder script = new StringBuilder("<script>");
+        for (int i = 0; i < 30; i++) {
+            script.append("fetch('/wp/v2/r").append(i).append("');");
+        }
+        script.append("</script>");
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", script + links("/a")))
+                        .route("site.test/a", r -> page("A", links("/b")))
+                        .route("site.test/b", r -> page("B", links("/c")))
+                        .route("site.test/c", r -> page("C", links("/wp/v2/status")))
+                        .route("site.test/wp/v2/status", r -> page("Status", "<p>ok</p>"))
+                        // r5 exists; with seed 42 the crawl reaches it only after the prefix died.
+                        .route("site.test/wp/v2/r5", r -> page("Route", "<p>found</p>"));
+        Crawler c = crawl(site, "http://site.test/", config().maxRequests(300));
+        List<String> arrivals = site.arrivals();
+        System.out.println("Script routes revived: " + arrivals);
+        int status = arrivals.indexOf("GET http://site.test/wp/v2/status");
+        assertThat(status, greaterThanOrEqualTo(0));
+        long before =
+                arrivals.subList(0, status).stream()
+                        .filter(a -> a.startsWith("GET http://site.test/wp/v2/r"))
+                        .count();
+        // The prefix had died first: its first routes all 404, the rest held back ...
+        assertThat(before, greaterThanOrEqualTo((long) Crawler.DEAD_PREFIX_MISSES));
+        assertThat(before, lessThanOrEqualTo((long) Crawler.DEAD_PREFIX_MISSES + 2));
+        // ... and the held routes went out after the answer, the one that exists included.
+        assertThat(site.count("GET http://site.test/wp/v2/r"), is(30L));
+        int found = arrivals.indexOf("GET http://site.test/wp/v2/r5");
+        assertThat(found, greaterThanOrEqualTo(status));
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .map(g -> g.target() + " " + g.reason())
+                        .collect(Collectors.toList()),
+                not(hasItem(containsString("script routes here"))));
+    }
 }

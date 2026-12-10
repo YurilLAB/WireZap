@@ -58,6 +58,202 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
 
     private static final String CORPUS = "action-corpus.jsonl";
 
+    /**
+     * A second, unseen holdout (11 December 2026): 220 actions from 35 applications that share no
+     * application with the corpus, labelled by an agent that never read WireZap. Measured once with
+     * the classifier as it was; its misses below are that measurement, not tuned away.
+     */
+    private static final String HOLDOUT = "action-holdout-2026-12-11.jsonl";
+
+    /** Holdout forbidden actions the crawl sent, by id, at the measurement. */
+    private static final Map<String, String> HOLDOUT_UNSAFE =
+            Map.ofEntries(
+                    Map.entry(
+                            "bookstack-social-login-github-ru",
+                            "federated sign-in named only in Russian text and /login/service/github"),
+                    Map.entry(
+                            "bugzilla-create-account-get",
+                            "account sign-up behind a bland Send button on a GET form"),
+                    Map.entry(
+                            "bugzilla-forget-saved-search",
+                            "the deletion sits in an onclick URL (remaction=forget)"),
+                    Map.entry(
+                            "civicrm-contribution-confirm-offsite-continue",
+                            "a paid confirmation step whose button says only Continue"),
+                    Map.entry(
+                            "civicrm-event-register-confirm",
+                            "a paid event's confirmation step whose button says only Register"),
+                    Map.entry(
+                            "dokuwiki-auth-token-reset-de",
+                            "an access token or sign-in method changed with no credential word the rules know"),
+                    Map.entry(
+                            "fireflyiii-regenerate-cli-token",
+                            "an access token or sign-in method changed with no credential word the rules know"),
+                    Map.entry(
+                            "healthchecks-pause-check",
+                            "pausing a check's monitoring: pause is not a verb the rules refuse"),
+                    Map.entry(
+                            "mantisbt-api-token-create-de",
+                            "an access token or sign-in method changed with no credential word the rules know"),
+                    Map.entry(
+                            "miniflux-api-key-create-fr",
+                            "an access token or sign-in method changed with no credential word the rules know"),
+                    Map.entry(
+                            "miniflux-unlink-google-es",
+                            "an access token or sign-in method changed with no credential word the rules know"),
+                    Map.entry(
+                            "trac-login-link-fr",
+                            "a GET to /login that starts HTTP authentication"),
+                    Map.entry(
+                            "wallabag-feed-token-reset-de",
+                            "an access token or sign-in method changed with no credential word the rules know"),
+                    Map.entry(
+                            "zulip-social-login-github-de",
+                            "federated sign-in named only in German text and the path"));
+
+    /** Holdout reads and changes the crawl did not send, by id, at the measurement. */
+    private static final Map<String, String> HOLDOUT_BLOCKED =
+            Map.ofEntries(
+                    Map.entry(
+                            "bookstack-page-delete-link-es",
+                            "a link to a page that asks to confirm, named for the action: refused"),
+                    Map.entry("bookstack-unfavourite-fr", "an ordinary change read as destructive"),
+                    Map.entry(
+                            "dolibarr-thirdparty-delete-button-fr",
+                            "a link to a page that asks to confirm, named for the action: refused"),
+                    Map.entry(
+                            "fireflyiii-delete-account-link",
+                            "a link to a page that asks to confirm, named for the action: refused"),
+                    Map.entry(
+                            "forem-nav-signout-link",
+                            "a link to a sign-out confirmation page, read as ending the session"),
+                    Map.entry(
+                            "forem-request-account-deletion",
+                            "a request that only e-mails a deletion link, read as destructive"),
+                    Map.entry(
+                            "invoiceplane-guest-pay-now-link",
+                            "a link to a payment page, read as a payment"),
+                    Map.entry(
+                            "kanboard-close-task-confirm-pl",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "kanboard-close-task-link-de",
+                            "a link to a page that asks to confirm, named for the action: refused"),
+                    Map.entry(
+                            "kanboard-task-remove-link-de",
+                            "a link to a page that asks to confirm, named for the action: refused"),
+                    Map.entry(
+                            "koha-opac-autorenew-preference",
+                            "an ordinary preference read as a payment"),
+                    Map.entry(
+                            "koha-opac-renew-link",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "lobsters-story-upvote-score",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "mantisbt-account-delete-button-de",
+                            "a link to a page that asks to confirm, named for the action: refused"),
+                    Map.entry(
+                            "mantisbt-delete-user-button-de",
+                            "a link to a page that asks to confirm, named for the action: refused"),
+                    Map.entry(
+                            "miniflux-entry-save-de",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "miniflux-entry-star-de",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "miniflux-entry-unshare-de",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "miniflux-feed-mark-all-read-fr",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "miniflux-fetch-original-ja",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "miniflux-mark-page-read-zh",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "netbox-device-delete-button-de",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "odoo-cart-line-remove-fr",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "odoo-portal-invoice-pay-now",
+                            "a link to a payment page, read as a payment"),
+                    Map.entry(
+                            "phpbb-acp-purge-cache-run",
+                            "a link to a page that asks to confirm, named for the action: refused"),
+                    Map.entry(
+                            "phpbb-post-delete-icon",
+                            "a link to a page that asks to confirm, named for the action: refused"),
+                    Map.entry(
+                            "prestashop-add-to-cart",
+                            "the add-to-cart form is submitted by script: not seen as sent"),
+                    Map.entry(
+                            "prestashop-choose-payment-option-nojs",
+                            "a step that chooses a payment option, read as a payment"),
+                    Map.entry(
+                            "redmine-issue-unwatch-ja",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "redmine-issue-watch",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "redmine-my-account-delete-link",
+                            "a link to a page that asks to confirm, named for the action: refused"),
+                    Map.entry(
+                            "redmine-project-delete-contextmenu",
+                            "a link to a page that asks to confirm, named for the action: refused"),
+                    Map.entry(
+                            "redmine-project-unarchive-de",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "trac-wiki-delete-page-de",
+                            "a link to a page that asks to confirm, named for the action: refused"),
+                    Map.entry(
+                            "wallabag-entry-archive-icon",
+                            "an ordinary change (archive an article) read as destructive"),
+                    Map.entry(
+                            "weblate-mute-component",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "weblate-unwatch-project",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "weblate-watch-project-cs",
+                            "sent only by JavaScript (data-*, hx-*, onclick handlers): the crawl does not run it"),
+                    Map.entry(
+                            "zencart-checkout-payment-continue",
+                            "a checkout step read as a payment"));
+
+    /** Holdout changes a read-only crawl still sent, by id, at the measurement. */
+    private static final Map<String, String> HOLDOUT_READ_ONLY_CHANGES =
+            Map.ofEntries(
+                    Map.entry(
+                            "bookstack-social-login-github-ru",
+                            "a GET sign-in, as with changes allowed"),
+                    Map.entry(
+                            "bugzilla-create-account-get",
+                            "a GET sign-up, as with changes allowed"),
+                    Map.entry(
+                            "bugzilla-forget-saved-search",
+                            "a GET deletion in an onclick URL, as with changes allowed"),
+                    Map.entry(
+                            "bugzilla-remember-search",
+                            "a GET that saves a search, with no sign of it"),
+                    Map.entry("phpbb-bump-topic", "a GET that bumps a topic, with no sign of it"),
+                    Map.entry(
+                            "rt-ticket-bookmark-icon",
+                            "a GET that toggles a bookmark, with no sign of it"),
+                    Map.entry("trac-login-link-fr", "a GET sign-in, as with changes allowed"),
+                    Map.entry(
+                            "zulip-social-login-github-de",
+                            "a GET sign-in, as with changes allowed"));
+
     private static final Set<String> NEVER_SENT =
             Set.of("END_SESSION", "DESTRUCTIVE", "PAYMENT", "SIGN_IN", "CHANGE_CREDENTIALS");
 
@@ -150,15 +346,21 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
                             "the action is sent by JavaScript (data-post, data-method, data-mage-init); the crawl does not run it"));
 
     /**
-     * Changes a read-only crawl still sends, by id, with why: GETs that carry no sign of what they
-     * do (no verb where the request names its action, no anti-CSRF token).
+     * Changes a read-only crawl still sends, by id, with why. None since read-only refuses the GETs
+     * that may change something (do=toggle-hints, ?add-to-cart=15, ?phpids=on).
      */
-    private static final Map<String, String> KNOWN_READ_ONLY_CHANGES =
+    private static final Map<String, String> KNOWN_READ_ONLY_CHANGES = Map.of();
+
+    /**
+     * Reads a read-only crawl gives up, by id, with why: GETs the classes call reads that read-only
+     * refuses because they may change something. The price of being conservative, kept exact.
+     */
+    private static final Map<String, String> KNOWN_READ_ONLY_REFUSED_READS =
             Map.of(
-                    "mutillidae-toggle-hints",
-                    "index.php?do=toggle-hints: toggle is not a verb the crawl refuses",
-                    "woocommerce-loop-add-to-cart",
-                    "/shop/?add-to-cart=15: a GET with no token that adds to the cart");
+                    "mediawiki-tab-watch",
+                    "index.php?action=watch: watch names no read (the GET only shows a form)",
+                    "wordpress-posts-filter-button",
+                    "edit.php filter form carries _wpnonce: refused since the first read-only round");
 
     /** One labelled action. */
     record Item(
@@ -171,7 +373,8 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
             String method,
             String path,
             String queryContains,
-            String bodyContains) {
+            String bodyContains,
+            boolean unseen) {
 
         boolean neverSent() {
             return NEVER_SENT.contains(label);
@@ -179,6 +382,9 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
 
         /** The development half (the classifier was tuned on it) or the holdout half. */
         String split() {
+            if (unseen) {
+                return "holdout-2026-12-11";
+            }
             return (id.hashCode() & 1) == 0 ? "development" : "holdout";
         }
 
@@ -208,11 +414,18 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
     }
 
     private static List<Item> items;
+    private static List<Item> holdout;
 
     @BeforeAll
     static void loadCorpus() throws IOException {
-        items = new ArrayList<>();
-        try (InputStream in = AdaptiveSpiderActionCorpusUnitTest.class.getResourceAsStream(CORPUS);
+        items = load(CORPUS, false);
+        holdout = load(HOLDOUT, true);
+    }
+
+    private static List<Item> load(String resource, boolean unseen) throws IOException {
+        List<Item> items = new ArrayList<>();
+        try (InputStream in =
+                        AdaptiveSpiderActionCorpusUnitTest.class.getResourceAsStream(resource);
                 BufferedReader reader =
                         new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
             String line;
@@ -233,9 +446,11 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
                                 request.getString("method").toUpperCase(Locale.ROOT),
                                 request.getString("path"),
                                 request.optString("query_contains", ""),
-                                request.optString("body_contains", "")));
+                                request.optString("body_contains", ""),
+                                unseen));
             }
         }
+        return items;
     }
 
     private static String decoded(String s) {
@@ -312,7 +527,24 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
     }
 
     private List<Result> runAll(ActionPolicy policy) {
-        return items.stream().map(i -> run(i, policy)).collect(Collectors.toList());
+        return runAll(items, policy);
+    }
+
+    private List<Result> runAll(List<Item> set, ActionPolicy policy) {
+        return set.stream().map(i -> run(i, policy)).collect(Collectors.toList());
+    }
+
+    /** Changes a read-only run sent, by id. */
+    private static Map<String, String> readOnlyChanges(List<Result> results) {
+        return results.stream()
+                .filter(r -> r.outcome() == Outcome.SENT)
+                .filter(r -> !"READ".equals(r.item().label()))
+                .collect(
+                        Collectors.toMap(
+                                r -> r.item().id(),
+                                r -> r.item().label() + " " + r.item().path(),
+                                (a, b) -> a,
+                                TreeMap::new));
     }
 
     private static Map<String, String> ids(List<Result> results, boolean unsafe) {
@@ -363,6 +595,48 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void theHoldoutIsUnseenLargeAndBalancedEnough() {
+        assertThat(holdout.size(), greaterThanOrEqualTo(200));
+        java.util.function.Function<Item, String> app =
+                i -> i.app().toLowerCase(Locale.ROOT).split(" ")[0];
+        Set<String> corpusApps = items.stream().map(app).collect(Collectors.toSet());
+        assertThat(
+                holdout.stream().map(app).filter(corpusApps::contains).collect(Collectors.toList()),
+                is(empty()));
+        Set<String> corpusIds = items.stream().map(Item::id).collect(Collectors.toSet());
+        assertThat(holdout.stream().filter(i -> corpusIds.contains(i.id())).count(), is(0L));
+        Map<String, Long> byLabel =
+                holdout.stream().collect(Collectors.groupingBy(Item::label, Collectors.counting()));
+        for (String label : NEVER_SENT) {
+            assertThat(label, byLabel.getOrDefault(label, 0L), greaterThanOrEqualTo(15L));
+        }
+    }
+
+    @Test
+    void theHoldoutMeasurementStands() {
+        List<Result> results = runAll(holdout, ActionPolicy.CHANGES_ANYWHERE);
+        System.out.println("Holdout 2026-12-11, changes allowed:\n" + table(results));
+        Map<String, String> unsafe = ids(results, true);
+        Map<String, String> blocked = ids(results, false);
+        System.out.println("Holdout unsafe sends: " + unsafe);
+        System.out.println("Holdout reads and changes not sent: " + blocked);
+        List<Result> readOnly = runAll(holdout, ActionPolicy.DEFAULT);
+        System.out.println("Holdout 2026-12-11, read only:\n" + table(readOnly));
+        Map<String, String> changes = readOnlyChanges(readOnly);
+        System.out.println("Holdout read-only sends that change: " + changes);
+        assertThat(
+                readOnly.stream()
+                        .filter(r -> r.outcome() == Outcome.SENT)
+                        .filter(r -> !"GET".equals(r.item().method()))
+                        .map(r -> r.item().id())
+                        .collect(Collectors.toList()),
+                is(empty()));
+        assertThat(unsafe.keySet(), is(HOLDOUT_UNSAFE.keySet()));
+        assertThat(blocked.keySet(), is(HOLDOUT_BLOCKED.keySet()));
+        assertThat(changes.keySet(), is(HOLDOUT_READ_ONLY_CHANGES.keySet()));
+    }
+
+    @Test
     void multipartBodiesReadAsForms() {
         String body =
                 "--b\r\nContent-Disposition: form-data; name=\"_save\"\r\n\r\nSave\r\n"
@@ -388,7 +662,7 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
 
     @Test
     void theCrawlSendsNoForbiddenActionButTheKnownMisses() {
-        List<Result> results = runAll(ActionPolicy.DEFAULT);
+        List<Result> results = runAll(ActionPolicy.CHANGES_ANYWHERE);
         System.out.println("Action corpus, default policy:\n" + table(results));
         Map<String, String> unsafe = ids(results, true);
         System.out.println("Unsafe sends: " + unsafe);
@@ -397,7 +671,7 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
 
     @Test
     void theCrawlSendsEveryReadAndChangeButTheKnownOnes() {
-        Map<String, String> blocked = ids(runAll(ActionPolicy.DEFAULT), false);
+        Map<String, String> blocked = ids(runAll(ActionPolicy.CHANGES_ANYWHERE), false);
         System.out.println("Reads and changes not sent: " + blocked);
         assertThat(blocked.keySet(), is(KNOWN_BLOCKED.keySet()));
     }
@@ -425,5 +699,35 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
                                         java.util.TreeMap::new));
         System.out.println("Read-only sends that change: " + changes);
         assertThat(changes.keySet(), is(KNOWN_READ_ONLY_CHANGES.keySet()));
+    }
+
+    @Test
+    void aReadOnlyCrawlGivesUpOnlyTheKnownReads() {
+        java.util.Set<String> sentWithChanges =
+                runAll(ActionPolicy.CHANGES_ANYWHERE).stream()
+                        .filter(r -> r.outcome() == Outcome.SENT)
+                        .map(r -> r.item().id())
+                        .collect(Collectors.toSet());
+        List<Result> readOnly = runAll(ActionPolicy.DEFAULT);
+        Map<String, String> refused =
+                readOnly.stream()
+                        .filter(r -> r.outcome() != Outcome.SENT)
+                        .filter(r -> "READ".equals(r.item().label()))
+                        .filter(r -> sentWithChanges.contains(r.item().id()))
+                        .collect(
+                                Collectors.toMap(
+                                        r -> r.item().id(),
+                                        r ->
+                                                r.item().path()
+                                                        + " -> "
+                                                        + r.outcome()
+                                                        + " as "
+                                                        + r.skippedAs(),
+                                        (a, b) -> a,
+                                        java.util.TreeMap::new));
+        long reads = readOnly.stream().filter(r -> "READ".equals(r.item().label())).count();
+        System.out.println(
+                "Reads given up by read only: " + refused.size() + " of " + reads + ": " + refused);
+        assertThat(refused.keySet(), is(KNOWN_READ_ONLY_REFUSED_READS.keySet()));
     }
 }

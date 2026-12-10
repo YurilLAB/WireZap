@@ -155,8 +155,11 @@ abstract class CrawlTestBase extends TestUtils {
         }
     }
 
+    /** A crawl that sends changes: the fixtures test what the classes send and refuse. */
     CrawlConfig.Builder config() {
-        return CrawlConfig.builder().probeWellKnown(false);
+        return CrawlConfig.builder()
+                .probeWellKnown(false)
+                .actionPolicy(ActionPolicy.CHANGES_ANYWHERE);
     }
 
     Crawler crawl(

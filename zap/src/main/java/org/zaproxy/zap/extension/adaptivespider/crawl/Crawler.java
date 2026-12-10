@@ -313,6 +313,12 @@ public final class Crawler {
          */
         final Map<String, int[]> scriptPrefixes = new HashMap<>();
 
+        /**
+         * Script routes not sent because their prefix looked dead, per prefix: sent after all if
+         * anything under the prefix answers, recorded as unexplored when the identity ends.
+         */
+        final Map<String, List<Lead>> heldScriptRoutes = new LinkedHashMap<>();
+
         CanonicalUrl anchor;
         Shape anchorShape;
         boolean aborted;
@@ -894,14 +900,8 @@ public final class Crawler {
             }
             String deadPrefix = deadScriptPrefix(ic, lead);
             if (deadPrefix != null) {
-                gapOnce(
-                        "cap",
-                        ic.name(),
-                        deadPrefix,
-                        "script routes here: the first "
-                                + DEAD_PREFIX_MISSES
-                                + " answered 404 and none answered otherwise, the rest not sent");
-                unexplored(ic, lead, "script routes here answer 404", null);
+                // Held, not dropped: any answer under the prefix later sends them after all.
+                ic.heldScriptRoutes.computeIfAbsent(deadPrefix, k -> new ArrayList<>()).add(lead);
                 continue;
             }
             String body = lead.bodySignature;
@@ -3075,7 +3075,7 @@ public final class Crawler {
                         continue;
                     }
                     // The URL the GET form builds is classified too (?do=logout, ?op=delete).
-                    RiskClassifier.Verdict built = classifier.classifyLink("GET", u, label, "");
+                    RiskClassifier.Verdict built = classifier.classifyFormUrl(u, label);
                     if (!built.allowed()) {
                         skip(ic, u, "GET", built.riskClass(), built.reason(), parentId);
                         continue;
@@ -3630,15 +3630,44 @@ public final class Crawler {
         return url.getOrigin() + "/" + segments[1] + "/" + segments[2] + "/";
     }
 
+    /**
+     * The origin and first two path segments of any URL ({@code /wp/v2/}), file or not, or {@code
+     * null} with fewer segments: anything that answers there shows the prefix is not dead.
+     */
+    static String routePrefix(CanonicalUrl url) {
+        String[] segments = url.getPath().split("/", -1);
+        if (segments.length < 4 || segments[1].isEmpty() || segments[2].isEmpty()) {
+            return null;
+        }
+        return url.getOrigin() + "/" + segments[1] + "/" + segments[2] + "/";
+    }
+
     private void countScriptRoute(IdentityCrawl ic, Lead lead, int status) {
-        if (!Lead.SOURCE_JS.equals(lead.source) || lead.isForm()) {
+        boolean miss = status == 404 || status == 410;
+        String scriptPrefix =
+                Lead.SOURCE_JS.equals(lead.source) && !lead.isForm()
+                        ? scriptPrefix(lead.url)
+                        : null;
+        if (scriptPrefix != null) {
+            ic.scriptPrefixes.computeIfAbsent(scriptPrefix, k -> new int[2])[miss ? 0 : 1]++;
+        }
+        if (miss) {
             return;
         }
-        String prefix = scriptPrefix(lead.url);
-        if (prefix != null) {
-            ic.scriptPrefixes
-                    .computeIfAbsent(prefix, k -> new int[2])[
-                    status == 404 || status == 410 ? 0 : 1]++;
+        // Anything that answers under a prefix (a link, a form, a file, a route) shows it is not
+        // dead: it is not given up, and the routes held there are sent after all.
+        String prefix = routePrefix(lead.url);
+        if (prefix == null) {
+            return;
+        }
+        if (scriptPrefix == null) {
+            ic.scriptPrefixes.computeIfAbsent(prefix, k -> new int[2])[1]++;
+        }
+        List<Lead> held = ic.heldScriptRoutes.remove(prefix);
+        if (held != null) {
+            for (Lead l : held) {
+                ic.frontier.putBack(l);
+            }
         }
     }
 
@@ -3677,6 +3706,21 @@ public final class Crawler {
     }
 
     private void drainUnexplored(IdentityCrawl ic) {
+        for (Map.Entry<String, List<Lead>> held : ic.heldScriptRoutes.entrySet()) {
+            gap(
+                    "cap",
+                    ic.name(),
+                    held.getKey(),
+                    "script routes here: the first "
+                            + DEAD_PREFIX_MISSES
+                            + " answered 404 and nothing under the prefix answered otherwise, "
+                            + held.getValue().size()
+                            + " not sent");
+            for (Lead lead : held.getValue()) {
+                unexplored(ic, lead, "script routes here answer 404", null);
+            }
+        }
+        ic.heldScriptRoutes.clear();
         List<Lead> left = ic.frontier.drain();
         if (left.isEmpty()) {
             return;

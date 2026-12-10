@@ -254,6 +254,11 @@ public class ExtensionAdaptiveSpider extends ExtensionAdaptor implements Session
                         request.url(),
                         Long.toString(seed),
                         describe(config.getActionPolicy())));
+        if (config.getActionPolicy().getMode() == ActionPolicy.Mode.READ_AND_CHANGE) {
+            LOGGER.warn(
+                    "Adaptive Spider at {} sends changes: forms that change data are submitted.",
+                    request.url());
+        }
         return new AdaptiveSpiderScan(crawler, request.url(), this::scanEnded);
     }
 

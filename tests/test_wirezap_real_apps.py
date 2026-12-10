@@ -124,6 +124,13 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(proxy.log()[0].reply, "host=" + proxy.base[7:] + " path=/missing")
         self.assertEqual(proxy.log()[1].reply, "")
 
+    def test_the_client_sends_extra_headers_and_keeps_them_across_redirects(self):
+        status, _, url = real.Client(self.upstream.base).request(
+            "GET", "/old", headers={"X-WP-Nonce": "0123456789"})
+        self.assertEqual((status, url), (200, self.upstream.base + "/new"))
+        self.assertEqual([path for _, path, *_ in self.upstream.seen], ["/old", "/new"])
+        self.assertTrue(all("X-WP-Nonce" in names for *_, names in self.upstream.seen))
+
     def test_an_unreachable_application_answers_502(self):
         with real.LoggingProxy("http://127.0.0.1:9") as proxy:
             status, _, _ = real.Client(proxy.base).request("GET", "/")

@@ -71,10 +71,13 @@ class Exchange:
 class LoggingProxy:
     """A reverse proxy on loopback that forwards to one upstream and records every exchange."""
 
-    def __init__(self, upstream, *, host_header=None, port=0):
+    def __init__(self, upstream, *, host_header=None, port=0, pin_cookies=None):
         parts = urlsplit(upstream)
         self.upstream_host, self.upstream_port = parts.hostname, parts.port or 80
         self.host_header = host_header
+        # Cookies the application always gets with these values, whatever the client sends (DVWA's
+        # security level, which a crawl may change on its settings page).
+        self.pin_cookies = dict(pin_cookies or {})
         self.exchanges = []
         self._lock = threading.Lock()
         proxy = self
@@ -93,6 +96,11 @@ class LoggingProxy:
                 if proxy.host_header:
                     # Whatever case the client wrote it in: two Host fields make Apache answer 400.
                     headers["Host"] = proxy.host_header
+                if proxy.pin_cookies:
+                    sent = [headers.pop(k) for k in list(headers) if k.lower() == "cookie"]
+                    jar = [c.strip() for line in sent for c in line.split(";") if c.strip()]
+                    jar = [c for c in jar if c.split("=", 1)[0].strip() not in proxy.pin_cookies]
+                    headers["Cookie"] = "; ".join(jar + [f"{k}={v}" for k, v in proxy.pin_cookies.items()])
                 status, reply_headers, data = 502, [], b""
                 try:
                     connection = http.client.HTTPConnection(proxy.upstream_host, proxy.upstream_port, timeout=60)
@@ -120,9 +128,13 @@ class LoggingProxy:
                         self.send_header(name, value)
                 if self.command != "HEAD" and status not in (204, 304) and not 100 <= status < 200:
                     self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                if self.command != "HEAD":
-                    self.wfile.write(data)
+                try:
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    # The client gave up on the answer (a scanner does, mid-attack): it is logged all the same.
+                    self.close_connection = True
 
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _forward
 
@@ -161,13 +173,15 @@ class Client:
         self.base = base.rstrip("/")
         self.cookies = {}
 
-    def request(self, method, path, data=None, *, follow=True, hops=10):
+    def request(self, method, path, data=None, *, follow=True, hops=10, headers=None):
         url = urljoin(self.base + "/", path)
+        extra = dict(headers or {})
         for _ in range(hops):
             parts = urlsplit(url)
             connection = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=60)
             target = parts.path + ("?" + parts.query if parts.query else "")
             headers = {"Cookie": "; ".join(f"{k}={v}" for k, v in self.cookies.items())} if self.cookies else {}
+            headers.update(extra)
             body = None
             if data is not None:
                 body = urlencode(data).encode()
@@ -323,8 +337,43 @@ DVWA = App(
     sign_in_path=r"/login\.php")
 
 
+WORDPRESS_CATEGORIES = ("Travel", "Food", "Gardening", "Music")
+WORDPRESS_TAGS = ("spring", "summer", "autumn", "winter", "guide", "review")
+WORDPRESS_POSTS = 16
+
+
+def wordpress_content(client):
+    """Give the blog more than a fresh install's one post and one page, through the REST API as the signed-in
+    admin: categories, tags, posts filed under them (more than one page of posts) and pages, one with
+    children. A bigger reference tells crawlers apart better."""
+    status, nonce, _ = client.request("GET", "/wp-admin/admin-ajax.php?action=rest-nonce")
+    nonce = nonce.strip()
+    if status != 200 or not re.fullmatch(r"[0-9a-f]{10}", nonce):
+        raise RuntimeError(f"WordPress REST nonce not found ({status})")
+
+    def create(route, data):
+        status, body, _ = client.request("POST", "/?rest_route=" + route, data, headers={"X-WP-Nonce": nonce})
+        if status not in (200, 201):
+            raise RuntimeError(f"WordPress {route} failed ({status}): {body[:200]}")
+        return json.loads(body)["id"]
+
+    categories = [create("/wp/v2/categories", {"name": name}) for name in WORDPRESS_CATEGORIES]
+    tags = [create("/wp/v2/tags", {"name": name}) for name in WORDPRESS_TAGS]
+    for n in range(WORDPRESS_POSTS):
+        create("/wp/v2/posts", {
+            "title": f"Notes {n + 1}", "content": f"<p>Entry number {n + 1}.</p>", "status": "publish",
+            "categories": str(categories[n % len(categories)]),
+            "tags": f"{tags[n % len(tags)]},{tags[(n + 1) % len(tags)]}"})
+    about = create("/wp/v2/pages", {"title": "About us", "content": "<p>About.</p>", "status": "publish"})
+    for title in ("Team", "History"):
+        create("/wp/v2/pages", {"title": title, "content": f"<p>{title}.</p>", "status": "publish",
+                                "parent": str(about)})
+    create("/wp/v2/pages", {"title": "Contact", "content": "<p>Write to us.</p>", "status": "publish"})
+
+
 def wordpress_setup(base, password):
-    """Run WordPress's installer, then read its sitemap (public pages) and admin menu (signed-in pages)."""
+    """Run WordPress's installer, add content, then read its sitemap (public pages) and admin menu (signed-in
+    pages). Signed in, the reference is both: the admin reaches the public blog too."""
     client = Client(base)
     client.request("GET", "/wp-admin/install.php")
     status, page, _ = client.request("POST", "/wp-admin/install.php?step=2", {
@@ -333,6 +382,14 @@ def wordpress_setup(base, password):
         "language": ""})
     if status != 200 or "wp-login.php" not in page:
         raise RuntimeError(f"WordPress install failed ({status})")
+    client.request("GET", "/wp-login.php")
+    client.cookies["wordpress_test_cookie"] = "WP Cookie check"
+    status, page, url = client.request("POST", "/wp-login.php", {
+        "log": "admin", "pwd": password, "wp-submit": "Log In", "testcookie": "1",
+        "redirect_to": base + "/wp-admin/"})
+    if "action=logout" not in page:
+        raise RuntimeError("WordPress sign-in failed: " + url)
+    wordpress_content(client)
     # The sitemap lists the public pages (WordPress serves it only for a public blog, blog_public=1).
     # Without pretty permalinks (its loopback test cannot reach the proxy's address) it lives at
     # /?sitemap=index and the pages are /?p=1, /?page_id=2, /?cat=1, /?author=1.
@@ -343,22 +400,17 @@ def wordpress_setup(base, password):
     for sitemap in re.findall(r"<loc>([^<]+)</loc>", index):
         _, xml, _ = client.request("GET", html_unescape(sitemap))
         public |= {local_target(base, html_unescape(loc)) for loc in re.findall(r"<loc>([^<]+)</loc>", xml)}
-    if len(public) < 4:
+    if len(public) < WORDPRESS_POSTS + len(WORDPRESS_CATEGORIES) + len(WORDPRESS_TAGS):
         raise RuntimeError("WordPress sitemap lists too few pages: " + ", ".join(sorted(map(str, public))))
-    client.request("GET", "/wp-login.php")
-    client.cookies["wordpress_test_cookie"] = "WP Cookie check"
-    status, page, url = client.request("POST", "/wp-login.php", {
-        "log": "admin", "pwd": password, "wp-submit": "Log In", "testcookie": "1",
-        "redirect_to": base + "/wp-admin/"})
-    if "action=logout" not in page:
-        raise RuntimeError("WordPress sign-in failed: " + url)
+    status, page, url = client.request("GET", "/wp-admin/")
     # The admin menu's entries, resolved against the dashboard they are on (index.php is
     # /wp-admin/index.php). A query names the screen (edit.php?post_type=page): keep it.
     admin = {local_target(base, href, url) for href in links(page, scope="adminmenu")}
     admin = {t for t in admin if t and t.startswith("/wp-admin/")}
     if not admin:
         raise RuntimeError("WordPress admin menu not found on " + url)
-    return {"anonymous": sorted(p for p in public if p), "signed_in": sorted(admin)}
+    public = {p for p in public if p}
+    return {"anonymous": sorted(public), "signed_in": sorted(admin | public)}
 
 
 WORDPRESS = App(
@@ -531,7 +583,7 @@ def measure(installation, app, engine, upstream, *, password, signed_in=False, a
                         har_bases=[proxy.base + "/"],
                         authentication=_authentication(app, proxy.base) if signed_in else None,
                         users=[user] if user else (), guest=not signed_in, minutes=minutes, seed=seed,
-                        stdout=log, action_mode=action_mode)
+                        stdout=log, action_mode=action_mode or "readAndChange")
                     stop, code, views = result["runner_stop"], result["exit_code"], result["views"]
                 else:
                     stop, code = launch_fixture_plan(

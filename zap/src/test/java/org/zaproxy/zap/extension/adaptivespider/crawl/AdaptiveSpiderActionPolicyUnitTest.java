@@ -211,9 +211,149 @@ class AdaptiveSpiderActionPolicyUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void readOnlyRefusesGetsThatMayChangeSomething() {
+        ActionPolicy readOnly = ActionPolicy.DEFAULT;
+        for (String changing :
+                List.of(
+                        "/security.php?phpids=on",
+                        "/index.php?page=home.php&do=toggle-hints",
+                        "/shop/?add-to-cart=15",
+                        "/shop/?addtocart=15",
+                        "/notes?mark_read=1",
+                        "/admin?debug=false",
+                        "/posts?action=trash&post=4",
+                        "/post.php?post=4&action=edit&_wpnonce=abc",
+                        "/app?op=publish&id=2",
+                        "/app?cmd=reindex",
+                        "/feature?Toggle=yes")) {
+            assertThat(
+                    changing,
+                    readOnly.refusal(RiskClass.READ, url(HOST + changing)),
+                    startsWith("read-only crawl: "));
+            // Changes allowed: the classes decide alone.
+            assertThat(
+                    changing,
+                    ActionPolicy.CHANGES_ANYWHERE.refusal(RiskClass.READ, url(HOST + changing)),
+                    is(nullValue()));
+        }
+        for (String reading :
+                List.of(
+                        "/",
+                        "/post.php?post=4&action=edit",
+                        "/wp-admin/admin.php?page=wc-settings&tab=general",
+                        "/index.php?action=view&id=3",
+                        "/search?q=on+sale&sort=date&page=2",
+                        "/list?op=List+all",
+                        "/address?street=1",
+                        "/settings?tab=profile",
+                        "/products?category=updates&order=asc",
+                        "/archive?year=2026&month=1",
+                        "/index.php?action=",
+                        "/feed?format=json&amp=1",
+                        "/w/index.php?title=Main_Page&action=history",
+                        "/admin/accounts/108/moderation_action/new?report_id=42&type=suspend",
+                        "/wp-admin/export.php?download=true&content=all",
+                        "/article?id=3&print=true",
+                        "/vulnerabilities/sqli/?id=1&Submit=Submit")) {
+            assertThat(
+                    reading,
+                    readOnly.refusal(RiskClass.READ, url(HOST + reading)),
+                    is(nullValue()));
+        }
+        assertThat(
+                readOnly.refusal(RiskClass.READ, url(HOST + "/security.php?phpids=on")),
+                is("read-only crawl: a GET that switches a setting: phpids=on"));
+        assertThat(
+                readOnly.refusal(RiskClass.READ, url(HOST + "/index.php?do=toggle-hints")),
+                is("read-only crawl: a GET that names an action: do=toggle-hints"));
+        assertThat(
+                readOnly.refusal(RiskClass.READ, url(HOST + "/shop/?add-to-cart=15")),
+                is("read-only crawl: a GET parameter named for a change: add-to-cart"));
+        // The URL a GET form builds: its inputs (a checkbox's on, a button) are the crawl's own,
+        // the token and the action parameter are the page's.
+        assertThat(
+                readOnly.refusal(
+                        RiskClass.READ, url(HOST + "/search?q=tea&exact=on&add_filter=Go"), true),
+                is(nullValue()));
+        assertThat(
+                readOnly.refusal(
+                        RiskClass.READ, url(HOST + "/search?q=tea&exact=on&add_filter=Go"), false),
+                startsWith("read-only crawl: "));
+        assertThat(
+                readOnly.refusal(RiskClass.READ, url(HOST + "/edit.php?_wpnonce=5d&s=x"), true),
+                is("read-only crawl: a GET with an anti-CSRF token is an action"));
+        assertThat(
+                readOnly.refusal(RiskClass.READ, url(HOST + "/tool?do=purge&x=1"), true),
+                is("read-only crawl: a GET that names an action: do=purge"));
+    }
+
+    @Test
+    void aPathologicalAllowlistPatternRefusesTheChangeInsteadOfHanging() {
+        // Java 17 memoises the classic (a+)+b, but (.*a){12} still backtracks about n^12 times on
+        // a run of a's that does not end the URL: 1.3 s at 28 characters, hours at 64.
+        ActionPolicy p =
+                ActionPolicy.of(
+                        ActionPolicy.Mode.READ_AND_CHANGE,
+                        List.of("http://site\\.test/(.*a){12}", "http://site\\.test/ok/.*"));
+        CanonicalUrl evil = url(HOST + "/" + "a".repeat(64) + "c");
+        String refusal =
+                org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                        java.time.Duration.ofSeconds(10), () -> p.refusal(RiskClass.CHANGE, evil));
+        assertThat(
+                refusal,
+                is("change allowlist pattern too slow for this URL: http://site\\.test/(.*a){12}"));
+        // The same pattern still answers where it does not backtrack much.
+        assertThat(p.refusal(RiskClass.CHANGE, url(HOST + "/" + "a".repeat(12))), is(nullValue()));
+        assertThat(p.refusal(RiskClass.CHANGE, url(HOST + "/ok/x")), is(nullValue()));
+    }
+
+    @Test
+    void theAllowlistMatchesTheCanonicalUrlSoSpellingsCannotSlipPast() {
+        ActionPolicy p =
+                ActionPolicy.of(
+                        ActionPolicy.Mode.READ_AND_CHANGE,
+                        List.of("http://site\\.test/account/.*"));
+        for (String same :
+                List.of(
+                        "HTTP://SITE.TEST/account/x",
+                        "http://site.test:80/account/x",
+                        "http://site.test/account/./x",
+                        "http://site.test/other/../account/x",
+                        "http://site.test/%61ccount/x",
+                        "http://site.test/ACCOUNT/x",
+                        "http://site.test/account/x?next=/admin")) {
+            assertThat(same, p.refusal(RiskClass.CHANGE, url(same)), is(nullValue()));
+        }
+        for (String outside :
+                List.of(
+                        "http://site.test/account/../admin/x",
+                        "http://site.test/account/%2e%2e/admin/x",
+                        "http://site.test/account/%2E%2E/admin/x",
+                        "http://site.test.evil/account/x",
+                        "http://site.test:8080/account/x",
+                        "https://site.test/account/x",
+                        "http://site.test/admin?u=http://site.test/account/x")) {
+            assertThat(
+                    outside,
+                    p.refusal(RiskClass.CHANGE, url(outside)),
+                    is("not on the change allowlist"));
+        }
+        // Userinfo never reaches the policy: the canonicaliser rejects it.
+        assertThrows(
+                IllegalArgumentException.class, () -> url("http://site.test@evil.test/account/x"));
+    }
+
+    @Test
     void policiesAreBuiltStrictly() {
         assertThat(
                 ActionPolicy.of(ActionPolicy.Mode.READ_AND_CHANGE, List.of(" ", "")),
+                sameInstance(ActionPolicy.CHANGES_ANYWHERE));
+        assertThat(
+                ActionPolicy.of(ActionPolicy.Mode.READ_ONLY, List.of()),
+                sameInstance(ActionPolicy.DEFAULT));
+        assertThat(ActionPolicy.DEFAULT.getMode(), is(ActionPolicy.Mode.READ_ONLY));
+        assertThat(
+                CrawlConfig.builder().build().getActionPolicy(),
                 sameInstance(ActionPolicy.DEFAULT));
         assertThat(ActionPolicy.Mode.of(" READONLY "), is(ActionPolicy.Mode.READ_ONLY));
         assertThat(ActionPolicy.Mode.of("readAndChange"), is(ActionPolicy.Mode.READ_AND_CHANGE));

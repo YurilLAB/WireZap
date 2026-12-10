@@ -54,9 +54,12 @@ public final class RiskClassifier {
 
     private final ActionPolicy policy;
 
-    /** A classifier with the default policy (reads and changes). */
+    /**
+     * A classifier of the risk classes alone: it sends every read and change the classes allow
+     * ({@link ActionPolicy#CHANGES_ANYWHERE}). Crawls use the configured policy.
+     */
     public RiskClassifier() {
-        this(ActionPolicy.DEFAULT);
+        this(ActionPolicy.CHANGES_ANYWHERE);
     }
 
     /** A classifier that also applies the given policy to the actions its classes allow. */
@@ -341,6 +344,19 @@ public final class RiskClassifier {
         return withPolicy(linkVerdict(method, url, text, labels), url);
     }
 
+    /**
+     * Classifies the URL a GET form builds from the crawl's inputs: as a link, but a read-only
+     * policy judges only what the page put in it (see {@link ActionPolicy#refusal(RiskClass,
+     * CanonicalUrl, boolean)}).
+     */
+    public Verdict classifyFormUrl(CanonicalUrl url, String label) {
+        Verdict v = linkVerdict("GET", url, label, "");
+        String refusal = policy.refusal(v.riskClass(), url, true);
+        return refusal == null
+                ? v
+                : new Verdict(v.riskClass(), refusal + " (" + v.reason() + ")", false);
+    }
+
     private Verdict linkVerdict(String method, CanonicalUrl url, String text, String labels) {
         if ("DELETE".equalsIgnoreCase(method)) {
             return new Verdict(RiskClass.DESTRUCTIVE, "method DELETE");
@@ -554,6 +570,191 @@ public final class RiskClassifier {
                         .anyMatch(w -> SIGN_IN_WORDS.contains(w) || "sign".equals(w))) {
                     return new Verdict(RiskClass.SIGN_IN, "federated sign-in: " + pair);
                 }
+            }
+        }
+        return null;
+    }
+
+    /** Values of an action parameter that name a read ({@code ?action=view}, {@code op=list}). */
+    private static final Set<String> READ_ACTIONS =
+            Set.of(
+                    "view",
+                    "show",
+                    "list",
+                    "display",
+                    "read",
+                    "get",
+                    "search",
+                    "find",
+                    "browse",
+                    "detail",
+                    "details",
+                    "info",
+                    "index",
+                    "home",
+                    "main",
+                    "page",
+                    "preview",
+                    "print",
+                    "help",
+                    "about",
+                    "edit",
+                    "open",
+                    "query",
+                    "lookup",
+                    "filter",
+                    "sort",
+                    "report",
+                    "reports",
+                    "export",
+                    "download",
+                    "overview",
+                    "summary",
+                    "status",
+                    "history",
+                    "raw",
+                    "render",
+                    "credits",
+                    "diff",
+                    "revisions",
+                    "log",
+                    "logs",
+                    "feed",
+                    "rss",
+                    "atom",
+                    "calendar",
+                    "map",
+                    "compare");
+
+    /**
+     * Verbs that, naming a GET parameter, make it a change ({@code ?add-to-cart=15}, {@code
+     * toggle_hints=1}). Read-only crawls refuse such GETs whatever the value.
+     */
+    private static final List<String> CHANGE_PARAM_VERBS =
+            List.of(
+                    "add",
+                    "remove",
+                    "delete",
+                    "toggle",
+                    "set",
+                    "update",
+                    "enable",
+                    "disable",
+                    "activate",
+                    "deactivate",
+                    "subscribe",
+                    "unsubscribe",
+                    "vote",
+                    "like",
+                    "unlike",
+                    "follow",
+                    "unfollow",
+                    "rate",
+                    "flag",
+                    "mark",
+                    "reset",
+                    "switch",
+                    "save",
+                    "create",
+                    "insert",
+                    "apply",
+                    "accept",
+                    "confirm",
+                    "publish",
+                    "send",
+                    "upload",
+                    "import",
+                    "install",
+                    "move",
+                    "copy",
+                    "rename",
+                    "assign",
+                    "join",
+                    "leave",
+                    "register",
+                    "redeem",
+                    "claim",
+                    "bookmark",
+                    "favorite",
+                    "favourite",
+                    "pin",
+                    "star",
+                    "hide",
+                    "dismiss",
+                    "mute",
+                    "block",
+                    "clear",
+                    "empty");
+
+    /** Values that switch a setting on or off ({@code ?phpids=on}, {@code ?debug=false}). */
+    private static final Set<String> SETTING_VALUES =
+            Set.of(
+                    "on",
+                    "off",
+                    "true",
+                    "false",
+                    "yes",
+                    "no",
+                    "enable",
+                    "enabled",
+                    "disable",
+                    "disabled",
+                    "toggle",
+                    "activate",
+                    "deactivate");
+
+    /**
+     * Why a GET the classes call a read is still an action a read-only crawl should not send, or
+     * {@code null} if it is a plain read. Conservative on purpose: a read-only crawl gives up some
+     * reads rather than send something that may change state.
+     *
+     * <ul>
+     *   <li>an anti-CSRF parameter ({@code post.php?action=...&_wpnonce=...});
+     *   <li>an action parameter whose value is not a read ({@code do=toggle-hints}, but not {@code
+     *       action=view});
+     *   <li>a parameter named for a change ({@code add-to-cart=15}, {@code mark_read=1});
+     *   <li>a parameter that switches a setting ({@code phpids=on}, {@code debug=false}).
+     * </ul>
+     */
+    public static String readOnlyRefusal(CanonicalUrl url) {
+        return readOnlyRefusal(url, false);
+    }
+
+    /**
+     * As {@link #readOnlyRefusal(CanonicalUrl)}; for the URL a GET form builds only the token and
+     * action-parameter rules apply: its other values are the crawl's own inputs (a checkbox's
+     * {@code on}, a button's {@code Submit=Submit}), not the page's.
+     */
+    public static String readOnlyRefusal(CanonicalUrl url, boolean builtByForm) {
+        if (carriesCsrfToken(url)) {
+            return "a GET with an anti-CSRF token is an action";
+        }
+        for (CanonicalUrl.Param p : url.getParams()) {
+            String name = p.name().toLowerCase(Locale.ROOT);
+            String value = p.value() == null ? "" : p.value().trim();
+            if (ACTION_PARAMS.contains(name)) {
+                List<String> valueWords = words(value);
+                if (!valueWords.isEmpty() && !READ_ACTIONS.contains(valueWords.get(0))) {
+                    return "a GET that names an action: " + p.name() + "=" + value;
+                }
+                continue;
+            }
+            if (builtByForm) {
+                continue;
+            }
+            List<String> nameWords = words(p.name());
+            for (String w : nameWords) {
+                for (String verb : CHANGE_PARAM_VERBS) {
+                    // Short verbs run together only before "to" (addtocart).
+                    if (namesVerb(w, verb) || (verb.length() < 4 && w.startsWith(verb + "to"))) {
+                        return "a GET parameter named for a change: " + p.name();
+                    }
+                }
+            }
+            if (SETTING_VALUES.contains(value.toLowerCase(Locale.ROOT))
+                    && !(nameWords.size() == 1 && READ_ACTIONS.contains(nameWords.get(0)))) {
+                // download=true and print=true read; phpids=on and debug=false switch.
+                return "a GET that switches a setting: " + p.name() + "=" + value;
             }
         }
         return null;
