@@ -109,11 +109,15 @@ class ThrottleBackOffUnitTest {
         return backOff(maxSeconds, 0);
     }
 
+    /**
+     * A back-off whose threads wait up to ten seconds for a route, to test the waits themselves.
+     */
     private ThrottleBackOff backOff(int maxSeconds, double startRate) {
         return new ThrottleBackOff(
                 "http://example.com:80",
                 maxSeconds,
                 startRate,
+                10_000,
                 () -> now,
                 () -> WALL,
                 this::sleep,
@@ -215,6 +219,26 @@ class ThrottleBackOffUnitTest {
     }
 
     @Test
+    void shouldNotWaitWhenTheClockMovesOnWhileTakingATurn() throws Exception {
+        // A clock that moves on a millisecond each time it is read, as the system clock can.
+        ThrottleBackOff backOff =
+                new ThrottleBackOff(
+                        "http://example.com:80",
+                        30,
+                        0,
+                        () -> now++,
+                        () -> WALL,
+                        this::sleep,
+                        stops::add);
+        // When
+        for (int i = 0; i < 20; i++) {
+            backOff.await(request("/"), () -> false, RULE);
+        }
+        // Then
+        assertThat(sleeps, is(empty()));
+    }
+
+    @Test
     void shouldHoldBackOnlyTheThrottledRoute() throws Exception {
         ThrottleBackOff backOff = backOff(30);
         // When
@@ -226,7 +250,7 @@ class ThrottleBackOffUnitTest {
     }
 
     @Test
-    void shouldHoldBackARouteByMethodAndPath() throws Exception {
+    void shouldHoldBackAPathWhateverTheMethod() throws Exception {
         ThrottleBackOff backOff = backOff(30);
         backOff.throttled(response("/login", 429, "Retry-After: 5"));
         // When
@@ -234,8 +258,57 @@ class ThrottleBackOffUnitTest {
         long post = now;
         long withQuery = waited(backOff, "/login?next=/");
         // Then
-        assertThat(post, is(equalTo(0L)));
-        assertThat(withQuery, is(equalTo(5000L)));
+        assertThat(post, is(equalTo(5000L)));
+        assertThat(withQuery, is(equalTo(0L)));
+    }
+
+    @Test
+    void shouldNotTakeOnePathRefusedForSeveralMethodsForTheWholeSite() throws Exception {
+        ThrottleBackOff backOff = backOff(30);
+        HttpMessage get = response("/reset-password", 429, "Retry-After: 290");
+        HttpMessage head = response("/reset-password", 429, "Retry-After: 290");
+        head.getRequestHeader().setMethod(HttpRequestHeader.HEAD);
+        HttpMessage post = response("/reset-password", 429, "Retry-After: 296");
+        post.getRequestHeader().setMethod(HttpRequestHeader.POST);
+        // When
+        backOff.throttled(post);
+        backOff.throttled(get);
+        backOff.throttled(head);
+        backOff.throttled(response("/other", 429, "Retry-After: 1"));
+        // Then
+        assertThat(backOff.isWholeSite(), is(equalTo(false)));
+        assertThat(backOff.isHostStopped(), is(equalTo(false)));
+        assertThat(waited(backOff, "/elsewhere"), is(equalTo(0L)));
+    }
+
+    // With the real longest wait for a route: a second.
+
+    private ThrottleBackOff realRouteWait() {
+        return new ThrottleBackOff(
+                "http://example.com:80", 300, 0, () -> now, () -> WALL, this::sleep, stops::add);
+    }
+
+    @Test
+    void shouldWaitASecondForARouteTheSiteGaveNoTimeFor() throws Exception {
+        ThrottleBackOff backOff = realRouteWait();
+        // When
+        backOff.throttled(response("/wp-comments-post.php", 429));
+        // Then
+        assertThat(waited(backOff, "/wp-comments-post.php"), is(equalTo(1000L)));
+    }
+
+    @Test
+    void shouldNotHoldAThreadOnARouteHeldBackForLongerThanASecond() throws Exception {
+        ThrottleBackOff backOff = realRouteWait();
+        backOff.throttled(response("/wp-comments-post.php", 429));
+        waited(backOff, "/wp-comments-post.php");
+        // When: refused again, so the site's next guess is two seconds
+        backOff.throttled(response("/wp-comments-post.php", 429));
+        // Then: the thread goes on at once, and the rest of the site is not slowed
+        assertThrows(UnansweredException.class, () -> waited(backOff, "/wp-comments-post.php"));
+        assertThat(sleeps, is(equalTo(List.of(200L, 200L, 200L, 200L, 200L))));
+        assertThat(waited(backOff, "/"), is(equalTo(0L)));
+        assertThat(Double.isInfinite(backOff.getRate()), is(equalTo(true)));
     }
 
     @Test
@@ -493,6 +566,7 @@ class ThrottleBackOffUnitTest {
                         "http://example.com:80",
                         30,
                         0,
+                        10_000,
                         () -> now,
                         () -> WALL,
                         millis -> {

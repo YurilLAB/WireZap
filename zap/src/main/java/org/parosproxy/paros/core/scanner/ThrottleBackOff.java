@@ -64,12 +64,12 @@ import org.zaproxy.zap.utils.Stats;
  * seconds.
  *
  * <p>Many sites limit only some routes, such as sign-in or password reset, so a throttle first
- * holds back only requests with the same method and path. A thread waits up to ten seconds for such
- * a route; a route held back for longer gives its requests no answer until its time comes, so the
- * other routes keep being scanned. Once throttles come from {@value #SITE_ROUTES} different routes
- * within ten seconds the limit is taken to cover the whole site: every thread for the host waits,
- * and the host's requests are paced, evenly spaced, at half the rate the scan was sending at,
- * halving again at most once a second while the site throttles and growing by a twentieth each
+ * holds back only requests to the same path, whatever their method. A thread waits up to a second
+ * for such a route; a route held back for longer gives its requests no answer until its time comes,
+ * so the threads go on to other routes. Once throttles come from {@value #SITE_ROUTES} different
+ * routes within ten seconds the limit is taken to cover the whole site: every thread for the host
+ * waits, and the host's requests are paced, evenly spaced, at half the rate the scan was sending
+ * at, halving again at most once a second while the site throttles and growing by a twentieth each
  * second it does not (the additive increase and multiplicative decrease TCP uses). Only refusals
  * slow the pace, never slow responses, because time-based rules make the site answer slowly on
  * purpose. If the whole site asks for a longer wait than {@link #MAX_SECONDS_KEY} allows, the scan
@@ -118,7 +118,7 @@ final class ThrottleBackOff {
     static final long ROUTES_WINDOW_MILLIS = 10_000;
 
     /** The longest a thread waits for a route held back. */
-    static final long ROUTE_WAIT_MILLIS = 10_000;
+    static final long ROUTE_WAIT_MILLIS = 1000;
 
     static final String THROTTLED_STATS = "stats.ascan.backoff.throttled";
     static final String RETRIED_STATS = "stats.ascan.backoff.retried";
@@ -209,7 +209,27 @@ final class ThrottleBackOff {
             LongSupplier wallClock,
             Sleeper sleeper,
             LongConsumer onStop) {
-        this(new Site(clock, startRate), host, maxSeconds, wallClock, sleeper, onStop);
+        this(host, maxSeconds, startRate, ROUTE_WAIT_MILLIS, clock, wallClock, sleeper, onStop);
+    }
+
+    /** A back-off with its own site state and the given longest wait for a route, for tests. */
+    ThrottleBackOff(
+            String host,
+            int maxSeconds,
+            double startRate,
+            long routeWaitMillis,
+            LongSupplier clock,
+            LongSupplier wallClock,
+            Sleeper sleeper,
+            LongConsumer onStop) {
+        this(
+                new Site(clock, startRate),
+                host,
+                maxSeconds,
+                routeWaitMillis,
+                wallClock,
+                sleeper,
+                onStop);
     }
 
     ThrottleBackOff(
@@ -219,10 +239,21 @@ final class ThrottleBackOff {
             LongSupplier wallClock,
             Sleeper sleeper,
             LongConsumer onStop) {
+        this(site, host, maxSeconds, ROUTE_WAIT_MILLIS, wallClock, sleeper, onStop);
+    }
+
+    private ThrottleBackOff(
+            Site site,
+            String host,
+            int maxSeconds,
+            long routeWaitMillis,
+            LongSupplier wallClock,
+            Sleeper sleeper,
+            LongConsumer onStop) {
         this.site = site;
         this.host = host;
         this.maxWaitMillis = TimeUnit.SECONDS.toMillis(Math.max(0, maxSeconds));
-        this.routeWaitMillis = Math.min(ROUTE_WAIT_MILLIS, maxWaitMillis);
+        this.routeWaitMillis = Math.min(routeWaitMillis, maxWaitMillis);
         this.clock = site.clock;
         this.wallClock = wallClock;
         this.sleeper = sleeper;
@@ -347,6 +378,8 @@ final class ThrottleBackOff {
             if (siteWait <= 0 && routeWait <= 0 && !reserved) {
                 slot = site.reserve();
                 reserved = true;
+                // The turn is on the clock as it reads now, which may have moved on: read it again.
+                continue;
             }
             long wait = Math.max(siteWait, routeWait);
             if (reserved) {
@@ -560,10 +593,13 @@ final class ThrottleBackOff {
         }
     }
 
+    /**
+     * Gets the route of a request: its path. Rate limiters limit a path whatever the method, and a
+     * scan rule may send the same path with another method.
+     */
     static String routeKey(HttpMessage message) {
-        HttpRequestHeader request = message.getRequestHeader();
-        String path = request.getURI().getEscapedPath();
-        return request.getMethod() + " " + (path == null || path.isEmpty() ? "/" : path);
+        String path = message.getRequestHeader().getURI().getEscapedPath();
+        return path == null || path.isEmpty() ? "/" : path;
     }
 
     private long retryAfterMillis(String value) {
