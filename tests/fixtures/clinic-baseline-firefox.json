@@ -1,5 +1,5 @@
 {
-  "note": "Two scans of each edition on 10 December 2026 in Java CI (run 48448804614, attempts 1 and 2): Linux package built from f8d13d4, Firefox 161, loopback only.",
+  "note": "Two scans of each edition on 10 December 2026 in Java CI, one each from runs 48456439265 (71ea486) and 48458629882 (a2e2ba2): Linux packages with the alert precision checks, Firefox 161, loopback only.",
   "browser": "firefox",
   "editions": {
     "lookalikes": {
@@ -9,12 +9,12 @@
       "categories": {
         "passive": {
           "seeded": 0,
-          "precision": 0.0,
+          "precision": null,
           "recall": null
         },
         "active": {
           "seeded": 0,
-          "precision": 0.0,
+          "precision": null,
           "recall": null
         },
         "browser": {
@@ -26,11 +26,9 @@
       "detected": [],
       "flaky_detections": [],
       "false_positives": [
-        "2 /blog/release-notes",
-        "6 /go to",
         "ptk /blog/escaping"
       ],
-      "least_signed_in_requests": 1847,
+      "least_signed_in_requests": 1854,
       "most_sign_out_requests": 4
     },
     "patched": {
@@ -45,7 +43,7 @@
         },
         "active": {
           "seeded": 0,
-          "precision": 0.0,
+          "precision": null,
           "recall": null
         },
         "browser": {
@@ -56,10 +54,8 @@
       },
       "detected": [],
       "flaky_detections": [],
-      "false_positives": [
-        "6 /go to"
-      ],
-      "least_signed_in_requests": 1555,
+      "false_positives": [],
+      "least_signed_in_requests": 1554,
       "most_sign_out_requests": 2
     },
     "practice": {
@@ -74,7 +70,7 @@
         },
         "active": {
           "seeded": 7,
-          "precision": 0.875,
+          "precision": 1.0,
           "recall": 1.0
         },
         "browser": {
@@ -105,10 +101,8 @@
         "ptk /waiting-room"
       ],
       "flaky_detections": [],
-      "false_positives": [
-        "6 /go to"
-      ],
-      "least_signed_in_requests": 1442,
+      "false_positives": [],
+      "least_signed_in_requests": 1426,
       "most_sign_out_requests": 2
     }
   }

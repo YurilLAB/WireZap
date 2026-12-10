@@ -562,7 +562,7 @@ Three scans of each edition on 10 December 2026 (the same package and browser as
 | Patched | 0 | | the path traversal rule on `/go` | 1,770, 1,787, 1,773 | 1,546, 1,522, 1,481 | 238, 240, 236 |
 | Lookalikes | 0 | | the path traversal rule on `/go`; the private address rule on the release notes; PTK's DOM XSS module on the escaping page | 2,148, 2,150, 2,131 | 1,903, 1,881, 1,892 | 249, 249, 250 |
 
-Firefox 161 in Java CI, two scans of each edition from a package of `f8d13d4`, gave the same detections and false positives. [Recorded scans](benchmarks/clinic-editions-firefox-2026-12-10.jsonl)
+Firefox 161 in Java CI, two scans of each edition from a package of `f8d13d4`, gave the same detections and false positives. Since `71ea486` WireZap drops alerts their own response disproves ([Alerts their own response disproves](#alerts-their-own-response-disproves)). The clinic check in CI then found all 19 issues again and listed the path traversal alert on `/go` and the private address alert on the release notes as gone. The Firefox baseline was recorded again from one scan of each edition in the CI runs of `71ea486` and `a2e2ba2`, both identical. It lists only PTK's alert on the escaping page, so the check now fails if either dropped alert comes back. The Chrome baseline above is from the earlier package. [Recorded scans](benchmarks/clinic-editions-firefox-2026-12-10.jsonl)
 
 Every seeded issue was found, the three in the portal through attacks sent with the patient's session: every portal page answered to a request without it was the redirect to the sign-in form. No alert was reclassified. The false positives are the rules':
 
