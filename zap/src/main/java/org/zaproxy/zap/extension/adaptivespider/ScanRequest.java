@@ -20,6 +20,7 @@
 package org.zaproxy.zap.extension.adaptivespider;
 
 import java.util.List;
+import org.zaproxy.zap.extension.adaptivespider.crawl.ActionPolicy;
 import org.zaproxy.zap.model.Context;
 import org.zaproxy.zap.users.User;
 
@@ -36,6 +37,7 @@ import org.zaproxy.zap.users.User;
  * @param depth the maximum depth (negative: default).
  * @param seed the seed, or {@code null} for a random one.
  * @param threadsPerHost requests in flight per host (below 1: default).
+ * @param actionPolicy whether and where changes are sent, or {@code null} for the options' default.
  */
 public record ScanRequest(
         String url,
@@ -46,4 +48,5 @@ public record ScanRequest(
         int requests,
         int depth,
         Long seed,
-        int threadsPerHost) {}
+        int threadsPerHost,
+        ActionPolicy actionPolicy) {}

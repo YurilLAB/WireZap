@@ -141,7 +141,7 @@ public final class Crawler {
     private final long seed;
     private final Consumer<String> stats;
     private final ShapeFingerprinter fingerprinter;
-    private final RiskClassifier classifier = new RiskClassifier();
+    private final RiskClassifier classifier;
     private final FormFiller filler = new FormFiller();
     private final List<DiscoverySource> sources;
     private final Evidence evidence = new Evidence();
@@ -307,6 +307,12 @@ public final class Crawler {
         /** Per route: a fixed access outcome, or the {@link Shape} fetched (compared later). */
         final Map<String, Object> outcomes = new HashMap<>();
 
+        /**
+         * Script routes per prefix ({@link #scriptPrefix}): how many answered 404 or 410, and how
+         * many answered anything else.
+         */
+        final Map<String, int[]> scriptPrefixes = new HashMap<>();
+
         CanonicalUrl anchor;
         Shape anchorShape;
         boolean aborted;
@@ -386,6 +392,7 @@ public final class Crawler {
             long seed,
             Consumer<String> stats) {
         this.config = config;
+        this.classifier = new RiskClassifier(config.getActionPolicy());
         this.start = start;
         this.scope = scope;
         this.canonicalizer = canonicalizer;
@@ -447,6 +454,11 @@ public final class Crawler {
 
     public StopReason getStopReason() {
         return stopReason;
+    }
+
+    /** The crawl's configuration. */
+    public CrawlConfig getConfig() {
+        return config;
     }
 
     public long getSeed() {
@@ -878,6 +890,18 @@ public final class Crawler {
             }
             if (lead.depth > config.getMaxDepth()) {
                 unexplored(ic, lead, "depth", "cap");
+                continue;
+            }
+            String deadPrefix = deadScriptPrefix(ic, lead);
+            if (deadPrefix != null) {
+                gapOnce(
+                        "cap",
+                        ic.name(),
+                        deadPrefix,
+                        "script routes here: the first "
+                                + DEAD_PREFIX_MISSES
+                                + " answered 404 and none answered otherwise, the rest not sent");
+                unexplored(ic, lead, "script routes here answer 404", null);
                 continue;
             }
             String body = lead.bodySignature;
@@ -1560,6 +1584,7 @@ public final class Crawler {
         ic.lastShapeId = null;
         HttpMessage msg = f.msg;
         int status = msg.getResponseHeader().getStatusCode();
+        countScriptRoute(ic, lead, status);
         HtmlPage html = parseHtml(msg);
         CanonicalUrl location = location(lead.url, msg);
         if (!ic.identity.isGuest() && f.preparedSignIn && !ic.window.isEmpty()) {
@@ -1763,7 +1788,7 @@ public final class Crawler {
         }
         // A redirect target is an action like any link: /go?next=/logout must not be followed.
         RiskClassifier.Verdict v = classifier.classifyLink("GET", target, "", "");
-        if (!v.riskClass().isAllowed()) {
+        if (!v.allowed()) {
             skip(ic, target, "GET", v.riskClass(), v.reason() + " (redirect target)", nodeId);
             return;
         }
@@ -2616,7 +2641,7 @@ public final class Crawler {
         }
         // Classify again against the fresh form: what is sent must be what was allowed.
         RiskClassifier.Verdict fresh = classifier.classifyForm(form, lead.url, submit);
-        if (!fresh.riskClass().isAllowed()) {
+        if (!fresh.allowed()) {
             skip(ic, lead.url, "POST", fresh.riskClass(), fresh.reason(), lead.parentId);
             unexplored(ic, lead, "risk", null);
             return;
@@ -2959,7 +2984,7 @@ public final class Crawler {
             }
             // Classified first: /logout/graphql is a logout before it is an endpoint.
             RiskClassifier.Verdict v = classifier.classifyLink("GET", u, text, labels);
-            if (!v.riskClass().isAllowed()) {
+            if (!v.allowed()) {
                 skip(ic, u, "GET", v.riskClass(), v.reason(), parentId);
                 return;
             }
@@ -3031,7 +3056,7 @@ public final class Crawler {
                             parentId);
                     continue;
                 }
-                if (!rc.isAllowed()) {
+                if (!v.allowed()) {
                     skip(ic, action, form.methodFor(submit), rc, v.reason(), parentId);
                     continue;
                 }
@@ -3051,7 +3076,7 @@ public final class Crawler {
                     }
                     // The URL the GET form builds is classified too (?do=logout, ?op=delete).
                     RiskClassifier.Verdict built = classifier.classifyLink("GET", u, label, "");
-                    if (!built.riskClass().isAllowed()) {
+                    if (!built.allowed()) {
                         skip(ic, u, "GET", built.riskClass(), built.reason(), parentId);
                         continue;
                     }
@@ -3127,7 +3152,7 @@ public final class Crawler {
                 return;
             }
             RiskClassifier.Verdict v = classifier.classifyLink("GET", u, "", "");
-            if (!v.riskClass().isAllowed()) {
+            if (!v.allowed()) {
                 skip(ic, u, "POST", v.riskClass(), v.reason(), parentId);
                 return;
             }
@@ -3580,6 +3605,53 @@ public final class Crawler {
 
     private final Set<String> gapsOnce = new HashSet<>();
 
+    /**
+     * Script routes under one prefix that all answered 404 before the rest are not sent. Scripts
+     * name routes relative to an API root the crawl cannot see (WordPress's /wp/v2/posts lives
+     * under /wp-json/): on a real WordPress crawl 139 of 233 404s were under /wp/v2/.
+     */
+    static final int DEAD_PREFIX_MISSES = 8;
+
+    /**
+     * The prefix of a route: its origin and first two path segments ({@code /wp/v2/}), or {@code
+     * null} for a route with fewer (a one-segment prefix such as /api/ is too broad to give up) and
+     * for a file name with an extension.
+     */
+    static String scriptPrefix(CanonicalUrl url) {
+        String[] segments = url.getPath().split("/", -1);
+        if (segments.length < 4 || segments[1].isEmpty() || segments[2].isEmpty()) {
+            return null;
+        }
+        if (segments[segments.length - 1].contains(".")) {
+            // A file (/wp-includes/js/codemirror/csslint.js) exists or not on its own; only
+            // routes named by a script are given up together.
+            return null;
+        }
+        return url.getOrigin() + "/" + segments[1] + "/" + segments[2] + "/";
+    }
+
+    private void countScriptRoute(IdentityCrawl ic, Lead lead, int status) {
+        if (!Lead.SOURCE_JS.equals(lead.source) || lead.isForm()) {
+            return;
+        }
+        String prefix = scriptPrefix(lead.url);
+        if (prefix != null) {
+            ic.scriptPrefixes
+                    .computeIfAbsent(prefix, k -> new int[2])[
+                    status == 404 || status == 410 ? 0 : 1]++;
+        }
+    }
+
+    /** The prefix of a script route whose routes so far all answered 404; else {@code null}. */
+    private static String deadScriptPrefix(IdentityCrawl ic, Lead lead) {
+        if (!Lead.SOURCE_JS.equals(lead.source) || lead.isForm()) {
+            return null;
+        }
+        String prefix = scriptPrefix(lead.url);
+        int[] counts = prefix == null ? null : ic.scriptPrefixes.get(prefix);
+        return counts != null && counts[0] >= DEAD_PREFIX_MISSES && counts[1] == 0 ? prefix : null;
+    }
+
     private void gapOnce(String kind, String identity, String target, String reason) {
         if (gapsOnce.add(kind + identity + target + reason)) {
             gap(kind, identity, target, reason);
@@ -3678,10 +3750,7 @@ public final class Crawler {
                 String routeKey = "GET " + route.url.getDedupKey();
                 if (outcome == null
                         && (crawls.values().stream().anyMatch(c -> c.endSession.contains(routeKey))
-                                || !classifier
-                                        .classifyLink("GET", route.url, "", "")
-                                        .riskClass()
-                                        .isAllowed())) {
+                                || !classifier.classifyLink("GET", route.url, "", "").allowed())) {
                     // Never replay what ended any identity's session (or is not a read).
                     gap(
                             "risk",

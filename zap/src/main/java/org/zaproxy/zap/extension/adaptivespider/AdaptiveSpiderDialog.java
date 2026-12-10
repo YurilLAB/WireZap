@@ -26,12 +26,13 @@ import java.util.List;
 import org.parosproxy.paros.Constant;
 import org.parosproxy.paros.control.Control;
 import org.parosproxy.paros.view.View;
+import org.zaproxy.zap.extension.adaptivespider.crawl.ActionPolicy;
 import org.zaproxy.zap.extension.users.ExtensionUserManagement;
 import org.zaproxy.zap.model.Context;
 import org.zaproxy.zap.users.User;
 import org.zaproxy.zap.view.StandardFieldsDialog;
 
-/** Start URL, context, users, duration and request budget for one scan. */
+/** Start URL, context, users, budgets and what the crawl may change, for one scan. */
 @SuppressWarnings("serial")
 class AdaptiveSpiderDialog extends StandardFieldsDialog {
 
@@ -43,11 +44,13 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
     private static final String FIELD_GUEST = "adaptiveSpider.dialog.guest";
     private static final String FIELD_MINUTES = "adaptiveSpider.dialog.minutes";
     private static final String FIELD_REQUESTS = "adaptiveSpider.dialog.requests";
+    private static final String FIELD_READ_ONLY = "adaptiveSpider.dialog.readOnly";
+    private static final String FIELD_ALLOWLIST = "adaptiveSpider.dialog.allowlist";
 
     private final ExtensionAdaptiveSpider extension;
 
     AdaptiveSpiderDialog(Frame owner, ExtensionAdaptiveSpider extension, String url) {
-        super(owner, "adaptiveSpider.dialog.title", new Dimension(520, 300));
+        super(owner, "adaptiveSpider.dialog.title", new Dimension(560, 420));
         this.extension = extension;
         AdaptiveSpiderParam p = extension.getParam();
         addTextField(FIELD_URL, url);
@@ -56,6 +59,8 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
         addCheckBoxField(FIELD_GUEST, true);
         addNumberField(FIELD_MINUTES, 1, 1440, p.getMaxDurationMinutes());
         addNumberField(FIELD_REQUESTS, 1, 10_000_000, p.getMaxRequests());
+        addCheckBoxField(FIELD_READ_ONLY, p.getActionMode() == ActionPolicy.Mode.READ_ONLY);
+        addMultilineField(FIELD_ALLOWLIST, String.join("\n", p.getChangeAllowlist()));
         pack();
     }
 
@@ -78,6 +83,15 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
             return Constant.messages.getString("adaptiveSpider.dialog.error.badUrl", url);
         }
         try {
+            policy();
+        } catch (IllegalArgumentException e) {
+            return Constant.messages.getString(
+                    "adaptiveSpider.dialog.error.allowlist",
+                    e.getCause() instanceof java.util.regex.PatternSyntaxException pse
+                            ? pse.getPattern()
+                            : e.getMessage());
+        }
+        try {
             List<User> users = users();
             if (!getBoolValue(FIELD_GUEST) && users.isEmpty()) {
                 return Constant.messages.getString("adaptiveSpider.error.noIdentity");
@@ -86,6 +100,15 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
             return e.getMessage();
         }
         return null;
+    }
+
+    /** The scan's action policy: read only, or changes limited to the allowlist (if any). */
+    private ActionPolicy policy() {
+        return ActionPolicy.of(
+                getBoolValue(FIELD_READ_ONLY)
+                        ? ActionPolicy.Mode.READ_ONLY
+                        : ActionPolicy.Mode.READ_AND_CHANGE,
+                ActionPolicy.splitPatterns(getStringValue(FIELD_ALLOWLIST)));
     }
 
     private List<User> users() {
@@ -142,6 +165,7 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
                         getIntValue(FIELD_REQUESTS),
                         -1,
                         null,
-                        0));
+                        0,
+                        policy()));
     }
 }

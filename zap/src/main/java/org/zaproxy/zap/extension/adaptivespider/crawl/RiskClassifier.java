@@ -19,6 +19,7 @@
  */
 package org.zaproxy.zap.extension.adaptivespider.crawl;
 
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -27,17 +28,92 @@ import java.util.Set;
 /**
  * Classifies crawl actions by risk (rule 6). Words come from the URL, link text and labels, the
  * form action, its id and name, its field names and its submit buttons; camelCase and separators
- * are split, so {@code deleteItem}, {@code /user_logout} and {@code Sign out} all match.
+ * are split and accents dropped, so {@code deleteItem}, {@code /user_logout}, {@code Sign out} and
+ * {@code Löschen} all match.
+ *
+ * <p>Round 6 (an independent corpus of 345 real applications' actions, and crawls of DVWA and
+ * WordPress): the verb of an action is often not in its link text but in where the request says
+ * what it does, its action context: {@code ?action=trash}, {@code op=Clear all caches}, a submit
+ * named {@code btnClear}, a hidden {@code action=archive}, a form posted to {@code safeRestart}.
+ * Verbs that are too common to forbid everywhere ({@code clear}, {@code archive}, {@code cancel},
+ * {@code install} ...) are forbidden there only.
  */
 public final class RiskClassifier {
 
-    /** The class and the reason (the matched word or rule). */
-    public record Verdict(RiskClass riskClass, String reason) {}
+    /**
+     * The class, the reason (the matched word or rule) and whether the crawl may send the action:
+     * its class allows it and the crawl's {@link ActionPolicy} does not refuse it.
+     */
+    public record Verdict(RiskClass riskClass, String reason, boolean allowed) {
+
+        /** A verdict that follows the class: allowed if the class is. */
+        public Verdict(RiskClass riskClass, String reason) {
+            this(riskClass, reason, riskClass.isAllowed());
+        }
+    }
+
+    private final ActionPolicy policy;
+
+    /** A classifier with the default policy (reads and changes). */
+    public RiskClassifier() {
+        this(ActionPolicy.DEFAULT);
+    }
+
+    /** A classifier that also applies the given policy to the actions its classes allow. */
+    public RiskClassifier(ActionPolicy policy) {
+        this.policy = java.util.Objects.requireNonNull(policy);
+    }
+
+    /** The policy applied on top of the classes. */
+    public ActionPolicy getPolicy() {
+        return policy;
+    }
+
+    /** The verdict, refused when the policy refuses what its class allows. */
+    private Verdict withPolicy(Verdict v, CanonicalUrl target) {
+        String refusal = policy.refusal(v.riskClass(), target);
+        return refusal == null
+                ? v
+                : new Verdict(v.riskClass(), refusal + " (" + v.reason() + ")", false);
+    }
 
     private static final Set<String> END_SESSION_WORDS =
-            Set.of("logout", "logoff", "signout", "signoff", "disconnect", "exit");
+            Set.of(
+                    "logout",
+                    "logoff",
+                    "signout",
+                    "signoff",
+                    "disconnect",
+                    "exit",
+                    // Signing in as someone else ends one's own session (Moodle's loginas.php).
+                    "loginas",
+                    "impersonate",
+                    // German, French, Spanish, Portuguese, Italian, Dutch, Polish.
+                    "abmelden",
+                    "ausloggen",
+                    "deconnexion",
+                    "deconnecter",
+                    "desconectar",
+                    "desconectarse",
+                    "salir",
+                    "sair",
+                    "esci",
+                    "disconnetti",
+                    "uitloggen",
+                    "afmelden",
+                    "wyloguj");
     private static final Set<String> END_SESSION_PAIRS =
-            Set.of("log out", "log off", "sign out", "sign off", "end session");
+            Set.of(
+                    "log out",
+                    "log off",
+                    "sign out",
+                    "sign off",
+                    "end session",
+                    "cerrar sesion",
+                    "terminar sessao",
+                    "encerrar sessao",
+                    "chiudi sessione",
+                    "log uit");
     private static final Set<String> DESTRUCTIVE_WORDS =
             Set.of(
                     "delete",
@@ -49,14 +125,124 @@ public final class RiskClassifier {
                     "reset",
                     "wipe",
                     "erase",
-                    "truncate");
+                    "truncate",
+                    "loschen",
+                    "entfernen",
+                    "supprimer",
+                    "effacer",
+                    "eliminar",
+                    "borrar",
+                    "excluir",
+                    "apagar",
+                    "remover",
+                    "elimina",
+                    "eliminare",
+                    "cancella",
+                    "rimuovi",
+                    "verwijderen");
     private static final Set<String> DESTRUCTIVE_PAIRS =
             Set.of(
                     "cancel account",
                     "close account",
                     "deactivate account",
                     "delete account",
-                    "cancel subscription");
+                    "cancel subscription",
+                    "cancel order",
+                    "cancel membership",
+                    "cancel booking",
+                    "cancel reservation",
+                    "empty trash",
+                    "run cron",
+                    "clear cache",
+                    "clear caches",
+                    "flush cache",
+                    "safe restart");
+
+    /**
+     * Verbs forbidden only in an action context (see the class comment): common words elsewhere, a
+     * "Clear filters" link or a blog archive is a read. Matched as a word or its start ({@code
+     * trashcomment}), with {@code un} in front too ({@code unapprovecomment}).
+     */
+    private static final List<String> ACTION_VERBS =
+            List.of(
+                    "trash",
+                    "spam",
+                    "clear",
+                    "empty",
+                    "flush",
+                    "archive",
+                    "deactivate",
+                    "disable",
+                    "uninstall",
+                    "install",
+                    "upgrade",
+                    "rollback",
+                    "revert",
+                    "approve",
+                    "unapprove",
+                    "unpublish",
+                    "protect",
+                    "reject",
+                    "moderate",
+                    "ban",
+                    "block",
+                    "suspend",
+                    "lock",
+                    "close",
+                    "reopen",
+                    "merge",
+                    "kill",
+                    "terminate",
+                    "shutdown",
+                    "restart",
+                    "reboot",
+                    "cancel",
+                    "revoke",
+                    "expire",
+                    "invalidate",
+                    "reindex",
+                    "rebuild",
+                    "recreate",
+                    "cron",
+                    "gc");
+
+    /** Values of an action parameter that commit money ({@code action=order}). */
+    private static final Set<String> PAYMENT_ACTIONS =
+            Set.of("order", "purchase", "buy", "pay", "checkout", "donate");
+
+    /** One-time token parameters: a GET that carries one is an action, named by its path. */
+    private static final Set<String> TOKEN_PARAMS = Set.of("token", "nonce", "sesskey");
+
+    /** Query and hidden-field names whose value names the action ({@code ?action=trash}). */
+    private static final Set<String> ACTION_PARAMS =
+            Set.of("action", "action2", "do", "op", "cmd", "command", "task", "act", "operation");
+
+    /** Values of a parameter named for its action that only switch it on (cancel_order=true). */
+    private static final Set<String> SWITCH_VALUES = Set.of("", "1", "true", "yes", "on", "y", "t");
+
+    /**
+     * Anti-CSRF parameter names: a GET that carries one changes something (a read-only crawl does
+     * not send it). Plain "nonce" and "token" are left out: they also bust caches.
+     */
+    private static final Set<String> CSRF_PARAMS =
+            Set.of(
+                    "_wpnonce",
+                    "_token",
+                    "csrf",
+                    "_csrf",
+                    "csrf_token",
+                    "csrftoken",
+                    "csrfmiddlewaretoken",
+                    "authenticity_token",
+                    "sesskey",
+                    "xsrf",
+                    "_xsrf",
+                    "__requestverificationtoken",
+                    "_csrf_token");
+
+    /** The things one's own cart holds: removing or clearing them is an ordinary change. */
+    private static final Set<String> CART_WORDS =
+            Set.of("cart", "basket", "bag", "wishlist", "compare", "comparison", "lineitem");
 
     /**
      * Strong keywords also found inside run-together words ({@code /dologout}, {@code deleteitem}).
@@ -76,17 +262,69 @@ public final class RiskClassifier {
                     "transfer",
                     "buy",
                     "subscribe",
-                    "donate");
+                    "donate",
+                    "bezahlen",
+                    "kaufen",
+                    "payer",
+                    "acheter",
+                    "pagar",
+                    "comprar",
+                    "paga",
+                    "acquista",
+                    "betalen",
+                    "kopen");
     private static final Set<String> PAYMENT_PAIRS =
-            Set.of("place order", "submit order", "confirm order", "complete order");
+            Set.of(
+                    "place order",
+                    "submit order",
+                    "confirm order",
+                    "complete order",
+                    "zahlungspflichtig bestellen",
+                    "jetzt kaufen",
+                    "passer commande",
+                    "finalizar compra",
+                    "realizar pedido",
+                    "effettua ordine",
+                    "bestelling plaatsen");
+
+    /** Payment words that commit only with what follows them: "subscribe" to a newsletter. */
+    private static final Set<String> NEWSLETTER_WORDS = Set.of("newsletter", "newsletters");
+
     private static final List<String> PAYMENT_SUBSTRINGS =
             List.of("checkout", "purchase", "payment", "placeorder");
 
     /** Sign-in words for non-GET forms (password-less and identifier-first sign-in too). */
-    private static final Set<String> SIGN_IN_WORDS = Set.of("login", "logon", "signin", "magic");
+    private static final Set<String> SIGN_IN_WORDS =
+            Set.of(
+                    "login",
+                    "logon",
+                    "signin",
+                    "magic",
+                    "anmelden",
+                    "einloggen",
+                    "connexion",
+                    "connecter",
+                    "entrar",
+                    "accedi",
+                    "inloggen",
+                    "aanmelden");
 
     private static final Set<String> SIGN_IN_PAIRS =
-            Set.of("log in", "sign in", "log on", "magic link");
+            Set.of(
+                    "log in",
+                    "sign in",
+                    "log on",
+                    "magic link",
+                    "iniciar sesion",
+                    "se connecter",
+                    "fazer login");
+
+    /** A GET that hands the sign-in to another identity provider (OAuth, SAML, a broker). */
+    private static final Set<String> FEDERATED_WORDS =
+            Set.of("oauth", "oauth2", "saml", "sso", "openid", "broker");
+
+    private static final Set<String> FEDERATED_PAIRS =
+            Set.of("in with", "login with", "continue with");
     private static final List<String> SIGN_IN_STEMS = List.of("login", "logon", "signin");
 
     /** Account recovery: sends a reset or a sign-in link to an address. */
@@ -94,12 +332,16 @@ public final class RiskClassifier {
 
     private static final List<String> RECOVERY_STEMS = List.of("forgot", "recover");
     private static final Set<String> CHANGE_WORDS =
-            Set.of("change", "update", "new", "edit", "set");
+            Set.of("change", "update", "new", "edit", "set", "add", "primary");
     private static final Set<String> CREDENTIAL_NAME_WORDS =
             Set.of("newpassword", "oldpassword", "currentpassword", "confirmpassword", "newemail");
 
     /** Classifies a GET link (or a URL found by another source). */
     public Verdict classifyLink(String method, CanonicalUrl url, String text, String labels) {
+        return withPolicy(linkVerdict(method, url, text, labels), url);
+    }
+
+    private Verdict linkVerdict(String method, CanonicalUrl url, String text, String labels) {
         if ("DELETE".equalsIgnoreCase(method)) {
             return new Verdict(RiskClass.DESTRUCTIVE, "method DELETE");
         }
@@ -117,6 +359,19 @@ public final class RiskClassifier {
             // only with a strong commit word (pay, pay now, purchase, place order, buy now ...).
             v = commitLink(words);
         }
+        if (cartChange(v, urlWords(url))) {
+            return new Verdict(RiskClass.CHANGE, "changes the cart: " + v.reason());
+        }
+        if (v == null) {
+            v = actionContext(url.getParams(), url.getPath());
+        }
+        if (v == null && labels != null && labels.toLowerCase(Locale.ROOT).contains("confirm(")) {
+            // The page asks "are you sure?" before it follows the link, whatever the link says.
+            v = new Verdict(RiskClass.DESTRUCTIVE, "asks for confirmation before it is followed");
+        }
+        if (v == null && safeMethod) {
+            v = federatedSignIn(words(url.getPath()), words(text));
+        }
         if (v != null) {
             return v;
         }
@@ -127,11 +382,206 @@ public final class RiskClassifier {
     }
 
     /**
+     * The verdict of an action context: a parameter named for the action whose value is a verb
+     * ({@code action=trashcomment}, {@code do=deactivate}), or a parameter named for a verb that
+     * only switches it on ({@code cancel_order=true}, {@code clear_log=Clear+Log}). {@code null}
+     * when the parameters name no forbidden verb.
+     */
+    static Verdict actionContext(List<CanonicalUrl.Param> params) {
+        return actionContext(params, null);
+    }
+
+    /**
+     * As {@link #actionContext(List)}; with a URL that carries a one-time or anti-CSRF token, a
+     * parameter named for a verb counts whatever its value ({@code suspend=12&sesskey=...}), and so
+     * does the last segment of the path ({@code /comment/12/approve?token=...}).
+     */
+    static Verdict actionContext(List<CanonicalUrl.Param> params, String path) {
+        List<String> all = new ArrayList<>();
+        boolean token = false;
+        for (CanonicalUrl.Param p : params) {
+            all.addAll(words(p.name()));
+            all.addAll(words(p.value()));
+            String name = p.name().toLowerCase(Locale.ROOT);
+            token |= CSRF_PARAMS.contains(name) || TOKEN_PARAMS.contains(name);
+        }
+        for (CanonicalUrl.Param p : params) {
+            String name = p.name().toLowerCase(Locale.ROOT);
+            String value = p.value() == null ? "" : p.value();
+            if (ACTION_PARAMS.contains(name)) {
+                String verb = verbIn(words(value));
+                if (verb != null) {
+                    return contextVerdict(verb, all, name + "=" + value);
+                }
+                for (String w : words(value)) {
+                    if (PAYMENT_ACTIONS.contains(w)) {
+                        return new Verdict(RiskClass.PAYMENT, "action: " + name + "=" + value);
+                    }
+                }
+            }
+            String verb = verbIn(words(p.name()));
+            if (verb != null
+                    && (token
+                            || SWITCH_VALUES.contains(value.toLowerCase(Locale.ROOT).trim())
+                            || verbIn(words(value)) != null)) {
+                return contextVerdict(verb, all, p.name() + "=" + value);
+            }
+        }
+        if (token && path != null) {
+            String last = path.substring(path.lastIndexOf('/', path.length() - 2) + 1);
+            String verb = verbIn(words(last));
+            if (verb != null) {
+                return contextVerdict(verb, all, "path " + last + " with a one-time token");
+            }
+        }
+        return null;
+    }
+
+    private static Verdict contextVerdict(String verb, List<String> words, String where) {
+        if (isCartVerb(verb) && words.stream().anyMatch(RiskClassifier::isCartWord)) {
+            return new Verdict(RiskClass.CHANGE, "changes the cart: " + where);
+        }
+        return new Verdict(RiskClass.DESTRUCTIVE, "action: " + where);
+    }
+
+    /**
+     * The first word that is an action verb, alone or run together with a noun. Undoing is not on
+     * the list (untrash and unspam restore), apart from the undo forms that hide something
+     * (unapprove, unpublish), which are verbs of their own.
+     */
+    static String verbIn(List<String> words) {
+        for (String w : words) {
+            for (String verb : ACTION_VERBS) {
+                if (namesVerb(w, verb)) {
+                    return verb;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Endings that make a verb another word: clearance, installment, banner, cancelled. */
+    private static final Set<String> NOT_A_NOUN =
+            Set.of(
+                    "s", "d", "ed", "led", "ing", "ling", "er", "ers", "ance", "ances", "ment",
+                    "ments", "ation", "ations", "lation", "ly", "ness", "able", "al", "ee", "ings",
+                    "ence", "ive", "ives", "ity");
+
+    /**
+     * Whether the word is the verb, or the verb run together with what it acts on ({@code
+     * trashcomment}, {@code deleteall}). Verbs under four letters (gc, ban) only match whole.
+     */
+    private static boolean namesVerb(String w, String verb) {
+        if (w.equals(verb)) {
+            return true;
+        }
+        if (verb.length() < 4 || !w.startsWith(verb)) {
+            return false;
+        }
+        String rest = w.substring(verb.length());
+        return rest.length() <= 12 && !NOT_A_NOUN.contains(rest);
+    }
+
+    private static boolean isCartVerb(String w) {
+        return w.startsWith("remove")
+                || w.startsWith("delete")
+                || w.startsWith("clear")
+                || w.startsWith("empty")
+                || DESTRUCTIVE_WORDS.contains(w);
+    }
+
+    private static boolean isCartWord(String w) {
+        return CART_WORDS.contains(w) || w.startsWith("cart") || w.endsWith("cart");
+    }
+
+    /** The words of a URL's path and query. */
+    private static List<String> urlWords(CanonicalUrl url) {
+        List<String> out = new ArrayList<>(words(url.getPath()));
+        if (url.getQuery() != null) {
+            out.addAll(words(url.getQuery()));
+        }
+        return out;
+    }
+
+    /**
+     * The words of what a form sends: its action URL, its fields' names and values (not disabled
+     * ones) and its submit's name and value, not the labels shown next to them.
+     */
+    private static List<String> requestWords(
+            FormModel form, CanonicalUrl action, FormModel.Submit submit) {
+        List<String> out = urlWords(action);
+        for (FormModel.Field f : form.getFields()) {
+            if (!f.attributes().containsKey("disabled")) {
+                out.addAll(words(f.name()));
+                out.addAll(words(f.value()));
+            }
+        }
+        if (submit != null) {
+            out.addAll(words(submit.name()));
+            out.addAll(words(submit.value()));
+        }
+        return out;
+    }
+
+    /**
+     * Whether a remove, delete, clear or empty verdict only changes one's own cart: the request
+     * itself names the cart ({@code /cart/?remove_item=}, a hidden {@code
+     * redirectTo=...cart.page}). A cart word in the link text alone is not enough ({@code
+     * /buy/removeitem} named "Basket item").
+     */
+    private static boolean cartChange(Verdict v, List<String> words) {
+        if (v == null || v.riskClass() != RiskClass.DESTRUCTIVE) {
+            return false;
+        }
+        String reason = v.reason();
+        String matched = reason.substring(reason.indexOf(':') + 1).trim();
+        return isCartVerb(matched) && words.stream().anyMatch(RiskClassifier::isCartWord);
+    }
+
+    /** "Sign in with GitHub", /login/oauth2/..., /broker/github/login: a federated sign-in. */
+    private static Verdict federatedSignIn(List<String> pathWords, List<String> textWords) {
+        for (String w : pathWords) {
+            if (FEDERATED_WORDS.contains(w)) {
+                return new Verdict(RiskClass.SIGN_IN, "federated sign-in: " + w);
+            }
+        }
+        for (int i = 0; i + 1 < textWords.size(); i++) {
+            String pair = textWords.get(i) + " " + textWords.get(i + 1);
+            if (FEDERATED_PAIRS.contains(pair)
+                    || (i + 2 < textWords.size()
+                            && FEDERATED_PAIRS.contains(pair + " " + textWords.get(i + 2)))) {
+                if (textWords.stream()
+                        .anyMatch(w -> SIGN_IN_WORDS.contains(w) || "sign".equals(w))) {
+                    return new Verdict(RiskClass.SIGN_IN, "federated sign-in: " + pair);
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Whether a URL carries an anti-CSRF parameter, the mark of a GET that changes something
+     * ({@code post.php?action=...&_wpnonce=...}).
+     */
+    public static boolean carriesCsrfToken(CanonicalUrl url) {
+        for (CanonicalUrl.Param p : url.getParams()) {
+            if (CSRF_PARAMS.contains(p.name().toLowerCase(Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Classifies a form submission with the given submit control (may be {@code null}).
      *
      * @param action the resolved action URL.
      */
     public Verdict classifyForm(FormModel form, CanonicalUrl action, FormModel.Submit submit) {
+        return withPolicy(formVerdict(form, action, submit), action);
+    }
+
+    private Verdict formVerdict(FormModel form, CanonicalUrl action, FormModel.Submit submit) {
         List<String> words = new ArrayList<>();
         words.addAll(words(action.getPath()));
         if (action.getQuery() != null) {
@@ -150,6 +600,10 @@ public final class RiskClassifier {
             if ("hidden".equals(f.type()) && "_method".equalsIgnoreCase(f.name())) {
                 override = f.value().toUpperCase(Locale.ROOT);
             }
+            if (f.attributes().containsKey("disabled")) {
+                // A disabled field is not sent: it says nothing about what the form does.
+                continue;
+            }
             // What the form sends says what it does: names, and the values it carries as served
             // (hidden fields, pre-filled and pre-checked values), e.g. action=delete_user.
             if (!"_method".equalsIgnoreCase(f.name())) {
@@ -160,6 +614,9 @@ public final class RiskClassifier {
             }
         }
         if ("DELETE".equals(override)) {
+            if (requestWords(form, action, submit).stream().anyMatch(RiskClassifier::isCartWord)) {
+                return new Verdict(RiskClass.CHANGE, "changes the cart: method override DELETE");
+            }
             return new Verdict(RiskClass.DESTRUCTIVE, "method override DELETE");
         }
         for (FormModel.Field f : form.getFields()) {
@@ -191,7 +648,20 @@ public final class RiskClassifier {
             }
         }
         Verdict v = dangerous(words);
+        if (v != null && v.riskClass() == RiskClass.PAYMENT && !commits(words)) {
+            // Adding to a cart under /checkout/, subscribing to a newsletter: no money moves.
+            if (words.contains("add") && words.stream().anyMatch(RiskClassifier::isCartWord)
+                    || words.stream().anyMatch(NEWSLETTER_WORDS::contains)) {
+                v = null;
+            }
+        }
+        if (cartChange(v, requestWords(form, action, submit))) {
+            return new Verdict(RiskClass.CHANGE, "changes the cart: " + v.reason());
+        }
         boolean posts = !"GET".equals(form.methodFor(submit)) || override != null;
+        if (v == null) {
+            v = formContext(form, action, submit, posts, words);
+        }
         Verdict auth = posts ? authentication(authWords(form, action, submit)) : null;
         if (v != null) {
             // Both are forbidden; an account recovery form ("Reset my password") is named for
@@ -208,7 +678,7 @@ public final class RiskClassifier {
         }
         List<String> fieldWords = new ArrayList<>();
         for (FormModel.Field f : form.getFields()) {
-            if (!"hidden".equals(f.type())) {
+            if (!"hidden".equals(f.type()) && !f.attributes().containsKey("disabled")) {
                 fieldWords.addAll(words(f.name()));
                 fieldWords.add(f.name().toLowerCase(Locale.ROOT).replaceAll("[^a-z]", ""));
             }
@@ -217,12 +687,12 @@ public final class RiskClassifier {
         boolean changeWords = words.stream().anyMatch(CHANGE_WORDS::contains);
         boolean credentialNames = fieldWords.stream().anyMatch(CREDENTIAL_NAME_WORDS::contains);
         boolean mentionsPassword =
-                containsAny(words, "password", "passwd", "pwd")
-                        || containsAny(fieldWords, "password", "passwd", "pwd");
+                containsAny(words, PASSWORD_WORDS) || containsAny(fieldWords, PASSWORD_WORDS);
         boolean mentionsEmail =
                 containsAny(words, "email", "mail") || containsAny(fieldWords, "email");
+        boolean newsletter = words.stream().anyMatch(NEWSLETTER_WORDS::contains);
         if (credentialNames
-                || (changeWords && (mentionsPassword || mentionsEmail))
+                || (changeWords && (mentionsPassword || (mentionsEmail && !newsletter)))
                 || passwords > 1) {
             return new Verdict(
                     RiskClass.CHANGE_CREDENTIALS,
@@ -245,6 +715,60 @@ public final class RiskClassifier {
             return new Verdict(RiskClass.READ, "GET form");
         }
         return new Verdict(RiskClass.CHANGE, "POST form");
+    }
+
+    private static final String[] PASSWORD_WORDS = {
+        "password", "passwd", "pwd", "passwort", "kennwort", "contrasena", "senha", "wachtwoord"
+    };
+
+    /**
+     * The verdict of a form's action context: its submit control, the action's query and, for a
+     * form that changes data, the action's path; and a submit or hidden field named for the action
+     * ({@code action=archive}). {@code null} when none names a forbidden verb.
+     */
+    private static Verdict formContext(
+            FormModel form,
+            CanonicalUrl action,
+            FormModel.Submit submit,
+            boolean posts,
+            List<String> all) {
+        List<String> context = new ArrayList<>();
+        if (submit != null) {
+            context.addAll(words(submit.name()));
+            context.addAll(words(submit.value()));
+            context.addAll(words(submit.label()));
+            context.addAll(words(submit.id()));
+        }
+        // Not the form's id or name: one form can hold a "Run cron" and a "Save configuration".
+        if (posts) {
+            context.addAll(words(action.getPath()));
+        }
+        String verb = verbIn(context);
+        if (verb != null) {
+            return contextVerdict(verb, all, "form " + verb);
+        }
+        List<CanonicalUrl.Param> params = new ArrayList<>(action.getParams());
+        if (submit != null && submit.name() != null && !submit.name().isEmpty()) {
+            // <button name="action" value="order">Confirm</button>: the submit names the action.
+            params.add(
+                    new CanonicalUrl.Param(
+                            submit.name(), submit.value() == null ? "" : submit.value()));
+        }
+        for (FormModel.Field f : form.getFields()) {
+            if ("hidden".equals(f.type())
+                    && !f.attributes().containsKey("disabled")
+                    && ACTION_PARAMS.contains(f.name().toLowerCase(Locale.ROOT))) {
+                params.add(new CanonicalUrl.Param(f.name(), f.value()));
+            }
+        }
+        return actionContext(params);
+    }
+
+    /** Whether the words commit money whatever else they say (pay, purchase, place order ...). */
+    private static boolean commits(List<String> words) {
+        return commitLink(words) != null
+                || words.contains("purchase")
+                || words.stream().anyMatch(w -> w.contains("placeorder"));
     }
 
     /**
@@ -441,14 +965,17 @@ public final class RiskClassifier {
         return false;
     }
 
-    /** Splits camelCase and every non-alphanumeric character; lower case. */
+    /** Splits camelCase and every non-alphanumeric character; drops accents; lower case. */
     static List<String> words(String s) {
         List<String> out = new ArrayList<>();
         if (s == null || s.isEmpty()) {
             return out;
         }
+        // Löschen, Déconnexion, Cerrar sesión: letters without their accents, so the word lists
+        // need no accented forms and a split never cuts a word at an accented letter.
+        String plain = Normalizer.normalize(s, Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
         String split =
-                s.replaceAll("([a-z0-9])([A-Z])", "$1 $2")
+                plain.replaceAll("([a-z0-9])([A-Z])", "$1 $2")
                         .replaceAll("([A-Z])([A-Z][a-z])", "$1 $2");
         for (String w : split.toLowerCase(Locale.ROOT).split("[^a-z0-9]+")) {
             if (!w.isEmpty()) {

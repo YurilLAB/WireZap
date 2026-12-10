@@ -22,6 +22,7 @@ package org.zaproxy.zap.extension.adaptivespider;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -37,8 +38,10 @@ import java.util.stream.Collectors;
 import net.sf.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.parosproxy.paros.extension.ExtensionHook;
+import org.zaproxy.zap.extension.adaptivespider.crawl.ActionPolicy;
 import org.zaproxy.zap.extension.api.ApiElement;
 import org.zaproxy.zap.extension.api.ApiException;
+import org.zaproxy.zap.utils.ZapXmlConfiguration;
 
 /** The spider is opt-in: nothing but the API scan action and the popup starts it. */
 class AdaptiveSpiderOptInUnitTest {
@@ -74,7 +77,8 @@ class AdaptiveSpiderOptInUnitTest {
                     lower.contains("enable") || lower.contains("auto") || lower.contains("run"),
                     is(false));
         }
-        assertThat(keys.size(), is(12));
+        // Budgets, limits, probes, and the action mode and change allowlist (round 6).
+        assertThat(keys.size(), is(14));
     }
 
     @Test
@@ -107,7 +111,82 @@ class AdaptiveSpiderOptInUnitTest {
                         "maxRequests",
                         "maxDepth",
                         "seed",
-                        "threadsPerHost"));
+                        "threadsPerHost",
+                        "actionMode",
+                        "changeAllowlist"));
+    }
+
+    @Test
+    void theScanApiTakesItsActionPolicyOrTheOptionsDefault() throws Exception {
+        AdaptiveSpiderParam defaults = new AdaptiveSpiderParam();
+        ZapXmlConfiguration conf = new ZapXmlConfiguration();
+        conf.addProperty("adaptiveSpider.changeAllowlist.pattern", "https://a[.]test/x{1,3}");
+        defaults.load(conf);
+        assertThat(AdaptiveSpiderAPI.actionPolicy(new JSONObject(), defaults), is(nullValue()));
+        JSONObject params = new JSONObject();
+        params.put("actionMode", "readOnly");
+        assertThat(
+                AdaptiveSpiderAPI.actionPolicy(params, defaults).getMode(),
+                is(ActionPolicy.Mode.READ_ONLY));
+        params = new JSONObject();
+        params.put("actionMode", "readAndChange");
+        // The options' allowlist applies when the call names none.
+        assertThat(
+                AdaptiveSpiderAPI.actionPolicy(params, defaults).getChangeAllowlist(),
+                is(List.of("https://a[.]test/x{1,3}")));
+        params = new JSONObject();
+        params.put("changeAllowlist", "https://a[.]test/y.*\n\n https://a[.]test/z \n");
+        ActionPolicy own = AdaptiveSpiderAPI.actionPolicy(params, defaults);
+        assertThat(own.getMode(), is(ActionPolicy.Mode.READ_AND_CHANGE));
+        assertThat(
+                own.getChangeAllowlist(),
+                is(List.of("https://a[.]test/y.*", "https://a[.]test/z")));
+        JSONObject badMode = new JSONObject();
+        badMode.put("actionMode", "write");
+        ApiException e =
+                assertThrows(
+                        ApiException.class,
+                        () -> AdaptiveSpiderAPI.actionPolicy(badMode, defaults));
+        assertThat(e.getType(), is(ApiException.Type.ILLEGAL_PARAMETER));
+        JSONObject badPattern = new JSONObject();
+        badPattern.put("changeAllowlist", "a(");
+        e =
+                assertThrows(
+                        ApiException.class,
+                        () -> AdaptiveSpiderAPI.actionPolicy(badPattern, defaults));
+        assertThat(e.getType(), is(ApiException.Type.ILLEGAL_PARAMETER));
+    }
+
+    @Test
+    void anUnknownActionModeInTheOptionsCrawlsReadOnly() {
+        // A mode nobody knows must not widen what the crawl sends.
+        AdaptiveSpiderParam p = new AdaptiveSpiderParam();
+        ZapXmlConfiguration conf = new ZapXmlConfiguration();
+        conf.setProperty("adaptiveSpider.actionMode", "everything");
+        p.load(conf);
+        assertThat(p.getActionMode(), is(ActionPolicy.Mode.READ_ONLY));
+        assertThat(
+                p.toConfig(0, 0, -1, 0).getActionPolicy().getMode(),
+                is(ActionPolicy.Mode.READ_ONLY));
+        AdaptiveSpiderParam defaults = new AdaptiveSpiderParam();
+        defaults.load(new ZapXmlConfiguration());
+        assertThat(defaults.getActionPolicy(), is(ActionPolicy.DEFAULT));
+    }
+
+    @Test
+    void aBrokenAllowlistPatternInTheOptionsStopsTheScanFromStarting() {
+        // Better no crawl than one that sends changes the user meant to limit.
+        AdaptiveSpiderParam p = new AdaptiveSpiderParam();
+        ZapXmlConfiguration conf = new ZapXmlConfiguration();
+        conf.addProperty("adaptiveSpider.changeAllowlist.pattern", "a(");
+        p.load(conf);
+        assertThrows(IllegalArgumentException.class, () -> p.toConfig(0, 0, -1, 0));
+        // A scan's own policy does not read the options' allowlist.
+        assertThat(
+                p.toConfig(0, 0, -1, 0, ActionPolicy.of(ActionPolicy.Mode.READ_ONLY, List.of()))
+                        .getActionPolicy()
+                        .getMode(),
+                is(ActionPolicy.Mode.READ_ONLY));
     }
 
     @Test

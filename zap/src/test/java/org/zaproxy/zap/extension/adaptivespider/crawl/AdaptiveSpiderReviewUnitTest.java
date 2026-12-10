@@ -938,4 +938,39 @@ class AdaptiveSpiderReviewUnitTest extends CrawlTestBase {
                     greaterThanOrEqualTo(1L));
         }
     }
+
+    @Test
+    void scriptRoutesUnderAPrefixThatOnlyAnswers404AreNotAllSent() {
+        // A real WordPress crawl: the editor's scripts name /wp/v2/posts, /wp/v2/pages ... relative
+        // to /wp-json/; all 404. /v1/app/ has one route that answers: it is not given up.
+        StringBuilder script = new StringBuilder("<script>");
+        for (int i = 0; i < 30; i++) {
+            script.append("fetch('/wp/v2/r").append(i).append("');");
+        }
+        for (int i = 0; i < 12; i++) {
+            script.append("fetch('/v1/app/r").append(i).append("');");
+        }
+        // Files are not given up with the routes beside them.
+        script.append("fetch('/wp/v2/editor.js');</script>");
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", script.toString()))
+                        .route("site.test/v1/app/r0", r -> page("Live", "<p>live</p>"));
+        Crawler c = crawl(site, "http://site.test/", config().maxRequests(200));
+        long dead = site.count("GET http://site.test/wp/v2/");
+        assertThat(dead, greaterThanOrEqualTo((long) Crawler.DEAD_PREFIX_MISSES));
+        assertThat(dead, lessThanOrEqualTo((long) Crawler.DEAD_PREFIX_MISSES + 2));
+        assertThat(site.count("GET http://site.test/v1/app/"), is(12L));
+        assertThat(site.count("GET http://site.test/wp/v2/editor.js"), is(1L));
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .map(g -> g.target() + " " + g.reason())
+                        .collect(Collectors.toList()),
+                hasItem(containsString("http://site.test/wp/v2/ script routes here")));
+        assertThat(Crawler.scriptPrefix(url("http://site.test/api/x")), is((String) null));
+        assertThat(Crawler.scriptPrefix(url("http://site.test/wp/v2/a.js")), is((String) null));
+        assertThat(
+                Crawler.scriptPrefix(url("http://site.test/wp/v2/users/me")),
+                is("http://site.test/wp/v2/"));
+    }
 }

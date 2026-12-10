@@ -39,6 +39,16 @@ public final class HttpSources {
             Pattern.compile(
                     "(?i)(?:https?://[^\\s\"'<>]+|(?<![\\w/<])/[A-Za-z0-9_\\-.~%/]+(?:\\?[^\\s\"'<>]*)?)");
     private static final int MAX_LOC_LENGTH = 2048;
+
+    /**
+     * A path in page text under a Unix file system root that is almost never a web route (/etc/,
+     * /usr/, /var/lib/ ...): the server naming its own files, not a page.
+     */
+    private static final Pattern SERVER_PATH =
+            Pattern.compile(
+                    "/(?:etc|usr|var|bin|sbin|lib|lib32|lib64|opt|proc|tmp)/",
+                    Pattern.CASE_INSENSITIVE);
+
     private static final int MAX_PROSE_PATHS = 50;
     private static final int MAX_ROBOTS_LINES = 10_000;
     private static final int MAX_JSON_CHARS = 2_000_000;
@@ -146,6 +156,11 @@ public final class HttpSources {
                     continue;
                 }
                 String ref = text.substring(t.start(), end);
+                if (SERVER_PATH.matcher(ref).lookingAt()) {
+                    // phpinfo, stack traces and error pages print the server's own files: on a
+                    // real DVWA crawl they were 48 requests that all answered 404.
+                    continue;
+                }
                 if (ref.chars().anyMatch(Character::isLetter)) {
                     if (named == MAX_PROSE_PATHS) {
                         sink.gap(

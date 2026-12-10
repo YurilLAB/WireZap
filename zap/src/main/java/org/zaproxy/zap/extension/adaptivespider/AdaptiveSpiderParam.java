@@ -19,7 +19,12 @@
  */
 package org.zaproxy.zap.extension.adaptivespider;
 
+import java.util.ArrayList;
+import java.util.List;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.parosproxy.paros.common.AbstractParam;
+import org.zaproxy.zap.extension.adaptivespider.crawl.ActionPolicy;
 import org.zaproxy.zap.extension.adaptivespider.crawl.CrawlConfig;
 
 /**
@@ -27,6 +32,8 @@ import org.zaproxy.zap.extension.adaptivespider.crawl.CrawlConfig;
  * enables or starts the spider: it runs only when the user starts a scan.
  */
 public class AdaptiveSpiderParam extends AbstractParam {
+
+    private static final Logger LOGGER = LogManager.getLogger(AdaptiveSpiderParam.class);
 
     static final String PREFIX = "adaptiveSpider.";
     static final String MAX_DURATION_KEY = PREFIX + "maxDuration";
@@ -41,6 +48,8 @@ public class AdaptiveSpiderParam extends AbstractParam {
     static final String SIMHASH_THRESHOLD_KEY = PREFIX + "simhashThreshold";
     static final String PROBE_WELL_KNOWN_KEY = PREFIX + "probeWellKnown";
     static final String GRAPHQL_INTROSPECTION_KEY = PREFIX + "graphqlIntrospection";
+    static final String ACTION_MODE_KEY = PREFIX + "actionMode";
+    static final String CHANGE_ALLOWLIST_KEY = PREFIX + "changeAllowlist.pattern";
 
     private int maxDurationMinutes = 10;
     private int maxRequests = CrawlConfig.DEFAULT_MAX_REQUESTS;
@@ -54,6 +63,8 @@ public class AdaptiveSpiderParam extends AbstractParam {
     private int simhashThreshold = CrawlConfig.DEFAULT_SIMHASH_THRESHOLD;
     private boolean probeWellKnown = true;
     private boolean graphqlIntrospection;
+    private ActionPolicy.Mode actionMode = ActionPolicy.Mode.READ_AND_CHANGE;
+    private List<String> changeAllowlist = List.of();
 
     @Override
     protected void parse() {
@@ -71,6 +82,21 @@ public class AdaptiveSpiderParam extends AbstractParam {
         simhashThreshold = getInt(SIMHASH_THRESHOLD_KEY, CrawlConfig.DEFAULT_SIMHASH_THRESHOLD);
         probeWellKnown = getBoolean(PROBE_WELL_KNOWN_KEY, true);
         graphqlIntrospection = getBoolean(GRAPHQL_INTROSPECTION_KEY, false);
+        String mode = getString(ACTION_MODE_KEY, ActionPolicy.Mode.READ_AND_CHANGE.getId());
+        try {
+            actionMode = ActionPolicy.Mode.of(mode);
+        } catch (IllegalArgumentException e) {
+            // A mode nobody knows must not widen what the crawl sends.
+            LOGGER.warn("Unknown {} \"{}\": crawling read-only.", ACTION_MODE_KEY, mode);
+            actionMode = ActionPolicy.Mode.READ_ONLY;
+        }
+        List<String> patterns = new ArrayList<>();
+        for (Object o : getConfig().getList(CHANGE_ALLOWLIST_KEY)) {
+            if (o != null && !o.toString().isBlank()) {
+                patterns.add(o.toString().trim());
+            }
+        }
+        changeAllowlist = List.copyOf(patterns);
     }
 
     /**
@@ -82,6 +108,19 @@ public class AdaptiveSpiderParam extends AbstractParam {
      * @param threads requests in flight per host, or a value below 1 for the default.
      */
     public CrawlConfig toConfig(int minutes, int requests, int depth, int threads) {
+        return toConfig(minutes, requests, depth, threads, null);
+    }
+
+    /**
+     * A crawl configuration from these defaults, with the scan's own budgets and action policy.
+     *
+     * @param policy the scan's action policy, or {@code null} for these defaults' ({@link
+     *     #getActionPolicy()}).
+     * @throws IllegalArgumentException if the default change allowlist holds a pattern that does
+     *     not compile: the crawl does not start rather than send changes the user meant to limit.
+     */
+    public CrawlConfig toConfig(
+            int minutes, int requests, int depth, int threads, ActionPolicy policy) {
         long m =
                 CrawlConfig.clamp(
                         minutes > 0 ? minutes : maxDurationMinutes,
@@ -100,6 +139,7 @@ public class AdaptiveSpiderParam extends AbstractParam {
                 .simhashThreshold(simhashThreshold)
                 .probeWellKnown(probeWellKnown)
                 .graphqlIntrospection(graphqlIntrospection)
+                .actionPolicy(policy != null ? policy : getActionPolicy())
                 .build();
     }
 
@@ -117,5 +157,24 @@ public class AdaptiveSpiderParam extends AbstractParam {
 
     public int getThreadsPerHost() {
         return threadsPerHost;
+    }
+
+    /** Whether scans send changes by default. */
+    public ActionPolicy.Mode getActionMode() {
+        return actionMode;
+    }
+
+    /** The default change allowlist's regexes (empty: changes go anywhere in scope). */
+    public List<String> getChangeAllowlist() {
+        return changeAllowlist;
+    }
+
+    /**
+     * The default action policy.
+     *
+     * @throws IllegalArgumentException if a change allowlist pattern does not compile.
+     */
+    public ActionPolicy getActionPolicy() {
+        return ActionPolicy.of(actionMode, changeAllowlist);
     }
 }

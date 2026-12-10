@@ -27,6 +27,7 @@ import java.util.Map;
 import net.sf.json.JSONObject;
 import org.parosproxy.paros.control.Control;
 import org.parosproxy.paros.model.Model;
+import org.zaproxy.zap.extension.adaptivespider.crawl.ActionPolicy;
 import org.zaproxy.zap.extension.adaptivespider.crawl.Crawler;
 import org.zaproxy.zap.extension.adaptivespider.crawl.Evidence;
 import org.zaproxy.zap.extension.api.ApiAction;
@@ -74,6 +75,8 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
     private static final String PARAM_MAX_DEPTH = "maxDepth";
     private static final String PARAM_SEED = "seed";
     private static final String PARAM_THREADS_PER_HOST = "threadsPerHost";
+    private static final String PARAM_ACTION_MODE = "actionMode";
+    private static final String PARAM_CHANGE_ALLOWLIST = "changeAllowlist";
     private static final String PARAM_SCAN_ID = "scanId";
 
     private final ExtensionAdaptiveSpider extension;
@@ -95,7 +98,9 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
                             PARAM_MAX_REQUESTS,
                             PARAM_MAX_DEPTH,
                             PARAM_SEED,
-                            PARAM_THREADS_PER_HOST
+                            PARAM_THREADS_PER_HOST,
+                            PARAM_ACTION_MODE,
+                            PARAM_CHANGE_ALLOWLIST
                         }));
         for (String action :
                 new String[] {ACTION_STOP, ACTION_PAUSE, ACTION_RESUME, ACTION_REMOVE_SCAN}) {
@@ -217,10 +222,43 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
                             positive(params, PARAM_MAX_REQUESTS),
                             depth(params),
                             seed,
-                            positive(params, PARAM_THREADS_PER_HOST)));
+                            positive(params, PARAM_THREADS_PER_HOST),
+                            actionPolicy(params, extension.getParam())));
         } catch (IllegalArgumentException e) {
             // The message says why (bad URL, duplicate user, Forced User Mode...).
             throw new ApiException(ApiException.Type.ILLEGAL_PARAMETER, e.getMessage());
+        }
+    }
+
+    /**
+     * The scan's action policy from {@code actionMode} and {@code changeAllowlist} (one regex per
+     * line), each falling back to the options' default; {@code null} when neither is given.
+     */
+    static ActionPolicy actionPolicy(JSONObject params, AdaptiveSpiderParam defaults)
+            throws ApiException {
+        String mode = ApiUtils.getOptionalStringParam(params, PARAM_ACTION_MODE);
+        String allowlist = ApiUtils.getOptionalStringParam(params, PARAM_CHANGE_ALLOWLIST);
+        boolean hasMode = mode != null && !mode.isBlank();
+        boolean hasAllowlist = allowlist != null && !allowlist.isBlank();
+        if (!hasMode && !hasAllowlist) {
+            return null;
+        }
+        ActionPolicy.Mode m;
+        try {
+            m = hasMode ? ActionPolicy.Mode.of(mode) : defaults.getActionMode();
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(ApiException.Type.ILLEGAL_PARAMETER, PARAM_ACTION_MODE);
+        }
+        try {
+            return ActionPolicy.of(
+                    m,
+                    hasAllowlist
+                            ? ActionPolicy.splitPatterns(allowlist)
+                            : defaults.getChangeAllowlist());
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(
+                    ApiException.Type.ILLEGAL_PARAMETER,
+                    PARAM_CHANGE_ALLOWLIST + ": " + e.getMessage());
         }
     }
 
@@ -319,6 +357,9 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
                 st.put("sessionLost", c.getSessionLostCount());
                 st.put("reauthentications", c.getReauthentications());
                 st.put("signIns", c.getPreparedSignIns());
+                ActionPolicy policy = c.getConfig().getActionPolicy();
+                st.put("actionMode", policy.getMode().getId());
+                st.put("changeAllowlist", String.join("\n", policy.getChangeAllowlist()));
                 return new ApiResponseSet<>(name, st);
             case VIEW_STATES:
                 ApiResponseList states = new ApiResponseList(name);

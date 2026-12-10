@@ -36,6 +36,7 @@ import org.parosproxy.paros.model.Model;
 import org.parosproxy.paros.model.Session;
 import org.parosproxy.paros.network.HttpMessage;
 import org.parosproxy.paros.view.View;
+import org.zaproxy.zap.extension.adaptivespider.crawl.ActionPolicy;
 import org.zaproxy.zap.extension.adaptivespider.crawl.CanonicalUrl;
 import org.zaproxy.zap.extension.adaptivespider.crawl.Canonicalizer;
 import org.zaproxy.zap.extension.adaptivespider.crawl.CrawlClock;
@@ -233,7 +234,8 @@ public class ExtensionAdaptiveSpider extends ExtensionAdaptor implements Session
                         request.minutes(),
                         request.requests(),
                         request.depth(),
-                        request.threadsPerHost());
+                        request.threadsPerHost(),
+                        request.actionPolicy());
         Crawler crawler =
                 new Crawler(
                         config,
@@ -248,8 +250,23 @@ public class ExtensionAdaptiveSpider extends ExtensionAdaptor implements Session
                         key -> Stats.incCounter(STATS_PREFIX + key));
         output(
                 Constant.messages.getString(
-                        "adaptiveSpider.output.started", request.url(), Long.toString(seed)));
+                        "adaptiveSpider.output.started",
+                        request.url(),
+                        Long.toString(seed),
+                        describe(config.getActionPolicy())));
         return new AdaptiveSpiderScan(crawler, request.url(), this::scanEnded);
+    }
+
+    /** What the crawl sends, for the output panel. */
+    static String describe(ActionPolicy policy) {
+        if (policy.getMode() == ActionPolicy.Mode.READ_ONLY) {
+            return Constant.messages.getString("adaptiveSpider.output.mode.readOnly");
+        }
+        if (!policy.getChangeAllowlist().isEmpty()) {
+            return Constant.messages.getString(
+                    "adaptiveSpider.output.mode.allowlist", policy.getChangeAllowlist().size());
+        }
+        return Constant.messages.getString("adaptiveSpider.output.mode.readAndChange");
     }
 
     private void scanEnded(AdaptiveSpiderScan scan) {

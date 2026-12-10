@@ -51,7 +51,8 @@ class ScanRequestCheckUnitTest {
     }
 
     private static ScanRequest request(boolean guest, User... users) {
-        return new ScanRequest("http://site.test/", null, List.of(users), guest, 0, 0, -1, null, 0);
+        return new ScanRequest(
+                "http://site.test/", null, List.of(users), guest, 0, 0, -1, null, 0, null);
     }
 
     @Test

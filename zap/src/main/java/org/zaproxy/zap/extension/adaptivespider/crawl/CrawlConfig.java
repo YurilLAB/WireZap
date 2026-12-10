@@ -49,6 +49,7 @@ public final class CrawlConfig {
     private final int maxParseBytes;
     private final boolean probeWellKnown;
     private final boolean graphqlIntrospection;
+    private final ActionPolicy actionPolicy;
 
     /** The most threads per host any caller (API, options, dialog) gets. */
     public static final int MAX_THREADS_PER_HOST = 8;
@@ -73,6 +74,7 @@ public final class CrawlConfig {
         this.maxParseBytes = (int) clamp(b.maxParseBytes, 1024, 64 * 1024 * 1024);
         this.probeWellKnown = b.probeWellKnown;
         this.graphqlIntrospection = b.graphqlIntrospection;
+        this.actionPolicy = b.actionPolicy;
     }
 
     public static long clamp(long v, long min, long max) {
@@ -139,6 +141,11 @@ public final class CrawlConfig {
         return graphqlIntrospection;
     }
 
+    /** Whether and where changes are sent (the risk classes decide what is never sent). */
+    public ActionPolicy getActionPolicy() {
+        return actionPolicy;
+    }
+
     @Override
     public String toString() {
         return "maxDurationMillis="
@@ -166,7 +173,9 @@ public final class CrawlConfig {
                 + " probeWellKnown="
                 + probeWellKnown
                 + " graphqlIntrospection="
-                + graphqlIntrospection;
+                + graphqlIntrospection
+                + " actionPolicy="
+                + actionPolicy;
     }
 
     /** Builds a {@link CrawlConfig}; values below the minimum are raised to it. */
@@ -185,6 +194,7 @@ public final class CrawlConfig {
         private int maxParseBytes = DEFAULT_MAX_PARSE_BYTES;
         private boolean probeWellKnown = true;
         private boolean graphqlIntrospection;
+        private ActionPolicy actionPolicy = ActionPolicy.DEFAULT;
 
         private Builder() {}
 
@@ -255,6 +265,12 @@ public final class CrawlConfig {
 
         public Builder graphqlIntrospection(boolean value) {
             this.graphqlIntrospection = value;
+            return this;
+        }
+
+        /** Whether and where changes are sent; {@code null} means the default. */
+        public Builder actionPolicy(ActionPolicy value) {
+            this.actionPolicy = value == null ? ActionPolicy.DEFAULT : value;
             return this;
         }
 

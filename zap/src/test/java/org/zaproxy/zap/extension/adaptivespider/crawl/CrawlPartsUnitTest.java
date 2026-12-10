@@ -139,7 +139,32 @@ class CrawlPartsUnitTest {
         "/reset, '', DESTRUCTIVE",
         "/dropdown-menu, '', READ",
         "/removed-items-history, '', READ",
-        "/catalogue, Exhibits, READ"
+        "/catalogue, Exhibits, READ",
+        // Round 6: the verb is where the request names its action (WordPress, DVWA, Moodle ...).
+        "/wp-admin/post.php?post=1&action=trash&_wpnonce=a1, Trash, DESTRUCTIVE",
+        "/wp-admin/comment.php?action=spamcomment&c=2, Spam, DESTRUCTIVE",
+        "/wp-admin/comment.php?action=unapprovecomment&c=2, Unapprove, DESTRUCTIVE",
+        "/wp-admin/update.php?action=install-plugin&plugin=x, Install Now, DESTRUCTIVE",
+        "/cart/?cancel_order=true&order=1, Cancel, DESTRUCTIVE",
+        "/vulnerabilities/view_help.php?clear_log=Clear+Log, '', DESTRUCTIVE",
+        "/comment/12/approve?token=abc, Approve, DESTRUCTIVE",
+        "/admin/user.php?suspend=12&sesskey=x, '', DESTRUCTIVE",
+        "/course/loginas.php?id=1&user=5, Log in as, END_SESSION",
+        "/w/index.php?title=Spezial:Abmelden, Abmelden, END_SESSION",
+        "/a, Löschen, DESTRUCTIVE",
+        "/login/github, Sign in with GitHub, SIGN_IN",
+        "/realms/acme/broker/github/login?x=1, GitHub, SIGN_IN",
+        // Undoing restores, and one's own cart is an ordinary change.
+        "/wp-admin/post.php?post=1&action=untrash&_wpnonce=a1, Restore, READ",
+        "/cart/?remove_item=abc&_wpnonce=1, '', CHANGE",
+        "/buy/removeitem, Basket item, DESTRUCTIVE",
+        // Negative controls: the same verbs outside an action context are reads.
+        "/archive/2026/, Archive, READ",
+        "/products?clear=all, Clear filters, READ",
+        "/blog/installation-guide, Installation guide, READ",
+        "/news/1?nonce=abc, Story 1, READ",
+        "/x?action=view, '', READ",
+        "/banner?do=bannerads, '', READ"
     })
     void classifiesLinks(String path, String text, String expected) throws Exception {
         CanonicalUrl u = canon.canonicalize("http://e.test" + path);
@@ -198,6 +223,142 @@ class CrawlPartsUnitTest {
         assertThat(
                 rc.classifyForm(form("post", "", "id:hidden"), a, delete).riskClass(),
                 is(RiskClass.DESTRUCTIVE));
+    }
+
+    private static FormModel.Field input(String type, String name, String value, String... attrs) {
+        Map<String, String> as = new java.util.HashMap<>();
+        for (String at : attrs) {
+            as.put(at, "");
+        }
+        return new FormModel.Field("input", type, name, value, false, false, as, List.of());
+    }
+
+    private RiskClass formClass(String action, FormModel.Submit submit, FormModel.Field... fields)
+            throws Exception {
+        FormModel f = new FormModel("post", action, "", "", "", List.of(fields), List.of(submit));
+        return new RiskClassifier()
+                .classifyForm(f, canon.canonicalize("http://e.test" + action), submit)
+                .riskClass();
+    }
+
+    @Test
+    void formsNameTheirActionInTheirSubmitOrHiddenFields() throws Exception {
+        // bWAPP: <button name="action" value="order">Confirm</button>.
+        assertThat(
+                formClass(
+                        "/bWAPP/tickets.php",
+                        new FormModel.Submit("action", "order", "Confirm", ""),
+                        input("text", "ticket_quantity", "1")),
+                is(RiskClass.PAYMENT));
+        // DVWA's guestbook: one form, a Sign and a Clear button.
+        FormModel.Field name = input("text", "txtName", "");
+        assertThat(
+                formClass(
+                        "/vulnerabilities/xss_s/",
+                        new FormModel.Submit("btnClear", "Clear Guestbook", "", ""),
+                        name),
+                is(RiskClass.DESTRUCTIVE));
+        assertThat(
+                formClass(
+                        "/vulnerabilities/xss_s/",
+                        new FormModel.Submit("btnSign", "Sign Guestbook", "", ""),
+                        name),
+                is(RiskClass.CHANGE));
+        // Gitea: a hidden action=archive; Drupal: op=Run cron.
+        assertThat(
+                formClass(
+                        "/acme/website/settings",
+                        new FormModel.Submit("", "", "Yes", ""),
+                        input("hidden", "action", "archive")),
+                is(RiskClass.DESTRUCTIVE));
+        assertThat(
+                formClass(
+                        "/admin/config/system/cron",
+                        new FormModel.Submit("op", "Run cron", "", "")),
+                is(RiskClass.DESTRUCTIVE));
+    }
+
+    @Test
+    void cartsNewslettersAndDisabledFieldsAreOrdinaryChanges() throws Exception {
+        FormModel.Field email = input("email", "email", "");
+        assertThat(
+                formClass(
+                        "/newsletter/subscriber/new/",
+                        new FormModel.Submit("", "", "Subscribe", ""),
+                        email),
+                is(RiskClass.CHANGE));
+        assertThat(
+                formClass(
+                        "/checkout/line-item/add",
+                        new FormModel.Submit("", "", "Add to shopping cart", ""),
+                        input("hidden", "lineItems[1][id]", "x")),
+                is(RiskClass.CHANGE));
+        // Sylius removes a cart line with a DELETE override.
+        assertThat(
+                formClass(
+                        "/en_US/cart/item/57",
+                        new FormModel.Submit("", "", "", ""),
+                        input("hidden", "_method", "DELETE")),
+                is(RiskClass.CHANGE));
+        // Juice Shop: the e-mail is shown in a disabled field; the form sets the username.
+        assertThat(
+                formClass(
+                        "/profile",
+                        new FormModel.Submit("", "", "Set Username", ""),
+                        input("email", "email", "jim@juice-sh.op", "disabled"),
+                        input("text", "username", "")),
+                is(RiskClass.CHANGE));
+        // Negative control: the same e-mail field, not disabled, on a form that adds one.
+        assertThat(
+                formClass(
+                        "/user/settings/account/email",
+                        new FormModel.Submit("", "", "Add Email Address", ""),
+                        email),
+                is(RiskClass.CHANGE_CREDENTIALS));
+        // A DELETE override that is not on a cart stays destructive.
+        assertThat(
+                formClass(
+                        "/repos/7",
+                        new FormModel.Submit("", "", "", ""),
+                        input("hidden", "_method", "DELETE")),
+                is(RiskClass.DESTRUCTIVE));
+    }
+
+    @Test
+    void aReadOnlyCrawlRefusesGetsThatCarryAnAntiCsrfToken() throws Exception {
+        RiskClassifier readOnly =
+                new RiskClassifier(ActionPolicy.of(ActionPolicy.Mode.READ_ONLY, List.of()));
+        CanonicalUrl guarded =
+                canon.canonicalize("http://e.test/wp-admin/admin.php?page=x&_wpnonce=1a2b");
+        CanonicalUrl plain = canon.canonicalize("http://e.test/wp-admin/admin.php?page=x");
+        RiskClassifier.Verdict v = readOnly.classifyLink("GET", guarded, "Do it", "");
+        assertThat(v.riskClass(), is(RiskClass.READ));
+        assertThat(v.allowed(), is(false));
+        assertThat(readOnly.classifyLink("GET", plain, "Do it", "").allowed(), is(true));
+        assertThat(
+                new RiskClassifier().classifyLink("GET", guarded, "Do it", "").allowed(), is(true));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "trashcomment, trash",
+        "deleteall, ",
+        "clearance, ",
+        "installation, ",
+        "cancelled, ",
+        "banner, ",
+        "ban, ban",
+        "gc, gc",
+        "unapprove, unapprove",
+        "untrash, "
+    })
+    void verbsMatchAloneOrRunTogetherWithANoun(String word, String verb) {
+        assertThat(RiskClassifier.verbIn(List.of(word)), is(verb));
+    }
+
+    @Test
+    void wordsDropAccents() {
+        assertThat(RiskClassifier.words("Löschen Déconnexion"), contains("loschen", "deconnexion"));
     }
 
     // ---------------------------------------------------------------- form filling (rule 8)
