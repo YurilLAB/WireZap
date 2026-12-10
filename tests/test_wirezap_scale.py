@@ -1,8 +1,10 @@
 """The scale benchmark's plan, log parsing, memory sampling and summary."""
 
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
@@ -86,6 +88,41 @@ class ScaleBenchmarkTest(unittest.TestCase):
         self.assertGreaterEqual(samples["probe_errors"], 1)
         self.assertGreaterEqual(samples["failures_at_end"], 1)
         self.assertEqual(samples["memory_kib"], [])
+
+    def test_every_probe_goes_through_the_proxy_whatever_the_environment_says(self):
+        # Containers often list 127.0.0.1 in NO_PROXY, and a probe that went around ZAP would time the
+        # probe server instead of ZAP's proxy. Proxies from the environment must not be used either.
+        seen = []
+
+        class Proxy(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                seen.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        proxy = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        environment = {"NO_PROXY": "localhost,127.0.0.1,::1", "no_proxy": "localhost,127.0.0.1,::1",
+                       "http_proxy": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"}
+        try:
+            with patch.dict(os.environ, environment), \
+                    sampling("no-such-run", proxy.server_address[1], interval=0.05) as samples:
+                deadline = time.monotonic() + 10
+                while len(samples["latency_ms"]) < 3 and time.monotonic() < deadline:
+                    time.sleep(0.02)
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
+        self.assertGreaterEqual(len(samples["latency_ms"]), 3)
+        self.assertGreaterEqual(len(seen), 3)
+        # The proxy received the request in proxy form: the absolute URL of the probe target.
+        self.assertTrue(all(path.startswith("http://127.0.0.1:") and path.endswith("/probe") for path in seen))
 
     def test_the_summary_shows_each_workload(self):
         measured = {"record": "scale", "status": "measured", "copies": 2, "cases_per_copy": 319,

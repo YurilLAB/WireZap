@@ -24,6 +24,9 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -34,6 +37,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -57,7 +61,9 @@ import org.zaproxy.zap.extension.ruleconfig.RuleConfigParam;
 import org.zaproxy.zap.model.Context;
 import org.zaproxy.zap.model.StructuralNode;
 import org.zaproxy.zap.model.TechSet;
+import org.zaproxy.zap.network.BrowserRequestGuard;
 import org.zaproxy.zap.utils.I18N;
+import org.zaproxy.zap.utils.ZapXmlConfiguration;
 
 /** Unit test for {@link HostProcess}. */
 class HostProcessUnitTest {
@@ -99,6 +105,88 @@ class HostProcessUnitTest {
 
         hostProcess =
                 new HostProcess(hostAndPort, scanner, scannerParam, scanPolicy, ruleConfigParam);
+    }
+
+    @Test
+    void shouldGuardItsSenderAgainstBrowserRequestsByDefault() {
+        assertThat(hostProcess.getHttpSender().getBrowserRequestGuard(), is(notNullValue()));
+    }
+
+    @Test
+    void shouldNotGuardItsSenderWhenTheConfigurationTurnsTheGuardOff() {
+        // Given
+        ZapXmlConfiguration config = new ZapXmlConfiguration();
+        config.setProperty(BrowserRequestGuard.ENABLED_KEY, "false");
+        given(scannerParam.getConfig()).willReturn(config);
+        ScanPolicy scanPolicy = mock(ScanPolicy.class);
+        given(scanPolicy.getPluginFactory()).willReturn(pluginFactory);
+        // When
+        HostProcess unguarded =
+                new HostProcess(hostAndPort, scanner, scannerParam, scanPolicy, ruleConfigParam);
+        // Then
+        assertThat(unguarded.getHttpSender().getBrowserRequestGuard(), is(nullValue()));
+    }
+
+    @Test
+    void shouldKeepScanBrowsersFromUrlsTheContextExcludes() throws Exception {
+        // Given: the context is set after the host process is created, as the scanner does.
+        hostProcess.setContext(clinicContext());
+        BrowserRequestGuard guard = hostProcess.getHttpSender().getBrowserRequestGuard();
+        // When / Then
+        assertThrows(
+                BrowserRequestGuard.RefusedRequestException.class,
+                () -> guard.check(fromBrowser("https://clinic.test/portal/sign-out")));
+        assertThrows(
+                BrowserRequestGuard.RefusedRequestException.class,
+                () -> guard.check(fromBrowser("https://clinic.test/portal/records/../sign-out")));
+        assertDoesNotThrow(() -> guard.check(fromBrowser("https://clinic.test/portal/records")));
+    }
+
+    @Test
+    void shouldLetScanBrowsersLoadUrlsOutsideTheContext() throws Exception {
+        // Given
+        hostProcess.setContext(clinicContext());
+        BrowserRequestGuard guard = hostProcess.getHttpSender().getBrowserRequestGuard();
+        // When / Then
+        assertDoesNotThrow(() -> guard.check(fromBrowser("https://cdn.test/lib/app.min.js")));
+        assertThat(hostProcess.isExcludedForBrowsers("https://cdn.test/lib/app.min.js"), is(false));
+    }
+
+    @Test
+    void shouldKeepScanBrowsersFromTheScansExclusions() throws Exception {
+        // Given: no context, an exclusion of the scan.
+        given(scanner.isInBrowserExcludeList("https://clinic.test/admin/reset")).willReturn(true);
+        BrowserRequestGuard guard = hostProcess.getHttpSender().getBrowserRequestGuard();
+        // When / Then
+        assertThrows(
+                BrowserRequestGuard.RefusedRequestException.class,
+                () -> guard.check(fromBrowser("https://clinic.test/admin/reset")));
+        assertDoesNotThrow(() -> guard.check(fromBrowser("https://clinic.test/admin/")));
+    }
+
+    @Test
+    void shouldCheckTheContextAndTheScansExclusions() {
+        // Given
+        hostProcess.setContext(clinicContext());
+        given(scanner.isInBrowserExcludeList("https://clinic.test/admin/reset")).willReturn(true);
+        // When / Then
+        assertThat(
+                hostProcess.isExcludedForBrowsers("https://clinic.test/portal/sign-out"), is(true));
+        assertThat(hostProcess.isExcludedForBrowsers("https://clinic.test/admin/reset"), is(true));
+        assertThat(hostProcess.isExcludedForBrowsers("https://clinic.test/portal/"), is(false));
+    }
+
+    private static Context clinicContext() {
+        Context context = new Context(null, 1);
+        context.addIncludeInContextRegex("https://clinic\\.test(?:/.*)?");
+        context.addExcludeFromContextRegex("https://clinic\\.test/portal/sign-out(?:[?#].*)?");
+        return context;
+    }
+
+    private static HttpMessage fromBrowser(String url) throws Exception {
+        HttpMessage message = new HttpMessage(new URI(url, true));
+        message.getRequestHeader().setLocalAddress(new InetSocketAddress("127.0.0.1", 41234));
+        return message;
     }
 
     @Test

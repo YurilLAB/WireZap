@@ -246,6 +246,10 @@ class ClinicGateTest(unittest.TestCase):
         self.assertEqual(gate.compare(scan(sign_out_requests=4), varied)[0], [])
         self.assertEqual(gate.compare(scan(sign_out_requests=5), varied)[0],
                          ["requested the excluded sign-out link 5 times (at most 2 recorded)"])
+        # Fewer requests pass and are listed, so the baseline can be raised.
+        self.assertEqual(gate.compare(scan(sign_out_requests=0), varied),
+                         ([], ["requested the excluded sign-out link 0 times (up to 2 recorded)"]))
+        self.assertEqual(gate.compare(scan(sign_out_requests=2), varied), ([], []))
         self.assertEqual(gate.compare(scan(status="incomplete", reason="runner_incomplete"), recorded)[0],
                          ["the scan did not complete (runner_incomplete)"])
         self.assertEqual(gate.compare(scan(detected=["40012 /search q", "2 /contact"], false_positives=[]), recorded),
@@ -286,6 +290,49 @@ class RecordedClinicBaselineTest(unittest.TestCase):
                 self.assertEqual(set(baseline["editions"]["practice"]["detected"]),
                                  {gate_label(key) for key in EXPECTED["practice"]})
                 self.assertFalse(gate.summary(recorded, baseline, rows)[1])
+
+    def test_both_baselines_were_recorded_with_the_scan_browser_guard(self):
+        # Since the guard, no recorded scan requests the excluded sign-out link, so any request to it fails.
+        root = Path(__file__).resolve().parents[1]
+        for browser in ("chrome", "firefox"):
+            with self.subTest(browser=browser):
+                baseline = json.loads((root / f"tests/fixtures/clinic-baseline-{browser}.json").read_text(
+                    encoding="utf-8"))
+                self.assertEqual({edition: recorded["most_sign_out_requests"] for edition, recorded
+                                  in baseline["editions"].items()}, dict.fromkeys(EDITIONS, 0))
+                (rows,) = sorted((root / "docs/benchmarks").glob(f"clinic-editions-{browser}-*.jsonl"))
+                self.assertTrue(all(row["sessions_ended"] == 0 for row in gate.read_rows(rows)))
+
+    def test_the_browser_guard_trial_record(self):
+        # The trial the browser evidence plan reports: one package, guarded scans (the default) and scans
+        # with -config wirezap.ascan.browserExclusions=false.
+        root = Path(__file__).resolve().parents[1]
+        trial = gate.read_rows(root / "docs/benchmarks/clinic-browser-guard-2026-12-10.jsonl")
+        off = ["wirezap.ascan.browserExclusions=false"]
+        self.assertEqual([row["config"] for row in trial].count(off), 6)
+        self.assertEqual([row["config"] for row in trial].count([]), 9)
+        for number, row in enumerate(trial):
+            with self.subTest(scan=number):
+                self.assertEqual(row["status"], "measured")
+                self.assertEqual(row["browser"], "chrome")
+                guarded = row["config"] == []
+                self.assertEqual(row["sign_out_requests"] == 0, guarded)
+                self.assertEqual(row["sessions_ended"], 0 if guarded else 1)
+                if row["edition"] == "practice":
+                    self.assertEqual(set(row["detected"]), {gate_label(key) for key in EXPECTED["practice"]})
+        # The Chrome baseline is the guarded scans that ran one host process.
+        recorded = gate.read_rows(root / "docs/benchmarks/clinic-editions-chrome-2026-12-10.jsonl")
+        single = [row for row in trial if row["config"] == [] and row["origin_requests"] < 2500]
+        self.assertEqual(recorded, single)
+        baseline = json.loads((root / "tests/fixtures/clinic-baseline-chrome.json").read_text(encoding="utf-8"))
+        self.assertEqual({edition: recorded["most_sign_out_requests"] for edition, recorded
+                          in baseline["editions"].items()}, dict.fromkeys(EDITIONS, 0))
+        # Every scan without the guard fails the baseline for requesting the excluded link.
+        for row in trial:
+            if row["config"] == off:
+                regressions = gate.compare(row, baseline["editions"][row["edition"]])[0]
+                self.assertIn(f"requested the excluded sign-out link {row['sign_out_requests']} times "
+                              "(at most 0 recorded)", regressions)
 
 
 def gate_label(key):

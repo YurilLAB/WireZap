@@ -130,8 +130,11 @@ public class ActiveScanController implements ScanController<ActiveScan> {
             List<String> excludeList = new ArrayList<>();
             excludeList.addAll(extension.getExcludeList());
             excludeList.addAll(session.getExcludeFromScanRegexs());
+            List<String> scanExcludes = new ArrayList<>(excludeList);
             excludeList.addAll(session.getGlobalExcludeURLRegexs());
             ascan.setExcludeList(excludeList);
+            // Browsers that the scan rules start, such as PTK's, keep away from these too.
+            ascan.setBrowserExcludeList(scanExcludes);
             ScanPolicy policy = null;
 
             ascan.setId(id);

@@ -15,8 +15,8 @@ recorded scan detected and the false positives any recorded scan reported. A sca
   number of times);
 * scans an edition that seeds a different number of issues than the baseline knew: record a new one.
 
-Issues detected and false positives gone since the baseline pass and are listed, so the baseline can be
-raised with ``--write``. All the rows and the baseline must come from the same browser. The check prints a
+Issues detected, false positives gone and fewer requests to the sign-out link since the baseline pass and
+are listed, so the baseline can be raised with ``--write``. All the rows and the baseline must come from the same browser. The check prints a
 Markdown summary, suitable for a CI job summary, and exits 1 on a regression.
 """
 
@@ -116,6 +116,9 @@ def compare(row, recorded):
                            f"(at most {most} recorded)")
     improvements = [f"detected {case}" for case in sorted(detected - expected - set(recorded["flaky_detections"]))]
     improvements += [f"no longer reported: {label}" for label in sorted(known - false)]
+    if row["sign_out_requests"] < most:
+        improvements.append(f"requested the excluded sign-out link {row['sign_out_requests']} times "
+                            f"(up to {most} recorded)")
     return regressions, improvements
 
 

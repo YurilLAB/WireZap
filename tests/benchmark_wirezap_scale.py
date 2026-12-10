@@ -127,7 +127,10 @@ def sampling(marker, proxy_port, interval=1.0):
     probe = ThreadingHTTPServer(("127.0.0.1", 0), _Probe)
     probe.daemon_threads = True
     target = f"http://127.0.0.1:{probe.server_address[1]}/probe"
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy_port}"}))
+    # Every probe goes through ZAP's proxy. A ProxyHandler for it would still send a loopback target around the
+    # proxy when NO_PROXY lists 127.0.0.1, as many containers do, so the request names the proxy itself, and
+    # an empty ProxyHandler keeps the environment's proxy settings out.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def sample():
         answered = False
@@ -136,8 +139,10 @@ def sampling(marker, proxy_port, interval=1.0):
             if memory:
                 samples["memory_kib"].append(memory)
             started = time.perf_counter()
+            request = urllib.request.Request(target)
+            request.set_proxy(f"127.0.0.1:{proxy_port}", "http")
             try:
-                with opener.open(target, timeout=10) as response:
+                with opener.open(request, timeout=10) as response:
                     response.read()
                 samples["latency_ms"].append(round((time.perf_counter() - started) * 1000, 1))
                 answered = True

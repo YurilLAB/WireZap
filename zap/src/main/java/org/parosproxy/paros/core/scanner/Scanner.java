@@ -128,6 +128,7 @@ public class Scanner implements Runnable {
     private Target target = null;
     private long startTimeMillis = 0;
     private List<Pattern> excludeUrls = null;
+    private volatile List<Pattern> browserExcludeUrls = List.of();
     private boolean justScanInScope = false;
     private boolean scanChildren = true;
     private User user = null;
@@ -504,6 +505,41 @@ public class Scanner implements Runnable {
         } else {
             excludeUrls = new ArrayList<>(0);
         }
+    }
+
+    /**
+     * Sets the URLs, as regular expressions, that the browsers the scan rules start must not
+     * request, besides those the scan's context excludes. Unlike {@link #setExcludeList(List)},
+     * this does not take the global exclusions, which keep URLs out of the history but are still
+     * requested.
+     *
+     * @param urls the regular expressions, might be {@code null}.
+     * @see #isInBrowserExcludeList(String)
+     */
+    public void setBrowserExcludeList(List<String> urls) {
+        List<Pattern> patterns = new ArrayList<>();
+        if (urls != null) {
+            for (String url : urls) {
+                patterns.add(Pattern.compile(url, Pattern.CASE_INSENSITIVE));
+            }
+        }
+        browserExcludeUrls = patterns;
+    }
+
+    /**
+     * Tells whether one of the {@link #setBrowserExcludeList(List) browser exclusions} matches the
+     * given URL. The host processes check the scan's context too.
+     *
+     * @param url the URL.
+     * @return {@code true} if an exclusion matches the URL, {@code false} otherwise.
+     */
+    public boolean isInBrowserExcludeList(String url) {
+        for (Pattern p : browserExcludeUrls) {
+            if (p.matcher(url).matches()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public boolean isInScope(String nodeName) {

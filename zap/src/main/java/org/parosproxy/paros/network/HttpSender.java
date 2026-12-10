@@ -128,6 +128,7 @@ import org.apache.commons.httpclient.HttpMethod;
 import org.apache.commons.httpclient.HttpState;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.zaproxy.zap.network.BrowserRequestGuard;
 import org.zaproxy.zap.network.CrawlResponseReuse;
 import org.zaproxy.zap.network.HttpRedirectionValidator;
 import org.zaproxy.zap.network.HttpRequestConfig;
@@ -236,6 +237,8 @@ public class HttpSender {
     private HttpSenderContext ctx;
 
     private final int initiator;
+
+    private volatile BrowserRequestGuard browserRequestGuard;
 
     /** <strong>Note:</strong> Not part of the public API. */
     public static <T extends HttpSenderContext> void setImpl(HttpSenderImpl<T> impl) {
@@ -541,6 +544,28 @@ public class HttpSender {
     }
 
     /**
+     * Sets the guard that checks the requests that browsers send through a ZAP server that sends
+     * them with this sender, such as a browser an active scan rule starts.
+     *
+     * @param guard the guard, or {@code null} for none.
+     * @see BrowserRequestGuard
+     */
+    public void setBrowserRequestGuard(BrowserRequestGuard guard) {
+        browserRequestGuard = guard;
+    }
+
+    /**
+     * Gets the guard that checks the requests that browsers send through a ZAP server that sends
+     * them with this sender.
+     *
+     * @return the guard, or {@code null} if none.
+     * @see #setBrowserRequestGuard(BrowserRequestGuard)
+     */
+    public BrowserRequestGuard getBrowserRequestGuard() {
+        return browserRequestGuard;
+    }
+
+    /**
      * @return the HTTP client implementation.
      * @deprecated (2.8.0) Do not use, this exposes implementation details which might change
      *     without warning. It will be removed in a following version.
@@ -632,6 +657,10 @@ public class HttpSender {
     @SuppressWarnings("unchecked")
     private void sendImpl(HttpRequestConfig requestConfig, HttpMessage message, Path file)
             throws IOException {
+        BrowserRequestGuard guard = browserRequestGuard;
+        if (guard != null) {
+            guard.check(message);
+        }
         Object outer = IN_SEND.get();
         if (outer == LISTENER_REPLAY) {
             // A listener sends it while told of a reused response. The implementations do not

@@ -103,6 +103,10 @@ class CompareTest(unittest.TestCase):
         once = gate.build_baseline([scan(sign_out_requests=1)])["editions"]["practice"]
         self.assertEqual(len(gate.compare(scan(sign_out_requests=2), once)[0]), 0)
         self.assertEqual(len(gate.compare(scan(sign_out_requests=3), once)[0]), 1)
+        # Fewer than the most recorded is listed as an improvement, never as a regression.
+        self.assertEqual(gate.compare(scan(sign_out_requests=1), self.recorded),
+                         ([], ["requested the excluded sign-out link 1 times (up to 2 recorded)"]))
+        self.assertEqual(gate.compare(scan(sign_out_requests=0), strict), ([], []))
 
     def test_the_least_signed_in_count_is_recorded_and_one_is_enough(self):
         recorded = gate.build_baseline([scan(signed_in_requests=0), scan()])["editions"]["practice"]
@@ -118,7 +122,8 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(gate.compare(scan(signed_in_requests=0), never)[0], [])
 
     def test_reclassified_browser_alerts_are_not_compared(self):
-        self.assertEqual(gate.compare(scan(reclassified=["ptk /status", "ptk /go"]), self.recorded), ([], []))
+        self.assertEqual(gate.compare(scan(reclassified=["ptk /status", "ptk /go"], sign_out_requests=2),
+                                      self.recorded), ([], []))
 
     def test_an_incomplete_scan_regresses_with_its_reason(self):
         self.assertEqual(gate.compare(scan(status="incomplete", runner_stop="timeout"), self.recorded)[0],
@@ -217,23 +222,38 @@ class RecordedBaselineTest(unittest.TestCase):
     BASELINE = Path(__file__).resolve().parent / "fixtures" / "clinic-baseline-chrome.json"
 
     @unittest.skipUnless(BASELINE.exists(), "no Chrome baseline")
-    def test_the_practice_baseline_lists_check_5_on_the_redirect_page(self):
-        """The rule model raises check 5 on practice's /go, and so did every recorded practice scan. The first
-        baseline's scans used the traditional JSON template, which listed check 2's instance under check 5's alert
-        (alertRef 6-5) and so hid it."""
+    def test_the_rule_raises_check_5_on_the_redirect_page_and_the_precision_checks_drop_it(self):
+        """The rule model raises check 5 on practice's /go: the page sends the value on to the home page, which
+        answers 200. Every scan before the alert precision checks reported it (alertRef 6-5); since then WireZap
+        drops a check-5 alert that came through a redirect to the value, so no edition's baseline lists it."""
         from fixture_wirezap_clinic_editions import clinic_site
         from test_wirezap_clinic_edges_seeds import check5
         with clinic_site("practice") as site:
             self.assertEqual(check5(site, "/go", "to"), "go")
         baseline = json.loads(self.BASELINE.read_text(encoding="utf-8"))
-        self.assertIn("6 /go to", baseline["editions"]["practice"]["false_positives"])
+        for edition in ("practice", "patched", "lookalikes"):
+            with self.subTest(edition=edition):
+                self.assertNotIn("6 /go to", baseline["editions"][edition]["false_positives"])
+                # A scan that reports it again regresses.
+                regressions = gate.compare(
+                    {**baseline_scan(baseline, edition), "false_positives":
+                     baseline["editions"][edition]["false_positives"] + ["6 /go to"]},
+                    baseline["editions"][edition])[0]
+                self.assertEqual(regressions, ["new false positive 6 /go to"])
 
-    @unittest.skipUnless(BASELINE.exists(), "no Chrome baseline")
-    def test_patched_and_lookalikes_list_check_5_on_the_redirect_page(self):
-        baseline = json.loads(self.BASELINE.read_text(encoding="utf-8"))
-        for edition in ("patched", "lookalikes"):
-            self.assertIn("6 /go to", baseline["editions"][edition]["false_positives"])
 
+def baseline_scan(baseline, edition):
+    """A scan row that matches an edition's baseline exactly."""
+    recorded = baseline["editions"][edition]
+    categories = {category: {"seeded": values["seeded"], "true_positives": values["seeded"], "false_positives": 0,
+                             "missed": 0, "precision": values["precision"], "recall": values["recall"]}
+                  for category, values in recorded["categories"].items()}
+    return {"record": "detection_clinic", "edition": edition, "browser": baseline["browser"], "status": "measured",
+            "seeded": recorded["seeded"], "negatives": recorded["negatives"], "detected": list(recorded["detected"]),
+            "false_positives": list(recorded["false_positives"]), "reclassified": [],
+            "signed_in_requests": recorded["least_signed_in_requests"],
+            "sign_out_requests": recorded["most_sign_out_requests"], "elapsed_seconds": 240, "origin_requests": 1700,
+            "categories": categories}
 
 if __name__ == "__main__":
     unittest.main()
