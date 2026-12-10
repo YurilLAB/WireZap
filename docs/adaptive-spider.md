@@ -204,6 +204,24 @@ A reference template groups the reference pages by path and parameter names, so 
 
 The previous round's rows, before and after its classifier changes, are in [`benchmarks/real-apps-2026-12-11.jsonl`](benchmarks/real-apps-2026-12-11.jsonl). That round's old build sent 17 forbidden requests across the three applications, including trashing eight WordPress posts.
 
+### Vulnerability detection on DVWA
+
+The crawl matters for what the active scan that follows it can attack. `tests/benchmark_wirezap_dvwa_detection.py` crawls a fresh DVWA with one spider, signed in as admin, and then runs the same active scan as the admin in the same daemon: the default policy, 4 threads per host and a 15-minute cap. Only the crawl differs. To keep the target the same for every run, the logging proxy pins DVWA's security level to `low` and PHPIDS to off on every request, so a crawl that submits the security page cannot change what the scan meets, and the context leaves out the pages that would end or break the session (sign-out, the database reset, the sign-in page, the security page and the CSRF page, whose form changes the admin password). A module counts as found when an alert of its kind is raised on its pages: SQL injection on `sqli`, `sqli_blind` and `brute`, reflected XSS on `xss_r`, persistent or reflected XSS on `xss_s`, OS command injection on `exec`, and path traversal or file inclusion on `fi`. DVWA's other modules (DOM XSS, uploads, CSP, weak session ids, JavaScript, captcha) need a browser or a person and are not graded. The rows, with every alert by name, are in [`benchmarks/dvwa-detection-2026-12-11.jsonl`](benchmarks/dvwa-detection-2026-12-11.jsonl).
+
+| Crawl before the scan | Runs | Crawl requests | Scan requests | Modules found | Missed | Scan hit its cap |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Traditional | 2 | 51, 51 | 5,326, 5,298 | 7 of 7 | none | yes |
+| Adaptive, read and change | 2 | 110, 110 | 6,528, 6,535 | 6 of 7 | brute | yes |
+| Adaptive, read-only (default) | 1 | 96 | 11,963 | 4 of 7 | brute, exec, xss_s | no |
+
+**What the runs show:**
+
+- **With changes allowed, the scan after the Adaptive Spider found 6 of the 7 modules, and the only persistent XSS.** The Adaptive Spider posts the guestbook form once, and the scan then found the stored XSS on the guestbook. The Traditional Spider's scans reported reflected XSS and SQL injection there instead; the guestbook escapes its input for SQL, so that SQL injection is most likely a false positive. The two Adaptive runs gave the same result.
+- **The brute-force module is a sign-in form**, a GET form with a password field. The Adaptive Spider never submits a sign-in form, so the scan never saw its parameters, and missed the SQL injection that the Traditional Spider's crawl exposed. Add the request by hand, or crawl that page with another spider, when a sign-in form itself is in scope.
+- **Read-only gives the scan less to attack.** Command injection (`exec`) and the guestbook are POST forms, which a read-only crawl does not submit, so the scan never attacked them. Use `readAndChange` on a test system when the crawl feeds an active scan.
+- **Each crawl leaves one host node.** Every run's Sites tree held DVWA's host once, as it should since the Sites-tree fix.
+- **The scans after the Traditional and the read-and-change crawls hit the 15-minute cap**, so a longer cap could find more for both. The read-only scan finished in about five minutes, with fewer forms to attack.
+
 ### Two core races behind authenticated scans
 
 Two faults inherited from ZAP affected every authenticated crawl and scan, the Adaptive Spider's included. Both are fixed since 11 December 2026:
