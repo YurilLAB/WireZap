@@ -324,8 +324,19 @@ public class ExtensionForcedUser extends ExtensionAdaptor
 
     private class SessionChangedListenerImpl implements SessionChangedListener {
 
+        /** The session before a change, its id, its forced users and mode: saving keeps them. */
+        private Session before;
+
+        private long beforeId;
+        private Map<Integer, User> beforeUsers = Map.of();
+        private boolean beforeMode;
+
         @Override
         public void sessionAboutToChange(Session session) {
+            before = session != null ? session : Model.getSingleton().getSession();
+            beforeId = before == null ? 0 : before.getSessionId();
+            beforeUsers = new HashMap<>(contextForcedUsersMap);
+            beforeMode = forcedUserModeEnabled;
             contextForcedUsersMap.clear();
             if (hasView()) {
                 contextPanelsMap.clear();
@@ -335,7 +346,25 @@ public class ExtensionForcedUser extends ExtensionAdaptor
 
         @Override
         public void sessionChanged(Session session) {
-            // Nothing to do.
+            // Saving fires the change events too, for the same session: its forced users stay. A
+            // new session, or another opened, starts without those of the one before.
+            if (session != null && session == before && session.getSessionId() == beforeId) {
+                for (Map.Entry<Integer, User> e : beforeUsers.entrySet()) {
+                    if (session.getContext(e.getKey()) != null) {
+                        contextForcedUsersMap.putIfAbsent(e.getKey(), e.getValue());
+                    }
+                }
+                if (hasView()) {
+                    updateForcedUserModeToggleButtonState();
+                    if (beforeMode && !contextForcedUsersMap.isEmpty()) {
+                        setForcedUserModeEnabled(true);
+                    }
+                } else {
+                    forcedUserModeEnabled = beforeMode;
+                }
+            }
+            before = null;
+            beforeUsers = Map.of();
         }
 
         @Override

@@ -25,6 +25,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -102,6 +103,56 @@ class ExtensionForcedUserUnitTest extends WithConfigsTest {
         listener.sessionChanged(mock(Session.class));
         // Then
         assertThat(extensionForcedUser.getForcedUser(1), is(sameInstance(user)));
+    }
+
+    @Test
+    void shouldKeepForcedUsersWhenTheSessionIsSaved() {
+        // Given: saving fires the change events for the same session, with the same id.
+        SessionChangedListener listener = hookAndGetSessionListener();
+        User user = new User(1, "user");
+        extensionForcedUser.setForcedUser(1, user);
+        Session session = session(42L, 1);
+        // When
+        listener.sessionAboutToChange(session);
+        listener.sessionChanged(session);
+        // Then
+        assertThat(extensionForcedUser.getForcedUser(1), is(sameInstance(user)));
+    }
+
+    @Test
+    void shouldDiscardForcedUsersWhenAnotherSessionIsOpened() {
+        // Given
+        SessionChangedListener listener = hookAndGetSessionListener();
+        extensionForcedUser.setForcedUser(1, new User(1, "user"));
+        // When
+        listener.sessionAboutToChange(session(42L, 1));
+        listener.sessionChanged(session(43L, 1));
+        // Then
+        assertThat(extensionForcedUser.getForcedUser(1), is(nullValue()));
+    }
+
+    @Test
+    void shouldDiscardForcedUsersWhenTheSessionOpensAnotherFile() {
+        // Given
+        SessionChangedListener listener = hookAndGetSessionListener();
+        extensionForcedUser.setForcedUser(1, new User(1, "user"));
+        Session session = session(42L, 1);
+        listener.sessionAboutToChange(session);
+        given(session.getSessionId()).willReturn(43L);
+        // When
+        listener.sessionChanged(session);
+        // Then
+        assertThat(extensionForcedUser.getForcedUser(1), is(nullValue()));
+    }
+
+    private static Session session(long id, int... contextIds) {
+        // Lenient: a path that discards the users never asks.
+        Session session = mock(Session.class);
+        lenient().when(session.getSessionId()).thenReturn(id);
+        for (int contextId : contextIds) {
+            lenient().when(session.getContext(contextId)).thenReturn(mock(Context.class));
+        }
+        return session;
     }
 
     private SessionChangedListener hookAndGetSessionListener() {

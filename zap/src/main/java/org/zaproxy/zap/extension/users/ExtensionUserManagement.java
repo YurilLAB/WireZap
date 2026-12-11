@@ -36,6 +36,7 @@ import org.parosproxy.paros.extension.Extension;
 import org.parosproxy.paros.extension.ExtensionAdaptor;
 import org.parosproxy.paros.extension.ExtensionHook;
 import org.parosproxy.paros.extension.SessionChangedListener;
+import org.parosproxy.paros.model.Model;
 import org.parosproxy.paros.model.Session;
 import org.zaproxy.zap.authentication.AuthenticationMethodType;
 import org.zaproxy.zap.control.ExtensionFactory;
@@ -234,8 +235,17 @@ public class ExtensionUserManagement extends ExtensionAdaptor
 
     private class SessionChangedListenerImpl implements SessionChangedListener {
 
+        /** The session before a change, its id and its users: saving it keeps them. */
+        private Session before;
+
+        private long beforeId;
+        private Map<Integer, ContextUserAuthManager> beforeManagers = Map.of();
+
         @Override
         public void sessionAboutToChange(Session session) {
+            before = currentSession(session);
+            beforeId = before == null ? 0 : before.getSessionId();
+            beforeManagers = new HashMap<>(contextManagers);
             contextManagers.clear();
             if (hasView()) {
                 userPanelsMap.clear();
@@ -244,7 +254,17 @@ public class ExtensionUserManagement extends ExtensionAdaptor
 
         @Override
         public void sessionChanged(Session session) {
-            // Nothing to do.
+            // Saving fires the change events too, for the same session: its users stay. A new
+            // session, or another opened, starts without the users of the one before.
+            if (session != null && session == before && session.getSessionId() == beforeId) {
+                for (Map.Entry<Integer, ContextUserAuthManager> e : beforeManagers.entrySet()) {
+                    if (session.getContext(e.getKey()) != null) {
+                        contextManagers.putIfAbsent(e.getKey(), e.getValue());
+                    }
+                }
+            }
+            before = null;
+            beforeManagers = Map.of();
         }
 
         @Override
@@ -256,6 +276,15 @@ public class ExtensionUserManagement extends ExtensionAdaptor
         public void sessionModeChanged(Mode mode) {
             // Nothing to do.
         }
+    }
+
+    /** The session about to change: the one passed, or the model's (core passes none). */
+    private static Session currentSession(Session session) {
+        if (session != null) {
+            return session;
+        }
+        Model model = Model.getSingleton();
+        return model == null ? null : model.getSession();
     }
 
     @Override

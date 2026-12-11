@@ -20,9 +20,12 @@
 package org.zaproxy.zap.extension.users;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
+import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -34,6 +37,7 @@ import org.parosproxy.paros.extension.ExtensionHook;
 import org.parosproxy.paros.extension.SessionChangedListener;
 import org.parosproxy.paros.model.Session;
 import org.zaproxy.zap.WithConfigsTest;
+import org.zaproxy.zap.model.Context;
 import org.zaproxy.zap.users.User;
 import org.zaproxy.zap.utils.I18N;
 
@@ -71,6 +75,96 @@ class ExtensionUserManagementUnitTest extends WithConfigsTest {
         listener.sessionChanged(mock(Session.class));
         // Then
         assertThat(extension.getContextUserAuthManager(CONTEXT_ID).getUsers(), hasSize(1));
+    }
+
+    @Test
+    void shouldKeepUsersWhenTheSessionIsSaved() {
+        // Given: saving fires the change events for the same session, with the same id.
+        SessionChangedListener listener = hookAndGetSessionListener();
+        User user = new User(CONTEXT_ID, "user");
+        extension.getContextUserAuthManager(CONTEXT_ID).addUser(user);
+        Session session = session(42L, CONTEXT_ID);
+        // When
+        listener.sessionAboutToChange(session);
+        listener.sessionChanged(session);
+        // Then
+        assertThat(extension.getContextUserAuthManager(CONTEXT_ID).getUsers(), contains(user));
+    }
+
+    @Test
+    void shouldDiscardUsersWhenAnotherSessionIsOpened() {
+        // Given
+        SessionChangedListener listener = hookAndGetSessionListener();
+        extension.getContextUserAuthManager(CONTEXT_ID).addUser(new User(CONTEXT_ID, "user"));
+        // When
+        listener.sessionAboutToChange(session(42L, CONTEXT_ID));
+        listener.sessionChanged(session(43L, CONTEXT_ID));
+        // Then
+        assertThat(extension.getContextUserAuthManager(CONTEXT_ID).getUsers(), is(empty()));
+    }
+
+    @Test
+    void shouldDiscardUsersWhenTheSessionOpensAnotherFile() {
+        // Given: opening a file keeps the Session object but reads its id from the file.
+        SessionChangedListener listener = hookAndGetSessionListener();
+        extension.getContextUserAuthManager(CONTEXT_ID).addUser(new User(CONTEXT_ID, "user"));
+        Session session = session(42L, CONTEXT_ID);
+        listener.sessionAboutToChange(session);
+        given(session.getSessionId()).willReturn(43L);
+        // When
+        listener.sessionChanged(session);
+        // Then
+        assertThat(extension.getContextUserAuthManager(CONTEXT_ID).getUsers(), is(empty()));
+    }
+
+    @Test
+    void shouldDiscardUsersWhenTheSessionIsDiscarded() {
+        // Given
+        SessionChangedListener listener = hookAndGetSessionListener();
+        extension.getContextUserAuthManager(CONTEXT_ID).addUser(new User(CONTEXT_ID, "user"));
+        // When
+        listener.sessionAboutToChange(session(42L, CONTEXT_ID));
+        listener.sessionChanged(null);
+        // Then
+        assertThat(extension.getContextUserAuthManager(CONTEXT_ID).getUsers(), is(empty()));
+    }
+
+    @Test
+    void shouldNotKeepUsersOfAContextTheSavedSessionNoLongerHas() {
+        // Given
+        SessionChangedListener listener = hookAndGetSessionListener();
+        extension.getContextUserAuthManager(CONTEXT_ID).addUser(new User(CONTEXT_ID, "user"));
+        Session session = session(42L);
+        // When
+        listener.sessionAboutToChange(session);
+        listener.sessionChanged(session);
+        // Then
+        assertThat(extension.getContextUserAuthManager(CONTEXT_ID).getUsers(), is(empty()));
+    }
+
+    @Test
+    void shouldKeepUsersLoadedWhileTheSessionChanged() {
+        // Given
+        SessionChangedListener listener = hookAndGetSessionListener();
+        extension.getContextUserAuthManager(CONTEXT_ID).addUser(new User(CONTEXT_ID, "old"));
+        Session session = session(42L, CONTEXT_ID);
+        listener.sessionAboutToChange(session);
+        User loaded = new User(CONTEXT_ID, "loaded");
+        extension.getContextUserAuthManager(CONTEXT_ID).addUser(loaded);
+        // When
+        listener.sessionChanged(session);
+        // Then
+        assertThat(extension.getContextUserAuthManager(CONTEXT_ID).getUsers(), contains(loaded));
+    }
+
+    private static Session session(long id, int... contextIds) {
+        // Lenient: a path that discards the users never asks.
+        Session session = mock(Session.class);
+        lenient().when(session.getSessionId()).thenReturn(id);
+        for (int contextId : contextIds) {
+            lenient().when(session.getContext(contextId)).thenReturn(mock(Context.class));
+        }
+        return session;
     }
 
     private SessionChangedListener hookAndGetSessionListener() {
