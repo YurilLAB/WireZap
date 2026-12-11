@@ -1059,4 +1059,117 @@ class AdaptiveSpiderReviewUnitTest extends CrawlTestBase {
                         .collect(Collectors.toList()),
                 not(hasItem(containsString("script routes here"))));
     }
+
+    // ------------------------------------------- sampled templates completed at the end
+
+    private static String instanceLinks(String path, String param, int from, int to) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = from; i <= to; i++) {
+            sb.append("<a href=\"")
+                    .append(path)
+                    .append('?')
+                    .append(param)
+                    .append('=')
+                    .append(i)
+                    .append("\">i</a> ");
+        }
+        return sb.toString();
+    }
+
+    @Test
+    void instancesSamplingLeftOutAreSentWhenTheCrawlEndsWithBudgetLeft() {
+        // Twelve posts of one shape on the home page. After three alike, sampling stops the
+        // template; the crawl ends with budget left, so it goes back for the rest, up to the
+        // template cap of 10.
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", instanceLinks("/post", "id", 1, 12)))
+                        .route("site.test/post", r -> page("Post", "<p>a post</p>"));
+        Crawler c = crawl(site, HOST + "/", config());
+        assertThat(site.count("GET http://site.test/post?"), is(10L));
+        assertThat(gaps(c), hasItem(containsString("template cap 10")));
+        assertThat(gaps(c).stream().noneMatch(g -> g.contains("no new shape")), is(true));
+    }
+
+    @Test
+    void theNextPageOfAChainIsNotCompleted() {
+        // Each archive page links the next one, of its own template: a chain, which sampling
+        // stops and the completion leaves alone.
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/archive/1")))
+                        .prefix(
+                                "site.test/archive/",
+                                r -> {
+                                    int n = Integer.parseInt(r.path.substring(9));
+                                    return page("Archive", links("/archive/" + (n + 1)));
+                                });
+        Crawler c = crawl(site, HOST + "/", config().maxDepth(100));
+        assertThat(site.count("GET http://site.test/archive/"), lessThanOrEqualTo(5L));
+        assertThat(gaps(c), hasItem(containsString("no new shape")));
+    }
+
+    @Test
+    void postsListedOnCategoryPagesOfTheSamePathAreCompleted() {
+        // WordPress with plain permalinks: every page is "/" with a query. A category page
+        // (?cat=) lists posts (?p=): other parameters, so the posts are a listing's instances,
+        // not the next page of a chain or a filter added to a filter.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r -> {
+                                    if (r.param("p") != null) {
+                                        return page("Post", "<p>a post</p>");
+                                    }
+                                    if (r.param("cat") != null) {
+                                        int n = Integer.parseInt(r.param("cat")) * 10;
+                                        return page("Category", instanceLinks("/", "p", n, n + 5));
+                                    }
+                                    return page("Home", links("/?cat=1", "/?cat=2", "/?cat=3"));
+                                });
+        crawl(site, HOST + "/", config());
+        long posts =
+                site.requests().stream()
+                        .filter(r -> r.query != null && r.query.startsWith("p="))
+                        .count();
+        // 18 posts, and the template cap of 10 still holds.
+        assertThat(posts, is(10L));
+    }
+
+    @Test
+    void theCompletionSendsAsManyAsTheCrawlDidAndAtLeastItsFloor() {
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r -> page("Home", instanceLinks("/item", "id", 1, 300)))
+                        .route("site.test/item", r -> page("Item", "<p>an item</p>"));
+        Crawler c = crawl(site, HOST + "/", config().templateCap(1000).maxRequests(5000));
+        // The home page and the first items alike, then the floor of 100.
+        long items = site.count("GET http://site.test/item?");
+        assertThat(items, greaterThanOrEqualTo((long) Crawler.COMPLETION_FLOOR));
+        assertThat(items, lessThanOrEqualTo(Crawler.COMPLETION_FLOOR + 10L));
+        assertThat(gaps(c), hasItem(containsString("(completion budget used)")));
+    }
+
+    @Test
+    void theCompletionTakesTemplatesInTurn() {
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                instanceLinks("/a", "id", 1, 150)
+                                                        + instanceLinks("/b", "id", 1, 150)))
+                        .route("site.test/a", r -> page("A", "<p>an a</p>"))
+                        .route("site.test/b", r -> page("B", "<table><tr><td>b</td></tr></table>"));
+        crawl(site, HOST + "/", config().templateCap(1000).maxRequests(5000));
+        long a = site.count("GET http://site.test/a?");
+        long b = site.count("GET http://site.test/b?");
+        assertThat(a + " and " + b, Math.abs(a - b), lessThanOrEqualTo(3L));
+        assertThat(a + b, lessThanOrEqualTo(Crawler.COMPLETION_FLOOR + 12L));
+    }
 }

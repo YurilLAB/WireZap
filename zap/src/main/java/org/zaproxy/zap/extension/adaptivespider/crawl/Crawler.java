@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -330,6 +331,19 @@ public final class Crawler {
          * #HELD_ROUTE_PROBES}).
          */
         final Set<String> probedPrefixes = new HashSet<>();
+
+        /** Each page fetched, by its node: what a lead was found on. */
+        final Map<Long, Page> pages = new HashMap<>();
+
+        /**
+         * Instances sampling left out that a page of another template linked to, oldest first: sent
+         * at the end if the identity has budget left ({@link #completeSampling}), recorded as
+         * unexplored otherwise.
+         */
+        final List<Sampled> sampled = new ArrayList<>();
+
+        /** Requests the completion may still queue; -1 until it starts. */
+        int completionLeft = -1;
 
         CanonicalUrl anchor;
         Shape anchorShape;
@@ -677,8 +691,92 @@ public final class Crawler {
         // Routes held under a prefix are sent once anything there answers. Where nothing else
         // did, a few are tried before the identity ends, if it has budget left: one that answers
         // sends the rest.
-        while (stopReason == null && probeHeldRoutes(ic)) {
+        // Instances of a template that sampling left out, found on a page of another template
+        // (the posts a listing links to, not the next page of a chain), are sent last, while the
+        // identity has budget left.
+        while (stopReason == null && (probeHeldRoutes(ic) || completeSampling(ic))) {
             crawlLoop(ic);
+        }
+    }
+
+    /**
+     * Puts the instances sampling left out back in the frontier, one template at a time in turn, up
+     * to as many requests as the identity's crawl sent before (at least {@link #COMPLETION_FLOOR}).
+     * Those left over are recorded as unexplored when the identity ends.
+     *
+     * @return whether any was put back.
+     */
+    private boolean completeSampling(IdentityCrawl ic) {
+        if (ic.sampled.isEmpty()
+                || ic.aborted
+                || ic.shareSpent
+                || stopRequested
+                || requests.get() >= ic.requestLimit
+                || clock.millis() - startMillis >= ic.deadline) {
+            return false;
+        }
+        if (ic.completionLeft < 0) {
+            ic.completionLeft = Math.max(ic.fetched, COMPLETION_FLOOR);
+        }
+        Map<String, ArrayDeque<Sampled>> byTemplate = new LinkedHashMap<>();
+        for (Sampled sampled : ic.sampled) {
+            byTemplate
+                    .computeIfAbsent(templateKey(ic, sampled.lead()), k -> new ArrayDeque<>())
+                    .add(sampled);
+        }
+        ic.sampled.clear();
+        boolean queued = false;
+        boolean more = true;
+        while (more && ic.completionLeft > 0) {
+            more = false;
+            for (ArrayDeque<Sampled> instances : byTemplate.values()) {
+                Sampled next = instances.poll();
+                if (next == null || ic.completionLeft <= 0) {
+                    continue;
+                }
+                next.lead().completion = true;
+                ic.frontier.putBack(next.lead());
+                ic.completionLeft--;
+                queued = true;
+                more |= !instances.isEmpty();
+            }
+        }
+        for (ArrayDeque<Sampled> instances : byTemplate.values()) {
+            ic.sampled.addAll(instances);
+        }
+        return queued;
+    }
+
+    /**
+     * Whether a page of another kind linked to the lead: another template, and either another path
+     * or other query parameters ({@code /?p=12} on {@code /?cat=3}). The next page of a chain
+     * ({@code ?month=}, {@code ?page=}) and a filter added to a filter ({@code ?colour=red&size=s}
+     * on {@code ?colour=red}) are not.
+     */
+    private boolean sibling(IdentityCrawl ic, Lead lead) {
+        Page found = ic.pages.get(lead.parentId);
+        if (lead.isForm() || found == null || found.template().equals(templateKey(ic, lead))) {
+            return false;
+        }
+        String family = familyKey(lead);
+        return family == null
+                || !family.equals(found.family())
+                || Collections.disjoint(paramNames(lead.url), found.params());
+    }
+
+    /**
+     * Records a lead a template or path cap left out: kept for the completion when a page of
+     * another template linked to it, unexplored otherwise (the next page of a chain, a form).
+     */
+    private void sampledOut(IdentityCrawl ic, Lead lead, String reason, String gapTarget) {
+        if (sibling(ic, lead) && ic.sampled.size() < MAX_SAMPLED) {
+            ic.sampled.add(new Sampled(lead, reason, gapTarget));
+            return;
+        }
+        if (gapTarget == null) {
+            unexplored(ic, lead, reason, "cap");
+        } else {
+            unexplored(ic, lead, reason, "cap", gapTarget);
         }
     }
 
@@ -971,12 +1069,17 @@ public final class Crawler {
             int inBatch = perTemplate.getOrDefault(tKey, 0);
             String fKey = null;
             if (!lead.urgent) {
+                // A completion lead was left out by a stop that guesses (no new shape); the
+                // template caps still bound it.
+                boolean sampling = !lead.completion;
                 TemplateLearner.Stats st = ic.learner.stats(lead.method, lead.url, body);
                 int groupSize = ic.learner.groupSize(lead.method, lead.url, body);
                 int groupCap = config.getTemplateCap() * 3;
                 if (inBatch > 0
                         && (st.fetched() + inBatch >= config.getTemplateCap()
-                                || st.noNewShapeRun() + inBatch >= config.getNoNewShapeStop()
+                                || (sampling
+                                        && st.noNewShapeRun() + inBatch
+                                                >= config.getNoNewShapeStop())
                                 || groupSize + inBatch >= groupCap)) {
                     // Instances already in this batch may reach a cap: decide after they return.
                     heldBack.add(lead);
@@ -987,13 +1090,13 @@ public final class Crawler {
                     unexplored(ic, lead, "template cap " + config.getTemplateCap(), "cap");
                     continue;
                 }
-                if (st.noNewShapeRun() >= config.getNoNewShapeStop()) {
+                if (sampling && st.noNewShapeRun() >= config.getNoNewShapeStop()) {
                     leftAtCap(lead);
-                    unexplored(
+                    sampledOut(
                             ic,
                             lead,
                             "no new shape in " + config.getNoNewShapeStop() + " in a row",
-                            "cap");
+                            null);
                     continue;
                 }
                 if (groupSize >= groupCap) {
@@ -1001,7 +1104,7 @@ public final class Crawler {
                     continue;
                 }
                 fKey = familyKey(lead);
-                if (fKey != null) {
+                if (fKey != null && sampling) {
                     PathFamily fam = ic.families.get(fKey);
                     int inFamily = perFamily.getOrDefault(fKey, 0);
                     int budget = config.getTemplateCap() * 3;
@@ -1014,22 +1117,20 @@ public final class Crawler {
                             continue;
                         }
                         if (fam.fetched >= budget) {
-                            unexplored(
+                            sampledOut(
                                     ic,
                                     lead,
                                     "path budget " + budget + " for all query combinations",
-                                    "cap",
                                     fKey);
                             continue;
                         }
                         if (fam.noNovelty >= config.getNoNewShapeStop()) {
-                            unexplored(
+                            sampledOut(
                                     ic,
                                     lead,
                                     "no new shape or link on the path in "
                                             + config.getNoNewShapeStop()
                                             + " query combinations",
-                                    "cap",
                                     fKey);
                             continue;
                         }
@@ -3669,13 +3770,15 @@ public final class Crawler {
             String reason) {
         long id = evidence.nextId();
         ic.lastNodeId = id;
+        String pageTemplate = template == null ? templateKey(ic, lead) : template;
+        ic.pages.put(id, new Page(pageTemplate, familyKey(lead), paramNames(lead.url)));
         evidence.addNode(
                 new Evidence.Node(
                         id,
                         ic.name(),
                         lead.method,
                         lead.url.getRequestUrl(),
-                        template == null ? templateKey(ic, lead) : template,
+                        pageTemplate,
                         f.msg == null ? 0 : f.msg.getResponseHeader().getStatusCode(),
                         shape == null ? "" : shape.getId(),
                         f.historyId,
@@ -4077,6 +4180,29 @@ public final class Crawler {
     static final int HELD_ROUTE_PROBES = 2;
 
     /**
+     * The completion of sampled templates may queue as many requests as the identity's crawl sent
+     * before it, and at least this many.
+     */
+    static final int COMPLETION_FLOOR = 100;
+
+    /** At most this many sampled instances are kept for the completion per identity. */
+    static final int MAX_SAMPLED = 20_000;
+
+    /** An instance sampling left out, with the cap that left it out. */
+    private record Sampled(Lead lead, String reason, String gapTarget) {}
+
+    /** A page fetched: its template, its path family and its query parameter names. */
+    private record Page(String template, String family, Set<String> params) {}
+
+    private static Set<String> paramNames(CanonicalUrl url) {
+        Set<String> names = new HashSet<>();
+        for (CanonicalUrl.Param p : url.getParams()) {
+            names.add(p.name());
+        }
+        return names;
+    }
+
+    /**
      * The prefix of a route: its origin and first two path segments ({@code /wp/v2/}), or {@code
      * null} for a route with fewer (a one-segment prefix such as /api/ is too broad to give up) and
      * for a file name with an extension.
@@ -4169,6 +4295,16 @@ public final class Crawler {
                         || fam.noNovelty >= config.getNoNewShapeStop());
     }
 
+    private void sampledOutLast(IdentityCrawl ic, Sampled sampled) {
+        String reason =
+                sampled.reason() + (ic.completionLeft == 0 ? " (completion budget used)" : "");
+        if (sampled.gapTarget() == null) {
+            unexplored(ic, sampled.lead(), reason, "cap");
+        } else {
+            unexplored(ic, sampled.lead(), reason, "cap", sampled.gapTarget());
+        }
+    }
+
     private void drainUnexplored(IdentityCrawl ic) {
         for (Map.Entry<String, List<Lead>> held : ic.heldScriptRoutes.entrySet()) {
             gap(
@@ -4189,6 +4325,10 @@ public final class Crawler {
             }
         }
         ic.heldScriptRoutes.clear();
+        for (Sampled sampled : ic.sampled) {
+            sampledOutLast(ic, sampled);
+        }
+        ic.sampled.clear();
         List<Lead> left = ic.frontier.drain();
         if (left.isEmpty()) {
             return;

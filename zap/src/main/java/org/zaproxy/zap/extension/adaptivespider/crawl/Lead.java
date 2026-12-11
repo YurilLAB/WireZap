@@ -152,6 +152,12 @@ final class Lead {
     /** A held script route tried at the end of the identity's crawl: not held again. */
     boolean heldProbe;
 
+    /**
+     * An instance sampling left out, sent when the identity's crawl ended with budget left: the
+     * template caps do not apply to it again.
+     */
+    boolean completion;
+
     Lead copyForRetry() {
         Lead l =
                 new Lead(
@@ -172,6 +178,7 @@ final class Lead {
         l.throttleRetries = throttleRetries;
         l.timeoutRetries = timeoutRetries;
         l.heldProbe = heldProbe;
+        l.completion = completion;
         l.redirectHops = redirectHops;
         l.tieBreak = tieBreak;
         l.heldPage = heldPage;

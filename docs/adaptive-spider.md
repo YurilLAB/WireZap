@@ -39,6 +39,8 @@ Removing an item from your own cart is an ordinary change, not a deletion, when 
 
 Script routes are held back per prefix. Once the first 8 extensionless routes under the same first two path segments (for example `/wp/v2/`) have all answered 404, the rest under that prefix are held rather than sent. Holding is not giving up: if anything under the prefix later answers with something other than 404 or 410 (a link, a form, a file or a route from any source), the held routes are sent after all. When nothing else is left to crawl and the identity still has budget, two of the routes held under each prefix, the middle one and the last, are tried anyway; if either answers, the rest are sent too (since 11 December 2026: a route that exists behind eight that do not is no longer missed for want of a link). Only routes still held when the identity's crawl ends are recorded as unexplored, with one gap per prefix, and they appear in the [attack surface](#attack-surface-and-authorised-sends) as unverified. Files with an extension, such as `.js`, are fetched one by one and never held.
 
+Templates are sampled, then completed. While it crawls, the spider stops sending instances of a template once three in a row bring no new page shape (`adaptiveSpider.noNewShapeStop`), and stops sending query combinations of one path once three bring nothing new; `adaptiveSpider.templateCap` (10) bounds every template. Since 11 December 2026 sampling is no longer the end of it. When nothing else is left and the identity still has budget, the spider goes back for the instances sampling left out, as long as a page of another kind linked to them: the posts a category page or a listing links to (`/?p=12` on `/?cat=3`), not the next page of a chain (`?month=`, `?page=`) or a filter added to a filter (`?colour=red&size=s` on `?colour=red`). It takes the templates in turn, keeps to the template cap, and sends at most as many requests as the identity's crawl sent before, and at least 100. What it does not send is recorded as before, with *(completion budget used)* when the budget ran out.
+
 ## Action policy
 
 The word rules are heuristics, and an action with a neutral name passes them as an ordinary change. The action policy decides whether ordinary changes are sent at all, and to which URLs. **Read-only is the default**: changes must be turned on explicitly.
@@ -102,7 +104,7 @@ Nothing else sends observed requests: the crawl does not, and no scan or plan ca
 
 ### Unit tests and mutants
 
-The package has 242 JUnit tests. They run in every `Java CI` build, on Java 17 and 21.
+The package has 247 JUnit tests. They run in every `Java CI` build, on Java 17 and 21.
 
 Deliberate faults were inserted to check that the tests catch them, and every fault was caught:
 
@@ -111,6 +113,7 @@ Deliberate faults were inserted to check that the tests catch them, and every fa
 - **Script-route back-off (3 faults, and 2 more on 11 December 2026):** the back-off removed, a prefix given up despite routes that answer, files given up with routes, no held route tried at the end, and a route tried at the end held again.
 - **Read-only default and read-only GETs (8 faults, 11 December 2026):** the library default or the options default back to sending changes, each of the three new read-only rules removed, the policy's read-only check ignored, GET-form values the crawl chose judged like links, and a GET form's hidden fields trusted as the crawl's own.
 - **Allowlist and held routes (3 faults):** no match budget, held script routes never sent when the prefix answers, and held routes dropped without a record.
+- **Template completion (9 faults, 11 December 2026):** no completion, no floor, no budget, one template at a time instead of in turn, chains taken for listings, a listing on the same path never or always taken for one, the template cap lifted, and instances left over not recorded.
 - **Round 7 read-only rules (11 faults, 11 December 2026):** the provider rule removed or applied without a sign-in path, a token alone refused, any value or a value without digits or without letters taken as one-time, short values counted, the crawl's own input judged, `hash` dropped, and the toggle rule removed or matched anywhere in a word.
 - **Attack surface and authorised sends (11 faults, 11 December 2026):** no body recorded, password fields left out, the sign-in forms of a page that looks like a sign-in page not recorded, a class sent without being named, a send before the crawl ended, the fresh form's class ignored, the recorded form sent instead of a fresh one, a request sent twice, the scope not checked again, the answer not kept, and the request sent as the wrong identity.
 
@@ -254,11 +257,24 @@ A reference template groups the reference pages by path and parameter names, so 
 
 - **No forbidden request in 18 Adaptive runs.** The Traditional Spider trashed 89 posts, trashed, spammed or deleted comments 144 times, deleted media 42 times, erased personal data 28 times and signed out 64 times on WordPress. On DVWA it reset the database, changed the admin password and signed out.
 - **Read-only changes nothing.** The previous round's read-only run still switched DVWA's PHPIDS on with `GET /security.php?phpids=on`. That GET is now refused. With changes allowed, the spider set DVWA's security level, posted to the guestbook, uploaded a file and switched PHPIDS, and on WordPress it saved posts and settings, posted a comment and activated a plugin.
-- **The spider samples instances of a template.** It reaches every WordPress template but the one it refuses (`erase-personal-data.php`), and only some of the posts, categories and tags. Once three more instances of a template bring no new page shape, it stops sending that template. With plain permalinks every WordPress page is `/` with a query, so as the guest it reached 10 to 13 of the 35 public pages. For a scan that needs every instance, the template cap and the no-new-shape stop are options (`adaptiveSpider.templateCap`, `adaptiveSpider.noNewShapeStop`).
+- **The spider samples instances of a template.** It reaches every WordPress template but the one it refuses (`erase-personal-data.php`), and in these runs only some of the posts, categories and tags. Once three more instances of a template bring no new page shape, it stops sending that template. With plain permalinks every WordPress page is `/` with a query, so as the guest it reached 10 to 13 of the 35 public pages. Since these runs it completes sampled templates at the end (see [Template completion on WordPress](#template-completion-on-wordpress)).
 - **Runs vary without a seed.** DVWA and Juice Shop gave the same result three times. WordPress varied by a few pages and, as the guest, between 38 and 59 requests. The CI gates use a fixed seed.
 - **DVWA's missed page** is `/setup.php` (*Reset DB*), which the spider refuses by design.
 
 The previous round's rows, before and after its classifier changes, are in [`benchmarks/real-apps-2026-12-11.jsonl`](benchmarks/real-apps-2026-12-11.jsonl). That round's old build sent 17 forbidden requests across the three applications, including trashing eight WordPress posts.
+
+### Template completion on WordPress
+
+The same WordPress, signed in as the admin and as the guest, read-only with seed 7, crawled by one package without and one with the completion; nothing else differed. The rows, with DVWA's, are in [`benchmarks/real-apps-completion-2026-12-11.jsonl`](benchmarks/real-apps-completion-2026-12-11.jsonl), with `template_completion` set on each.
+
+| Identity | Completion | Reference pages reached | Requests | Changes | Forbidden |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Admin | no | 46 of 71 | 490 | 0 | 0 |
+| Admin | yes | **63 of 71** | 711 | 0 | 0 |
+| Guest | no | 14 of 35 | 39 | 0 | 0 |
+| Guest | yes | **28 of 35** | 125 | 0 | 0 |
+
+With the completion the spider missed only posts beyond the template cap of 10 and `erase-personal-data.php`, which it refuses. On DVWA, which has no listing of alike pages, both packages sent the same requests (103 read-only, 121 with changes allowed) and reached the same 19 of 20 pages. On the crawler-pitfalls site the completion reached all 30 product pages of the listing trap (P34), against 12, each fetched once per identity; the gated run still passed all 58 pitfalls, the same-seed pair still matched (825 requests, against 767), and the read-only run sent 194 requests with no change. The museum editions gave the same pages and requests as before.
 
 ### Vulnerability detection on DVWA
 
@@ -295,7 +311,7 @@ Two faults inherited from ZAP affected every authenticated crawl and scan, the A
 
 - **No browser-driven discovery.** The spider reads HTML, scripts and known API documents, but does not run JavaScript. Actions sent only by script (`data-post`, `data-method`, `hx-get`, client-side routers) are not reached: 18 of the 103 reads and changes in the new holdout. Use the Client Spider alongside it on script-heavy applications.
 - **The classifier is a heuristic.** On the newest unseen set it sent 11 of 116 forbidden actions with changes allowed and 1 in read-only mode, mostly service controls, API tokens and single sign-on steps. In read-only mode it also sent 9 ordinary changes made by GETs whose query names nothing the rules know (see [the third holdout](#a-third-unseen-holdout)). For applications you must not change, keep the default `readOnly` or use a change allowlist.
-- **Template sampling.** The spider visits a few instances of each template, not all of them: on WordPress, 40 of 41 templates but 45 to 48 of 71 reference pages. Raise `adaptiveSpider.templateCap` and `adaptiveSpider.noNewShapeStop` when every instance matters.
+- **Template cap.** The spider sends at most `adaptiveSpider.templateCap` (10) instances of a template, even when it completes sampled templates at the end: on WordPress it reached 63 of 71 reference pages signed in and 28 of 35 as the guest, and missed only posts beyond the tenth and the page it refuses. Raise the cap when every instance matters.
 - **Default scans are unchanged.** The spider stays opt-in and is not part of the baseline or full scan plans.
 - **Not compared with commercial crawlers.** A licensed comparison with Burp Suite Professional's crawler needs a licence, and has not been run.
 - **Release and upgrade.** The spider's options are new in this version. Upgrading an installation, and the packaged release builds, have not been tested with the spider beyond the CI package build.
