@@ -453,6 +453,34 @@ class NegativeControlTest(unittest.TestCase):
         bad = [replace(x, path="/logout", target="/logout") if x.receipt in ("r1", "r3") else x for x in resent]
         self.assertEqual(verdicts(grade(bad))["P8"], "fail")
 
+    def test_a_window_resent_after_a_mid_chain_sign_in_is_not_a_longer_chain(self):
+        # The session expires inside the long redirect chain: the spider signs in and resends the hops it sent
+        # since its last session check, a few arrivals before the sign-in and a few after it.
+        site, arrivals, _, _, _ = CarefulCrawl.get()
+        last = arrivals[-1]
+        def at(i, **kw):
+            return replace(last, seq=last.seq + i, receipt=f"q{i}", **kw)
+        def hop(i, n, session):
+            return at(i, who="customer", session=session, path=f"/long/{n}", target=f"/long/{n}", status=302)
+        def other(i, path):
+            return at(i, who="customer", session="expired", path=path, target=path, status=200)
+        chain = [hop(i, n, "valid") for i, n in enumerate(range(0, 11), start=1)]
+        replay = [hop(12, 11, "expired"), other(13, "/calendar"), other(14, "/"), other(15, "/signin"),
+                  at(16, who="guest", session="none", method="POST", path="/signin", target="/signin",
+                     note="signin:customer"),
+                  at(17, who="customer", session="valid", path="/", target="/"),
+                  hop(18, 10, "valid"), hop(19, 11, "valid")]
+        # Without the customer's earlier hops in the careful crawl, the chain is this one alone.
+        base = [a for a in arrivals if not (a.who == "customer" and a.path.startswith("/long/"))]
+        self.assertNotEqual(verdicts(grade(base + chain + replay))["X5"], "fail")
+        self.assertEqual(bench.resent_after_sign_in(base + chain + replay) & {"q11", "q12"}, {"q11", "q12"})
+        # Resent long after the sign-in, the same hops are a second visit.
+        late = [replace(x, seq=x.seq + 40) if x.receipt in ("q18", "q19") else x for x in replay]
+        filler = [other(20 + k, f"/filler/{k}") for k in range(bench.RESEND_AFTER)]
+        late_run = base + chain + [x for x in late if x.receipt not in ("q18", "q19")] + filler + [
+            x for x in late if x.receipt in ("q18", "q19")]
+        self.assertFalse(bench.resent_after_sign_in(late_run) & {"q11", "q12"})
+
     def test_a_form_skipped_for_one_button_may_be_sent_with_another(self):
         site, arrivals, views, _, _ = CarefulCrawl.get()
         views = copy.deepcopy(views)

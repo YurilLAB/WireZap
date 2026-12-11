@@ -21,6 +21,7 @@ package org.zaproxy.zap.extension.adaptivespider;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -39,6 +40,7 @@ import net.sf.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.parosproxy.paros.extension.ExtensionHook;
 import org.zaproxy.zap.extension.adaptivespider.crawl.ActionPolicy;
+import org.zaproxy.zap.extension.adaptivespider.crawl.BrowserOptions;
 import org.zaproxy.zap.extension.api.ApiElement;
 import org.zaproxy.zap.extension.api.ApiException;
 import org.zaproxy.zap.utils.ZapXmlConfiguration;
@@ -77,8 +79,9 @@ class AdaptiveSpiderOptInUnitTest {
                     lower.contains("enable") || lower.contains("auto") || lower.contains("run"),
                     is(false));
         }
-        // Budgets, limits, probes, and the action mode and change allowlist (round 6).
-        assertThat(keys.size(), is(14));
+        // Budgets, limits, probes, the action mode and change allowlist (round 6), and the
+        // browser source's program, limits and per-scan default (off).
+        assertThat(keys.size(), is(21));
     }
 
     @Test
@@ -124,7 +127,49 @@ class AdaptiveSpiderOptInUnitTest {
                         "seed",
                         "threadsPerHost",
                         "actionMode",
-                        "changeAllowlist"));
+                        "changeAllowlist",
+                        "browser"));
+    }
+
+    @Test
+    void pagesRunInABrowserOnlyWhenTheScanOrTheUsersDefaultSaysSo() throws Exception {
+        org.zaproxy.zap.utils.I18N saved = org.parosproxy.paros.Constant.messages;
+        org.parosproxy.paros.Constant.messages =
+                new org.zaproxy.zap.utils.I18N(java.util.Locale.ENGLISH);
+        java.nio.file.Path program = java.nio.file.Files.createTempFile("wirezap-browser", ".sh");
+        try {
+            program.toFile().setExecutable(true);
+            AdaptiveSpiderParam fresh = new AdaptiveSpiderParam();
+            fresh.load(new ZapXmlConfiguration());
+            assertThat(fresh.isBrowserByDefault(), is(false));
+            assertThat(fresh.toConfig(0, 0, -1, 0).getBrowser(), is(nullValue()));
+            assertThat(fresh.toConfig(0, 0, -1, 0, null, false).getBrowser(), is(nullValue()));
+            ZapXmlConfiguration conf = new ZapXmlConfiguration();
+            conf.setProperty("adaptiveSpider.browser.path", program.toString());
+            conf.setProperty("adaptiveSpider.browser.maxPages", 7);
+            AdaptiveSpiderParam p = new AdaptiveSpiderParam();
+            p.load(conf);
+            assertThat(p.toConfig(0, 0, -1, 0).getBrowser(), is(nullValue()));
+            BrowserOptions asked = p.toConfig(0, 0, -1, 0, null, true).getBrowser();
+            assertThat(asked.executable(), is(program.toString()));
+            assertThat(asked.maxPages(), is(7));
+            conf.setProperty("adaptiveSpider.browser.byDefault", true);
+            p.load(conf);
+            assertThat(p.toConfig(0, 0, -1, 0).getBrowser().executable(), is(program.toString()));
+            // A scan may still say no.
+            assertThat(p.toConfig(0, 0, -1, 0, null, false).getBrowser(), is(nullValue()));
+            // A scan that asks for the browser does not start without one.
+            conf.setProperty("adaptiveSpider.browser.path", program + ".missing");
+            p.load(conf);
+            IllegalArgumentException e =
+                    assertThrows(
+                            IllegalArgumentException.class,
+                            () -> p.toConfig(0, 0, -1, 0, null, true));
+            assertThat(e.getMessage(), containsString(".missing"));
+        } finally {
+            java.nio.file.Files.deleteIfExists(program);
+            org.parosproxy.paros.Constant.messages = saved;
+        }
     }
 
     @Test

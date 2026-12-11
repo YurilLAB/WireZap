@@ -38,6 +38,7 @@ import org.zaproxy.zap.users.User;
  * @param seed the seed, or {@code null} for a random one.
  * @param threadsPerHost requests in flight per host (below 1: default).
  * @param actionPolicy whether and where changes are sent, or {@code null} for the options' default.
+ * @param browser whether pages are run in a browser, or {@code null} for the options' default.
  */
 public record ScanRequest(
         String url,
@@ -49,4 +50,32 @@ public record ScanRequest(
         int depth,
         Long seed,
         int threadsPerHost,
-        ActionPolicy actionPolicy) {}
+        ActionPolicy actionPolicy,
+        Boolean browser) {
+
+    /** A request that leaves the browser source to the options. */
+    public ScanRequest(
+            String url,
+            Context context,
+            List<User> users,
+            boolean guest,
+            int minutes,
+            int requests,
+            int depth,
+            Long seed,
+            int threadsPerHost,
+            ActionPolicy actionPolicy) {
+        this(
+                url,
+                context,
+                users,
+                guest,
+                minutes,
+                requests,
+                depth,
+                seed,
+                threadsPerHost,
+                actionPolicy,
+                null);
+    }
+}

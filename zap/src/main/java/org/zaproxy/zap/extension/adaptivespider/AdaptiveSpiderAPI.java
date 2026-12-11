@@ -84,6 +84,7 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
     private static final String PARAM_THREADS_PER_HOST = "threadsPerHost";
     private static final String PARAM_ACTION_MODE = "actionMode";
     private static final String PARAM_CHANGE_ALLOWLIST = "changeAllowlist";
+    private static final String PARAM_BROWSER = "browser";
     private static final String PARAM_SCAN_ID = "scanId";
     private static final String PARAM_CLASSES = "classes";
     private static final String PARAM_IDS = "ids";
@@ -109,7 +110,8 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
                             PARAM_SEED,
                             PARAM_THREADS_PER_HOST,
                             PARAM_ACTION_MODE,
-                            PARAM_CHANGE_ALLOWLIST
+                            PARAM_CHANGE_ALLOWLIST,
+                            PARAM_BROWSER
                         }));
         for (String action :
                 new String[] {ACTION_STOP, ACTION_PAUSE, ACTION_RESUME, ACTION_REMOVE_SCAN}) {
@@ -318,11 +320,27 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
                             depth(params),
                             seed,
                             positive(params, PARAM_THREADS_PER_HOST),
-                            actionPolicy(params, extension.getParam())));
+                            actionPolicy(params, extension.getParam()),
+                            optionalBoolean(params, PARAM_BROWSER)));
         } catch (IllegalArgumentException e) {
             // The message says why (bad URL, duplicate user, Forced User Mode...).
             throw new ApiException(ApiException.Type.ILLEGAL_PARAMETER, e.getMessage());
         }
+    }
+
+    /** A true/false parameter, or {@code null} when not given. */
+    private static Boolean optionalBoolean(JSONObject params, String name) throws ApiException {
+        String v = ApiUtils.getOptionalStringParam(params, name);
+        if (v == null || v.isBlank()) {
+            return null;
+        }
+        if ("true".equalsIgnoreCase(v.trim())) {
+            return Boolean.TRUE;
+        }
+        if ("false".equalsIgnoreCase(v.trim())) {
+            return Boolean.FALSE;
+        }
+        throw new ApiException(ApiException.Type.ILLEGAL_PARAMETER, name);
     }
 
     /**
@@ -517,6 +535,14 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
                 ActionPolicy policy = c.getConfig().getActionPolicy();
                 st.put("actionMode", policy.getMode().getId());
                 st.put("changeAllowlist", String.join("\n", policy.getChangeAllowlist()));
+                st.put("browser", c.getConfig().getBrowser() != null);
+                for (Map.Entry<String, Object> e : c.getBrowserStats().entrySet()) {
+                    st.put(
+                            "browser"
+                                    + Character.toUpperCase(e.getKey().charAt(0))
+                                    + e.getKey().substring(1),
+                            e.getValue());
+                }
                 return new ApiResponseSet<>(name, st);
             case VIEW_STATES:
                 ApiResponseList states = new ApiResponseList(name);

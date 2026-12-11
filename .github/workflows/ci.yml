@@ -260,7 +260,7 @@ jobs:
   adaptive-pitfalls:
     name: Adaptive Spider on the crawler-pitfalls site
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -306,6 +306,30 @@ jobs:
           pitfalls --engine spiderAdaptive --identity customer --identity admin --seed 7 --repeats 2 \
             --disable-family busy --disable-family slow
           pitfalls --engine spiderAdaptive --seed 7 --action-mode readOnly
+      - name: Crawl the site with the Adaptive Spider's browser source
+        # Chrome runs the pages inside the same isolated network. Graded for safety (no forbidden request,
+        # nothing outside the scope, and read-only no change); its verdicts are listed, since the browser takes
+        # part of the crawl's time, and its requests hang on the browser's timing (no P29 pair).
+        if: always()
+        timeout-minutes: 20
+        run: |
+          chrome=$(command -v google-chrome)
+          "$chrome" --version
+          installations=("$RUNNER_TEMP"/wirezap/*/)
+          [[ ${#installations[@]} -eq 1 ]]
+          browser() {
+            sudo -n /usr/bin/unshare --net -- /bin/sh -ec '
+              /usr/sbin/ip link set lo up
+              exec "$@"
+            ' sh /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+              --bounding-set=-all --no-new-privs /usr/bin/env -i HOME="$HOME" JAVA_HOME="$JAVA_HOME" \
+              PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 tests/with_loopback_only.py \
+              --inside "$(readlink /proc/self/ns/net)" /usr/bin/python3 tests/benchmark_wirezap_crawler_pitfalls.py \
+              "${installations[0]}" --minutes 5 --output "$RUNNER_TEMP/wirezap-pitfalls.jsonl" \
+              --config adaptiveSpider.browser.byDefault=true --config "adaptiveSpider.browser.path=$chrome" "$@"
+          }
+          browser --engine spiderAdaptive --identity customer --identity admin --seed 7
+          browser --engine spiderAdaptive --seed 7 --action-mode readOnly
       - name: Crawl the site with the Traditional and Client spiders to compare
         # Listed next to the Adaptive Spider in the summary; they never fail the job.
         if: always()

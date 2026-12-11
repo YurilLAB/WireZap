@@ -48,6 +48,9 @@ final class FixtureSite implements TestHttpSender.HttpMessageHandler {
         final String user;
         final String body;
 
+        /** The request headers, names in lower case. */
+        final Map<String, String> headers = new LinkedHashMap<>();
+
         Request(
                 String method,
                 String host,
@@ -191,6 +194,9 @@ final class FixtureSite implements TestHttpSender.HttpMessageHandler {
         }
         String user = userOf(msg.getRequestHeader().getHeader("Cookie"));
         Request req = new Request(method, host, path, query, params, user, body);
+        for (org.parosproxy.paros.network.HttpHeaderField h : msg.getRequestHeader().getHeaders()) {
+            req.headers.put(h.getName().toLowerCase(java.util.Locale.ROOT), h.getValue());
+        }
         arrivals.add(method + " " + "http://" + host + path + (query == null ? "" : "?" + query));
         requests.add(req);
         int now = inFlight.incrementAndGet();

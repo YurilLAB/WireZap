@@ -1,0 +1,1308 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.adaptivespider.crawl;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+/**
+ * Runs fetched pages in a headless Chromium and reports what they show once their scripts ran:
+ * links and forms the scripts built, history routes, requests the scripts made, and what clicking
+ * their controls and opening their client-side routes adds.
+ *
+ * <p>The browser sends nothing itself. Each page is loaded from the answer the crawl already
+ * fetched; every request the page makes after that is paused and handed to the crawl ({@link
+ * DiscoverySource.Sink#request}), which answers a read it may send and records anything else as
+ * attack surface. A navigation away from the page is reported as a link and cancelled, so the page
+ * stays. Images, fonts, styles and beacons are refused without a request. Anything the source does
+ * not see (a WebSocket, the browser's own traffic) goes to a proxy that refuses it ({@link
+ * CdpBrowser}).
+ *
+ * <p>Each identity gets its own browser context (cookies, storage), and pages are sampled: at most
+ * {@link BrowserOptions#pagesPerTemplate()} per template and {@link BrowserOptions#maxPages()} per
+ * identity. Called on the crawl's thread only.
+ */
+final class BrowserSource implements DiscoverySource, AutoCloseable {
+
+    private static final Logger LOGGER = LogManager.getLogger(BrowserSource.class);
+
+    /** Starts the browser (tests may start it differently). */
+    interface Launcher {
+        CdpBrowser launch() throws IOException;
+    }
+
+    static final long COMMAND_MILLIS = 15_000;
+    static final long START_MILLIS = 30_000;
+
+    /** A page has settled when no request was paused for this long. */
+    static final long QUIET_MILLIS = 200;
+
+    /** The most a page may take to load before its links are read. */
+    static final long LOAD_MILLIS = 8_000;
+
+    /** The most one click, change or route may take to settle. */
+    static final long EVENT_SETTLE_MILLIS = 1_500;
+
+    /** Answers larger than this are refused to the page (the crawl still has them). */
+    static final int MAX_ANSWER_BYTES = 16 * 1024 * 1024;
+
+    /** The rendered document read per collection. */
+    static final int MAX_RENDERED_CHARS = 4 * 1024 * 1024;
+
+    /** Client-side routes opened per identity. */
+    static final int MAX_ROUTES = 1_000;
+
+    /** Rounds of finding new controls after the page changed. */
+    static final int EVENT_ROUNDS = 3;
+
+    /** Page failures in a row after which the browser is no longer used. */
+    static final int MAX_FAILURES = 3;
+
+    /** What a page loads that does not change what it links to: refused without a request. */
+    static final Set<String> REFUSED_TYPES =
+            Set.of(
+                    "Image",
+                    "Media",
+                    "Font",
+                    "Stylesheet",
+                    "TextTrack",
+                    "Ping",
+                    "CSPViolationReport",
+                    "Manifest",
+                    "SignedExchange",
+                    "Prefetch",
+                    "Preflight",
+                    "FedCM");
+
+    static final String HOOKS =
+            """
+            (() => {
+              if (window.__wzState) { return; }
+              const handlers = [];
+              const known = new WeakSet();
+              const kinds = new Set(['click', 'dblclick', 'mousedown', 'mouseup', 'pointerdown',
+                  'pointerup', 'touchstart', 'touchend', 'submit', 'change', 'input', 'keydown',
+                  'keyup', 'keypress']);
+              const add = EventTarget.prototype.addEventListener;
+              EventTarget.prototype.addEventListener = function (type, listener, options) {
+                try {
+                  if (this instanceof Element && kinds.has(String(type)) && !known.has(this)) {
+                    known.add(this);
+                    if (handlers.length < 20000) { handlers.push(this); }
+                  }
+                } catch (e) {}
+                return add.call(this, type, listener, options);
+              };
+              const routes = [];
+              const opened = [];
+              const absolute = (u) => {
+                try { return String(new URL(String(u), location.href)); } catch (e) { return null; }
+              };
+              for (const name of ['pushState', 'replaceState']) {
+                const original = history[name];
+                history[name] = function (state, title, url) {
+                  if (url !== undefined && url !== null) {
+                    const a = absolute(url);
+                    if (a && routes.length < 1000) { routes.push(a); }
+                  }
+                  return original.apply(this, arguments);
+                };
+              }
+              window.open = function (url) {
+                if (url !== undefined && url !== null && url !== '') {
+                  const a = absolute(url);
+                  if (a && opened.length < 1000) { opened.push(a); }
+                }
+                return null;
+              };
+              window.close = function () {};
+              window.print = function () {};
+              Object.defineProperty(window, '__wzState', {
+                value: {handlers, routes, opened, fired: new WeakSet(), targets: []},
+                enumerable: false
+              });
+            })();
+            """;
+
+    static final String COLLECT =
+            """
+            (() => {
+              const st = window.__wzState || {routes: [], opened: []};
+              const root = document.documentElement;
+              let html = root ? root.outerHTML : '';
+              const cut = html.length > LIMIT;
+              if (cut) { html = html.slice(0, LIMIT); }
+              return JSON.stringify({base: document.baseURI, html, cut,
+                  routes: st.routes.splice(0), opened: st.opened.splice(0)});
+            })()
+            """
+                    .replace("LIMIT", Integer.toString(MAX_RENDERED_CHARS));
+
+    static final String SIGNATURE =
+            """
+            (() => {
+              const root = document.documentElement;
+              return root ? root.outerHTML.length + ':' + document.getElementsByTagName('*').length
+                  + ':' + location.href : '';
+            })()
+            """;
+
+    /** Lists the controls not used yet: listeners, handler attributes and button-like elements. */
+    static final String TARGETS =
+            """
+            (() => {
+              const st = window.__wzState;
+              if (!st) { return 0; }
+              const out = [];
+              const listed = new Set();
+              const take = (el) => {
+                if (el && el.isConnected && !st.fired.has(el) && !listed.has(el)
+                    && el !== document.body && el !== document.documentElement) {
+                  listed.add(el);
+                  out.push(el);
+                }
+              };
+              st.handlers.forEach(take);
+              const props = ['onclick', 'ondblclick', 'onmousedown', 'onmouseup', 'onchange',
+                  'oninput', 'onsubmit', 'onkeydown', 'onkeyup'];
+              // A listener on a container (delegation) answers clicks on what looks clickable:
+              // the outermost element with a pointer cursor that is not a plain link.
+              const pointer = (el) => {
+                try { return getComputedStyle(el).cursor === 'pointer'; } catch (e) { return false; }
+              };
+              const plainLink = (el) => {
+                if (el.tagName !== 'A' || !el.hasAttribute('href')) { return false; }
+                const h = el.getAttribute('href').trim().toLowerCase();
+                return !(h === '' || h.startsWith('#') || h.startsWith('javascript:'));
+              };
+              let n = 0;
+              for (const el of document.querySelectorAll('body *')) {
+                if (++n > 5000) { break; }
+                if (props.some((p) => typeof el[p] === 'function')) {
+                  take(el);
+                } else if (pointer(el) && !plainLink(el)
+                    && !(el.parentElement && pointer(el.parentElement))) {
+                  take(el);
+                }
+              }
+              document.querySelectorAll('button, input[type=button], input[type=submit], '
+                  + 'input[type=image], [role=button], [role=link], [role=tab], [role=menuitem], '
+                  + 'a[href^="javascript:" i], a[href="#"], a:not([href]), summary, select, '
+                  + '[data-href], [data-url], [data-action], [data-method], [hx-get], [hx-post], '
+                  + '[hx-put], [hx-patch], [hx-delete], [ng-click]').forEach(take);
+              st.targets = out;
+              return out.length;
+            })()
+            """;
+
+    /** The text and labels of control INDEX, taken before it is used. */
+    static final String LABEL =
+            """
+            ((i) => {
+              const st = window.__wzState;
+              const el = st && st.targets[i];
+              if (!el || !el.isConnected) { return null; }
+              const parts = [el.innerText || '', el.value || '', el.getAttribute('title') || '',
+                  el.getAttribute('aria-label') || '', el.id || '', el.getAttribute('name') || '',
+                  el.getAttribute('href') || '', el.getAttribute('onclick') || ''];
+              return parts.join(' ').replace(/\\s+/g, ' ').trim().slice(0, 300);
+            })(INDEX)
+            """;
+
+    /**
+     * The form control INDEX belongs to (its {@code form} attribute or the form around it), as
+     * HTML, or {@code null}: what the control leads to is judged as that form.
+     */
+    static final String FORM =
+            """
+            ((i) => {
+              const st = window.__wzState;
+              const el = st && st.targets[i];
+              if (!el || !el.isConnected) { return null; }
+              const f = el.form || (el.closest && el.closest('form'));
+              return f ? f.outerHTML.slice(0, 262144) : null;
+            })(INDEX)
+            """;
+
+    /**
+     * Uses control INDEX: fills the empty fields of its form (or of the page, for a control outside
+     * any form), then clicks it, or changes it if it is a field. Passwords stay empty.
+     */
+    static final String FIRE =
+            """
+            ((i) => {
+              const st = window.__wzState;
+              const el = st && st.targets[i];
+              if (!el || !el.isConnected) { return 'gone'; }
+              st.fired.add(el);
+              for (const t of document.querySelectorAll('[target]')) { t.removeAttribute('target'); }
+              const value = (f) => {
+                const type = (f.type || '').toLowerCase();
+                const name = ((f.name || '') + ' ' + (f.id || '')).toLowerCase();
+                if (type === 'email' || name.includes('mail')) { return 'wirezap@example.com'; }
+                if (type === 'number' || type === 'range') { return f.min || '1'; }
+                if (type === 'tel' || name.includes('phone')) { return '5550100'; }
+                if (type === 'url') { return 'https://example.com/'; }
+                if (type === 'date') { return '2026-01-01'; }
+                if (type === 'time') { return '12:00'; }
+                if (type === 'color') { return '#336699'; }
+                return 'WireZap';
+              };
+              const skipped = ['hidden', 'password', 'file', 'submit', 'button', 'image', 'reset',
+                  'checkbox', 'radio'];
+              const fill = (form) => {
+                for (const f of form.querySelectorAll('input, textarea')) {
+                  const type = (f.type || 'text').toLowerCase();
+                  if (skipped.includes(type) || f.value) { continue; }
+                  f.value = value(f);
+                  f.dispatchEvent(new Event('input', {bubbles: true}));
+                  f.dispatchEvent(new Event('change', {bubbles: true}));
+                }
+              };
+              try {
+                const tag = el.tagName.toLowerCase();
+                const type = (el.type || '').toLowerCase();
+                if (tag === 'select') {
+                  if (el.options.length > 1) {
+                    el.selectedIndex = (el.selectedIndex + 1) % el.options.length;
+                  }
+                  el.dispatchEvent(new Event('input', {bubbles: true}));
+                  el.dispatchEvent(new Event('change', {bubbles: true}));
+                  return 'change';
+                }
+                const field = (tag === 'input' && !['button', 'submit', 'image', 'reset',
+                    'checkbox', 'radio'].includes(type)) || tag === 'textarea';
+                if (field) {
+                  if (type === 'password' || type === 'file' || type === 'hidden') {
+                    return 'skip';
+                  }
+                  if (!el.value) { el.value = value(el); }
+                  el.dispatchEvent(new Event('input', {bubbles: true}));
+                  el.dispatchEvent(new KeyboardEvent('keyup', {bubbles: true, key: 'a'}));
+                  el.dispatchEvent(new Event('change', {bubbles: true}));
+                  return 'input';
+                }
+                if (type === 'reset') { return 'skip'; }
+                // Its form's fields, or the page's when it has no form (fields bound by script).
+                const form = el.form || (el.closest ? el.closest('form') : null);
+                fill(form || document);
+                for (const kind of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+                  el.dispatchEvent(new MouseEvent(kind, {bubbles: true, cancelable: true,
+                      view: window}));
+                }
+                if (typeof el.click === 'function') {
+                  el.click();
+                } else {
+                  el.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true,
+                      view: window}));
+                }
+                return 'click';
+              } catch (e) {
+                return 'error';
+              }
+            })(INDEX)
+            """;
+
+    private final BrowserOptions options;
+    private final Launcher launcher;
+    private final Canonicalizer canonicalizer = new Canonicalizer();
+
+    private CdpBrowser browser;
+    private String disabled;
+    private boolean busy;
+    private int failures;
+
+    private String identity;
+    private String contextId;
+    private String targetId;
+    private String session;
+    private long commandMillis = COMMAND_MILLIS;
+    private String mainFrame;
+    private boolean crashed;
+    private int identityPages;
+    private boolean capNoted;
+    private final Map<String, Integer> perTemplate = new HashMap<>();
+    private final Set<String> routesSeen = new HashSet<>();
+
+    private Load load;
+
+    private int pagesRun;
+    private int eventsFired;
+    private int routesOpened;
+    private int answered;
+    private int refused;
+    private int blocked;
+    private int navigations;
+    private int formSubmissions;
+
+    BrowserSource(BrowserOptions options) {
+        this(options, () -> launch(options.executable()));
+    }
+
+    BrowserSource(BrowserOptions options, Launcher launcher) {
+        this.options = options;
+        this.launcher = launcher;
+    }
+
+    /**
+     * Starts the browser in its sandbox; as root on Linux, or when the sandbox cannot start (some
+     * containers), without it.
+     */
+    static CdpBrowser launch(String executable) throws IOException {
+        boolean root =
+                System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("linux")
+                        && "root".equals(System.getProperty("user.name"));
+        if (root) {
+            LOGGER.info("Adaptive Spider browser runs as root: started without its sandbox.");
+            return CdpBrowser.launch(executable, true, START_MILLIS);
+        }
+        try {
+            return CdpBrowser.launch(executable, false, START_MILLIS);
+        } catch (IOException e) {
+            if (!String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT).contains("sandbox")) {
+                throw e;
+            }
+            LOGGER.warn(
+                    "Adaptive Spider browser could not start its sandbox ({}): started without it.",
+                    e.getMessage());
+            return CdpBrowser.launch(executable, true, START_MILLIS);
+        }
+    }
+
+    @Override
+    public String getName() {
+        return Lead.SOURCE_BROWSER;
+    }
+
+    @Override
+    public boolean accepts(Page page) {
+        int status = page.getStatus();
+        return disabled == null
+                && !busy
+                && page.getHtml() != null
+                && "GET".equalsIgnoreCase(page.getMethod())
+                && status >= 200
+                && status < 300
+                && hasScript(page.getHtml());
+    }
+
+    /** A page without scripts or handlers renders as it was fetched: nothing to run. */
+    static boolean hasScript(HtmlPage html) {
+        if (!html.getScriptSrcs().isEmpty()
+                || !html.getInlineScripts().isEmpty()
+                || !html.getEventHandlers().isEmpty()) {
+            return true;
+        }
+        for (HtmlPage.Link link : html.getLinks()) {
+            if (link.href() != null
+                    && link.href().strip().toLowerCase(Locale.ROOT).startsWith("javascript:")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the page would be run if it came now, with {@code waiting} more pages of its template
+     * and {@code waitingPages} in all already waiting for the browser (its sampling).
+     */
+    boolean wouldRun(Page page, int waiting, int waitingPages) {
+        if (!accepts(page)) {
+            return false;
+        }
+        if (!page.getIdentityName().equals(identity)) {
+            return waiting < options.pagesPerTemplate() && waitingPages < options.maxPages();
+        }
+        return identityPages + waitingPages < options.maxPages()
+                && perTemplate.getOrDefault(page.getTemplateKey(), 0) + waiting
+                        < options.pagesPerTemplate();
+    }
+
+    @Override
+    public void discover(Page page, Sink sink) {
+        busy = true;
+        try {
+            if (!page.getIdentityName().equals(identity)) {
+                switchIdentity(page.getIdentityName());
+            }
+            if (identityPages >= options.maxPages()) {
+                if (!capNoted) {
+                    capNoted = true;
+                    sink.gap(
+                            "cap",
+                            page.getUrl().getOrigin(),
+                            "browser: "
+                                    + identityPages
+                                    + " pages run in the browser, later pages read without it"
+                                    + " (cap "
+                                    + options.maxPages()
+                                    + ")");
+                }
+                return;
+            }
+            String template = page.getTemplateKey();
+            int sampled = perTemplate.getOrDefault(template, 0);
+            if (sampled >= options.pagesPerTemplate()) {
+                return;
+            }
+            perTemplate.put(template, sampled + 1);
+            identityPages++;
+            ensureTarget();
+            run(new Load(page, sink));
+            failures = 0;
+        } catch (Halted e) {
+            throw e;
+        } catch (CdpBrowser.ClosedException e) {
+            stop(sink, page, e.getMessage());
+        } catch (IOException | RuntimeException e) {
+            failures++;
+            LOGGER.debug("Browser failed on {}: {}", page.getUrl(), e.toString());
+            sink.gap(
+                    "error",
+                    page.getUrl().getRequestUrl(),
+                    "browser: page not explored: " + e.getMessage());
+            closeTarget();
+            if (failures >= MAX_FAILURES) {
+                stop(sink, page, failures + " pages failed in a row");
+            }
+        } finally {
+            load = null;
+            busy = false;
+        }
+    }
+
+    private void stop(Sink sink, Page page, String why) {
+        disabled = why;
+        sink.gap(
+                "error",
+                page.getUrl().getRequestUrl(),
+                "browser stopped (" + why + "): later pages read without it");
+        LOGGER.warn("Adaptive Spider browser stopped: {}", why);
+        closeBrowser();
+    }
+
+    private void switchIdentity(String name) {
+        closeTarget();
+        if (contextId != null && browser != null && !browser.isClosed()) {
+            try {
+                browser.call(
+                        "Target.disposeBrowserContext",
+                        Map.of("browserContextId", contextId),
+                        null,
+                        commandMillis);
+            } catch (IOException e) {
+                LOGGER.debug("Browser context not disposed: {}", e.getMessage());
+            }
+        }
+        contextId = null;
+        identity = name;
+        identityPages = 0;
+        capNoted = false;
+        perTemplate.clear();
+        routesSeen.clear();
+    }
+
+    private void ensureTarget() throws IOException {
+        if (browser == null) {
+            try {
+                browser = launcher.launch();
+            } catch (IOException e) {
+                // It would not start for the next page either.
+                throw new CdpBrowser.ClosedException(e.getMessage());
+            }
+            browser.setHandler(this::onEvent);
+            if (!browser.isSandboxed()) {
+                LOGGER.info("Adaptive Spider browser runs without its sandbox.");
+            }
+        }
+        if (contextId == null) {
+            contextId =
+                    Json.string(
+                            browser.call(
+                                            "Target.createBrowserContext",
+                                            Map.of("disposeOnDetach", true),
+                                            null,
+                                            commandMillis)
+                                    .get("browserContextId"));
+            try {
+                browser.call(
+                        "Browser.setDownloadBehavior",
+                        Map.of("behavior", "deny", "browserContextId", contextId),
+                        null,
+                        commandMillis);
+            } catch (CdpBrowser.ProtocolException e) {
+                LOGGER.debug("Downloads not denied: {}", e.getMessage());
+            }
+        }
+        if (session == null) {
+            Map<String, Object> created =
+                    browser.call(
+                            "Target.createTarget",
+                            Map.of("url", "about:blank", "browserContextId", contextId),
+                            null,
+                            commandMillis);
+            targetId = Json.string(created.get("targetId"));
+            session =
+                    Json.string(
+                            browser.call(
+                                            "Target.attachToTarget",
+                                            Map.of("targetId", targetId, "flatten", true),
+                                            null,
+                                            commandMillis)
+                                    .get("sessionId"));
+            crashed = false;
+            call("Page.enable", Map.of());
+            call("Page.addScriptToEvaluateOnNewDocument", Map.of("source", HOOKS));
+            Map<String, Object> pattern = new LinkedHashMap<>();
+            pattern.put("urlPattern", "*");
+            pattern.put("requestStage", "Request");
+            call("Fetch.enable", Map.of("patterns", List.of(pattern)));
+            mainFrame =
+                    Json.string(
+                            Json.object(
+                                            Json.object(
+                                                            call("Page.getFrameTree", Map.of())
+                                                                    .get("frameTree"))
+                                                    .get("frame"))
+                                    .get("id"));
+        }
+    }
+
+    private Map<String, Object> call(String method, Map<String, Object> params) throws IOException {
+        return browser.call(method, params, session, commandMillis);
+    }
+
+    /** How long one browser command may take (tests shorten it). */
+    void setCommandMillis(long millis) {
+        this.commandMillis = millis;
+    }
+
+    /** One page: load, read, use its controls, open its routes. */
+    private void run(Load l) throws IOException {
+        load = l;
+        pagesRun++;
+        long deadline = System.currentTimeMillis() + options.pageMillis();
+        l.lastActivity = System.currentTimeMillis();
+        Map<String, Object> nav = call("Page.navigate", Map.of("url", l.url.getRequestUrl()));
+        if (nav.get("errorText") != null && l.awaitingDocument) {
+            throw new IOException("navigation failed: " + nav.get("errorText"));
+        }
+        settle(l, Math.min(deadline, System.currentTimeMillis() + LOAD_MILLIS), true);
+        if (l.awaitingDocument) {
+            throw new IOException("the page was not requested by the browser");
+        }
+        if (!l.loaded && !l.sink.halted()) {
+            l.sink.gap(
+                    "cap",
+                    l.url.getRequestUrl(),
+                    "browser: the page did not finish loading in "
+                            + LOAD_MILLIS / 1000
+                            + " s, read as it was");
+        }
+        checkCrash();
+        collect(l);
+        fireEvents(l, deadline, options.eventsPerPage());
+        visitRoutes(l, deadline);
+    }
+
+    private void checkCrash() throws IOException {
+        if (crashed) {
+            throw new IOException("the page crashed the browser tab");
+        }
+    }
+
+    /** Handles events until the page has been quiet (and loaded) or the time is up. */
+    private void settle(Load l, long until, boolean needLoad) throws IOException {
+        while (true) {
+            long now = System.currentTimeMillis();
+            if (now >= until || crashed || l.sink.halted()) {
+                return;
+            }
+            if ((!needLoad || l.loaded)
+                    && !l.awaitingDocument
+                    && now - l.lastActivity >= QUIET_MILLIS) {
+                return;
+            }
+            browser.pump(Math.min(50, until - now));
+        }
+    }
+
+    private Object evaluate(String expression) throws IOException {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("expression", expression);
+        params.put("returnByValue", true);
+        params.put("awaitPromise", false);
+        params.put("userGesture", true);
+        params.put("timeout", 5_000);
+        Map<String, Object> r = call("Runtime.evaluate", params);
+        if (r.get("exceptionDetails") != null) {
+            throw new IOException("page script failed");
+        }
+        return Json.object(r.get("result")).get("value");
+    }
+
+    /** Reads the rendered document and reports what it holds. */
+    private void collect(Load l) throws IOException {
+        checkCrash();
+        String json = Json.string(evaluate(COLLECT));
+        if (json == null) {
+            return;
+        }
+        Map<String, Object> c = Json.object(Json.parse(json));
+        String html = Json.string(c.get("html"));
+        CanonicalUrl base = l.url;
+        String baseUri = Json.string(c.get("base"));
+        if (baseUri != null) {
+            try {
+                base = canonicalizer.canonicalize(baseUri).withoutRoute();
+            } catch (Canonicalizer.RejectedUrlException e) {
+                // Keep the page's URL.
+            }
+        }
+        if (html != null && !html.isEmpty()) {
+            String signature = html.length() + ":" + html.hashCode();
+            if (l.readDocuments.add(signature)) {
+                HtmlPage rendered = HtmlPage.parse(html);
+                Sink sink = new Renamed(l.sink.forRenderedPage(rendered));
+                new HttpSources.Html().discover(new Rendered(l.page, base, html, rendered), sink);
+                if (Boolean.TRUE.equals(c.get("cut"))) {
+                    l.sink.gap(
+                            "cap",
+                            l.url.getRequestUrl(),
+                            "browser: rendered page over "
+                                    + MAX_RENDERED_CHARS
+                                    + " characters, the rest not read");
+                }
+                queueRoutes(l, base, rendered);
+            }
+        }
+        for (Object r : Json.array(c.get("routes"))) {
+            String u = Json.string(r);
+            if (u != null) {
+                l.sink.link(base, u, Lead.SOURCE_BROWSER, l.text, "history route");
+            }
+        }
+        for (Object r : Json.array(c.get("opened"))) {
+            String u = Json.string(r);
+            if (u != null) {
+                l.sink.link(base, u, Lead.SOURCE_BROWSER, l.text, "window.open");
+            }
+        }
+    }
+
+    /** Client-side routes of this document ({@code #/...}, {@code #!...}) to open in turn. */
+    private void queueRoutes(Load l, CanonicalUrl base, HtmlPage rendered) {
+        for (HtmlPage.Link link : rendered.getLinks()) {
+            CanonicalUrl u;
+            try {
+                u = canonicalizer.resolve(base, link.href());
+            } catch (Canonicalizer.RejectedUrlException e) {
+                continue;
+            }
+            if (u.getRouteFragment() == null
+                    || !u.withoutRoute().getDedupKey().equals(l.url.getDedupKey())) {
+                continue;
+            }
+            if (routesSeen.size() >= MAX_ROUTES) {
+                l.routesLeft++;
+                continue;
+            }
+            if (routesSeen.add(u.getDedupKey())) {
+                l.routes.addLast(u.getRouteFragment());
+            }
+        }
+    }
+
+    private void visitRoutes(Load l, long deadline) throws IOException {
+        int opened = 0;
+        while (!l.routes.isEmpty()) {
+            if (opened >= options.routesPerPage()
+                    || System.currentTimeMillis() >= deadline
+                    || l.sink.halted()) {
+                break;
+            }
+            String route = l.routes.removeFirst();
+            opened++;
+            routesOpened++;
+            l.text = "";
+            l.confirmed = false;
+            l.lastActivity = System.currentTimeMillis();
+            evaluate("location.hash = " + Json.write("#" + route) + "; true");
+            settle(l, Math.min(deadline, System.currentTimeMillis() + EVENT_SETTLE_MILLIS), false);
+            l.sink.note(
+                    l.url,
+                    l.url.getRequestUrl() + "#" + route,
+                    "GET",
+                    Lead.SOURCE_BROWSER,
+                    "client-side route: opened in the browser");
+            collect(l);
+            fireEvents(l, deadline, Math.max(1, options.eventsPerPage() / 3));
+        }
+        int left = l.routes.size() + l.routesLeft;
+        if (left > 0) {
+            l.sink.gap(
+                    "cap",
+                    l.url.getRequestUrl(),
+                    "browser: "
+                            + opened
+                            + " client-side routes opened, "
+                            + left
+                            + " more not (route cap or time)");
+        }
+    }
+
+    /** Uses the page's controls, collecting again after each one that changed the page. */
+    private void fireEvents(Load l, long deadline, int cap) throws IOException {
+        int fired = 0;
+        boolean more = false;
+        String why = null;
+        l.signature = Json.string(evaluate(SIGNATURE));
+        for (int round = 0; round < EVENT_ROUNDS && !more; round++) {
+            if (System.currentTimeMillis() >= deadline || l.sink.halted()) {
+                break;
+            }
+            int n = (int) Json.number(evaluate(TARGETS), 0);
+            if (n == 0) {
+                break;
+            }
+            for (int k = 0; k < n; k++) {
+                if (fired >= cap) {
+                    why = "cap " + cap + " a page";
+                } else if (System.currentTimeMillis() >= deadline) {
+                    why = "the page's time";
+                } else if (l.sink.halted()) {
+                    why = "the identity's budget";
+                }
+                if (why != null) {
+                    more = true;
+                    break;
+                }
+                String index = Integer.toString(k);
+                String label = Json.string(evaluate(LABEL.replace("INDEX", index)));
+                if (label == null) {
+                    continue;
+                }
+                l.text = label;
+                l.form = Json.string(evaluate(FORM.replace("INDEX", index)));
+                l.confirmed = false;
+                l.lastActivity = System.currentTimeMillis();
+                String outcome = Json.string(evaluate(FIRE.replace("INDEX", index)));
+                if ("gone".equals(outcome) || "skip".equals(outcome)) {
+                    continue;
+                }
+                fired++;
+                eventsFired++;
+                settle(
+                        l,
+                        Math.min(deadline, System.currentTimeMillis() + EVENT_SETTLE_MILLIS),
+                        false);
+                checkCrash();
+                String signature = Json.string(evaluate(SIGNATURE));
+                if (signature != null && !signature.equals(l.signature)) {
+                    l.signature = signature;
+                    collect(l);
+                }
+            }
+        }
+        l.text = "";
+        l.form = null;
+        l.confirmed = false;
+        if (more) {
+            l.sink.gap(
+                    why.startsWith("cap") ? "cap" : "budget",
+                    l.url.getRequestUrl(),
+                    "browser: "
+                            + fired
+                            + (fired == 1 ? " control" : " controls")
+                            + " used, more not ("
+                            + why
+                            + ")");
+        }
+    }
+
+    // ---------------------------------------------------------------- events
+
+    private void onEvent(String method, Map<String, Object> params, String sessionId)
+            throws IOException {
+        switch (method) {
+            case "Fetch.requestPaused":
+                onPaused(params, sessionId);
+                break;
+            case "Page.javascriptDialogOpening":
+                if (load != null && "confirm".equals(Json.string(params.get("type")))) {
+                    load.confirmed = true;
+                }
+                try {
+                    browser.call(
+                            "Page.handleJavaScriptDialog",
+                            Map.of("accept", true, "promptText", ""),
+                            sessionId,
+                            commandMillis);
+                } catch (CdpBrowser.ProtocolException e) {
+                    // Closed meanwhile.
+                }
+                break;
+            case "Page.frameRequestedNavigation":
+                {
+                    String reason = Json.string(params.get("reason"));
+                    String target = Json.string(params.get("url"));
+                    if (load != null
+                            && sessionId != null
+                            && sessionId.equals(session)
+                            && mainFrame != null
+                            && mainFrame.equals(Json.string(params.get("frameId")))
+                            && reason != null
+                            && reason.startsWith("formSubmission")
+                            && target != null
+                            && load.formNavigations.size() < 1000) {
+                        load.formNavigations.add(withoutFragment(target));
+                    }
+                    break;
+                }
+            case "Page.loadEventFired":
+                if (load != null && sessionId != null && sessionId.equals(session)) {
+                    load.loaded = true;
+                }
+                break;
+            case "Inspector.targetCrashed":
+                if (sessionId != null && sessionId.equals(session)) {
+                    crashed = true;
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void onPaused(Map<String, Object> params, String sessionId) throws IOException {
+        String requestId = Json.string(params.get("requestId"));
+        Map<String, Object> request = Json.object(params.get("request"));
+        String url = Json.string(request.get("url"));
+        String method = Json.string(request.get("method"));
+        String type = Json.string(params.get("resourceType"));
+        String frame = Json.string(params.get("frameId"));
+        Load l = load;
+        if (l == null || sessionId == null || !sessionId.equals(session) || url == null) {
+            fail(sessionId, requestId, "BlockedByClient");
+            return;
+        }
+        if (l.asked.size() < 10_000 && l.asked.add(method + " " + url)) {
+            // Only a new request is activity: a page that polls the same URL has settled.
+            l.lastActivity = System.currentTimeMillis();
+        }
+        boolean mainFrameDocument =
+                "Document".equals(type) && frame != null && frame.equals(mainFrame);
+        if (mainFrameDocument && l.awaitingDocument) {
+            l.awaitingDocument = false;
+            fulfil(
+                    sessionId,
+                    requestId,
+                    l.page.getStatus(),
+                    l.page.getResponseHeaders(),
+                    l.page.getResponseBytes());
+            return;
+        }
+        if (mainFrameDocument) {
+            // Leaving the page: the target is a link (or a form's request), the page stays.
+            navigations++;
+            fail(sessionId, requestId, "Aborted");
+            if (l.formNavigations.remove(withoutFragment(url))) {
+                // A form the page submitted: the form reader judges it, from the rendered page, as
+                // the form it is (password fields, hidden actions), not as a link to its URL.
+                formSubmissions++;
+                l.sink.note(
+                        l.url,
+                        url,
+                        method == null ? "GET" : method.toUpperCase(Locale.ROOT),
+                        Lead.SOURCE_BROWSER,
+                        "form submitted in the browser: judged as a form by the form reader");
+                return;
+            }
+            if (l.form != null) {
+                // Leaving through a control of a form: judged as that form.
+                l.sink.request(l.url, request(request, method, url, "navigation", l));
+                return;
+            }
+            if ("GET".equalsIgnoreCase(method)) {
+                l.sink.link(
+                        l.url,
+                        url,
+                        Lead.SOURCE_BROWSER,
+                        l.text,
+                        "navigation" + (l.confirmed ? " confirm(" : ""));
+            } else {
+                l.sink.request(l.url, request(request, method, url, "navigation", l));
+            }
+            return;
+        }
+        String lower = url.toLowerCase(Locale.ROOT);
+        if (REFUSED_TYPES.contains(type)
+                || !(lower.startsWith("http:") || lower.startsWith("https:"))
+                || isFavicon(lower)) {
+            blocked++;
+            fail(sessionId, requestId, "BlockedByClient");
+            return;
+        }
+        DiscoverySource.Answer a =
+                l.sink.request(l.url, request(request, method, url, kind(type), l));
+        if (a == null || a.body().length > MAX_ANSWER_BYTES) {
+            refused++;
+            fail(sessionId, requestId, "BlockedByClient");
+            return;
+        }
+        answered++;
+        fulfil(sessionId, requestId, a.status(), a.headers(), a.body());
+    }
+
+    private static boolean isFavicon(String lowerUrl) {
+        int q = lowerUrl.indexOf('?');
+        String path = q < 0 ? lowerUrl : lowerUrl.substring(0, q);
+        return path.endsWith("/favicon.ico");
+    }
+
+    private static String kind(String resourceType) {
+        if (resourceType == null) {
+            return "other";
+        }
+        switch (resourceType) {
+            case "Script":
+                return "script";
+            case "XHR":
+                return "xhr";
+            case "Fetch":
+                return "fetch";
+            case "Document":
+                return "frame";
+            case "EventSource":
+                return "eventsource";
+            default:
+                return "other";
+        }
+    }
+
+    private static DiscoverySource.Request request(
+            Map<String, Object> request, String method, String url, String kind, Load l) {
+        List<String[]> headers = new ArrayList<>();
+        for (Map.Entry<String, Object> h : Json.object(request.get("headers")).entrySet()) {
+            String v = Json.string(h.getValue());
+            if (v != null) {
+                headers.add(new String[] {h.getKey(), v});
+            }
+        }
+        byte[] body = new byte[0];
+        List<Object> entries = Json.array(request.get("postDataEntries"));
+        if (!entries.isEmpty()) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            for (Object e : entries) {
+                String b64 = Json.string(Json.object(e).get("bytes"));
+                if (b64 != null) {
+                    try {
+                        out.writeBytes(Base64.getDecoder().decode(b64));
+                    } catch (IllegalArgumentException ex) {
+                        // Not base64: left out.
+                    }
+                }
+            }
+            body = out.toByteArray();
+        } else if (request.get("postData") instanceof String) {
+            body = ((String) request.get("postData")).getBytes(StandardCharsets.UTF_8);
+        }
+        return new DiscoverySource.Request(
+                method == null ? "GET" : method.toUpperCase(Locale.ROOT),
+                url,
+                headers,
+                body,
+                kind,
+                l.text,
+                l.confirmed,
+                l.form);
+    }
+
+    private static String withoutFragment(String url) {
+        int hash = url.indexOf('#');
+        return hash < 0 ? url : url.substring(0, hash);
+    }
+
+    /** Response headers the browser must not get: the body handed over is decoded and whole. */
+    private static final Set<String> DROPPED_RESPONSE_HEADERS =
+            Set.of(
+                    "content-encoding",
+                    "content-length",
+                    "transfer-encoding",
+                    "connection",
+                    "keep-alive",
+                    "proxy-connection",
+                    "trailer",
+                    "upgrade");
+
+    private void fulfil(
+            String sessionId, String requestId, int status, List<String[]> headers, byte[] body)
+            throws IOException {
+        List<Object> out = new ArrayList<>();
+        for (String[] h : headers) {
+            if (h.length < 2
+                    || h[0] == null
+                    || h[1] == null
+                    || DROPPED_RESPONSE_HEADERS.contains(h[0].toLowerCase(Locale.ROOT))
+                    || h[1].indexOf('\n') >= 0
+                    || h[1].indexOf('\r') >= 0) {
+                continue;
+            }
+            Map<String, Object> header = new LinkedHashMap<>();
+            header.put("name", h[0]);
+            header.put("value", h[1]);
+            out.add(header);
+        }
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("requestId", requestId);
+        params.put("responseCode", status >= 100 && status <= 599 ? status : 502);
+        params.put("responseHeaders", out);
+        params.put("body", Base64.getEncoder().encodeToString(body));
+        try {
+            browser.call("Fetch.fulfillRequest", params, sessionId, commandMillis);
+        } catch (CdpBrowser.ProtocolException e) {
+            // The page went on meanwhile (navigated, closed): nothing waits for the answer.
+            LOGGER.debug("Answer not taken: {}", e.getMessage());
+        }
+    }
+
+    private void fail(String sessionId, String requestId, String reason) throws IOException {
+        if (requestId == null || sessionId == null) {
+            return;
+        }
+        try {
+            browser.call(
+                    "Fetch.failRequest",
+                    Map.of("requestId", requestId, "errorReason", reason),
+                    sessionId,
+                    commandMillis);
+        } catch (CdpBrowser.ProtocolException e) {
+            LOGGER.debug("Refusal not taken: {}", e.getMessage());
+        }
+    }
+
+    // ---------------------------------------------------------------- lifecycle
+
+    private void closeTarget() {
+        if (targetId != null && browser != null && !browser.isClosed()) {
+            try {
+                // Through the browser, not the tab's session: a tab stuck in a script still goes.
+                browser.call(
+                        "Target.closeTarget", Map.of("targetId", targetId), null, commandMillis);
+            } catch (IOException e) {
+                LOGGER.debug("Browser tab not closed: {}", e.getMessage());
+            }
+        }
+        targetId = null;
+        session = null;
+        mainFrame = null;
+    }
+
+    private void closeBrowser() {
+        targetId = null;
+        session = null;
+        contextId = null;
+        mainFrame = null;
+        if (browser != null) {
+            browser.close();
+            browser = null;
+        }
+    }
+
+    @Override
+    public void close() {
+        closeBrowser();
+    }
+
+    /** Why the browser stopped being used, or {@code null}. */
+    String getDisabledReason() {
+        return disabled;
+    }
+
+    int getPagesRun() {
+        return pagesRun;
+    }
+
+    int getEventsFired() {
+        return eventsFired;
+    }
+
+    int getRoutesOpened() {
+        return routesOpened;
+    }
+
+    int getAnswered() {
+        return answered;
+    }
+
+    int getRefused() {
+        return refused;
+    }
+
+    int getBlocked() {
+        return blocked;
+    }
+
+    int getNavigations() {
+        return navigations;
+    }
+
+    /** Forms the pages submitted in the browser, left to the form reader. */
+    int getFormSubmissions() {
+        return formSubmissions;
+    }
+
+    /** One page being explored. */
+    private static final class Load {
+        final Page page;
+        final Sink sink;
+        final CanonicalUrl url;
+        final Set<String> readDocuments = new HashSet<>();
+
+        /** The requests the page made (method and URL). */
+        final Set<String> asked = new HashSet<>();
+
+        final Deque<String> routes = new ArrayDeque<>();
+        int routesLeft;
+        boolean awaitingDocument = true;
+        boolean loaded;
+        long lastActivity;
+        String text = "";
+        boolean confirmed;
+        String signature;
+
+        /** The form of the control in use, as HTML, or {@code null}. */
+        String form;
+
+        /** Navigations the page asked for by submitting a form (URLs, without fragment). */
+        final Set<String> formNavigations = new HashSet<>();
+
+        Load(Page page, Sink sink) {
+            this.page = page;
+            this.sink = sink;
+            this.url = page.getUrl().withoutRoute();
+        }
+    }
+
+    /** The rendered document as a page for the HTML source. */
+    private static final class Rendered implements Page {
+        private final Page fetched;
+        private final CanonicalUrl base;
+        private final String html;
+        private final HtmlPage parsed;
+
+        Rendered(Page fetched, CanonicalUrl base, String html, HtmlPage parsed) {
+            this.fetched = fetched;
+            this.base = base;
+            this.html = html;
+            this.parsed = parsed;
+        }
+
+        @Override
+        public CanonicalUrl getUrl() {
+            return base;
+        }
+
+        @Override
+        public int getStatus() {
+            return 200;
+        }
+
+        @Override
+        public String getMediaType() {
+            return "text/html";
+        }
+
+        @Override
+        public String getBody() {
+            return html;
+        }
+
+        @Override
+        public HtmlPage getHtml() {
+            return parsed;
+        }
+
+        @Override
+        public String getIdentityName() {
+            return fetched.getIdentityName();
+        }
+    }
+
+    /** Links read from the rendered document are the browser's finds. */
+    private static final class Renamed implements Sink {
+        private final Sink target;
+
+        Renamed(Sink target) {
+            this.target = target;
+        }
+
+        @Override
+        public void link(
+                CanonicalUrl base, String reference, String source, String text, String labels) {
+            target.link(
+                    base,
+                    reference,
+                    Lead.SOURCE_LINK.equals(source) ? Lead.SOURCE_BROWSER : source,
+                    text,
+                    labels);
+        }
+
+        @Override
+        public void form(CanonicalUrl base, FormModel form, String source) {
+            target.form(base, form, source);
+        }
+
+        @Override
+        public void note(
+                CanonicalUrl base, String reference, String method, String source, String reason) {
+            target.note(base, reference, method, source, reason);
+        }
+
+        @Override
+        public void gap(String kind, String target, String reason) {
+            this.target.gap(kind, target, reason);
+        }
+
+        @Override
+        public Answer request(CanonicalUrl base, Request request) {
+            return target.request(base, request);
+        }
+
+        @Override
+        public boolean halted() {
+            return target.halted();
+        }
+    }
+}

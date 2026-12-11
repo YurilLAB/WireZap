@@ -45,6 +45,10 @@ final class Frontier {
                     .thenComparingLong(l -> l.sequence);
 
     private final TreeSet<Lead> leads = new TreeSet<>(ORDER);
+
+    /** The queued leads' keys, with how many leads hold each. */
+    private final java.util.Map<String, Integer> keys = new java.util.HashMap<>();
+
     private final Random random;
     private long sequence;
 
@@ -56,13 +60,22 @@ final class Frontier {
         lead.novel = novel;
         lead.tieBreak = random.nextLong();
         lead.sequence = sequence++;
-        leads.add(lead);
+        if (leads.add(lead)) {
+            keys.merge(lead.dedupKey(), 1, Integer::sum);
+        }
     }
 
     /** Puts back a lead taken earlier, keeping its tie-break. */
     void putBack(Lead lead) {
         lead.sequence = sequence++;
-        leads.add(lead);
+        if (leads.add(lead)) {
+            keys.merge(lead.dedupKey(), 1, Integer::sum);
+        }
+    }
+
+    /** Whether a lead with this key ({@link Lead#dedupKey()}) waits in the frontier. */
+    boolean holds(String key) {
+        return keys.containsKey(key);
     }
 
     /**
@@ -75,6 +88,7 @@ final class Frontier {
             Lead first = leads.pollFirst();
             boolean novel = isNovel.test(first);
             if (novel == first.novel) {
+                keys.computeIfPresent(first.dedupKey(), (k, n) -> n > 1 ? n - 1 : null);
                 return first;
             }
             first.novel = novel;
@@ -98,6 +112,7 @@ final class Frontier {
     List<Lead> drain() {
         List<Lead> all = new ArrayList<>(leads);
         leads.clear();
+        keys.clear();
         return all;
     }
 }

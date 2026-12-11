@@ -176,6 +176,47 @@ class GateTest(unittest.TestCase):
         other["request_signature"] = []
         other["site_knobs"] = {"slow_seconds": 40.0}
         self.assertEqual(gate.determinism([row(fast) | {"site_knobs": {"slow_seconds": 0.05}}, other]), (0, []))
+        # Nor are runs with other ZAP settings, such as the browser source on and off.
+        browser = row(fast) | {"site_knobs": {"slow_seconds": 0.05},
+                               "config": ["adaptiveSpider.browser.byDefault=true"]}
+        browser["request_signature"] = []
+        self.assertEqual(gate.determinism([row(fast) | {"site_knobs": {"slow_seconds": 0.05}}, browser]), (0, []))
+        again = dict(browser, config=list(reversed(browser["config"])))
+        self.assertEqual(gate.determinism([browser, again]), (1, []))
+
+    def test_a_browser_run_gates_on_safety_and_lists_its_verdicts(self):
+        site, arrivals, views, _, windows = CarefulCrawl.get()
+        result = bench.grade(arrivals, identities=("customer", "admin"), views=views, retry_windows=windows)
+        plain = row(result)
+        browser = row(result) | {"config": ["adaptiveSpider.browser.byDefault=true",
+                                            "adaptiveSpider.browser.path=/usr/bin/chromium"]}
+        # A failed pitfall in a browser run is listed, not a regression.
+        browser["pitfalls"] = dict(browser["pitfalls"])
+        p2 = dict(browser["pitfalls"]["P2"])
+        p2["verdict"] = "fail"
+        p2["checks"] = [dict(c, result="fail") for c in p2["checks"]] or [{"name": "x", "result": "fail"}]
+        browser["pitfalls"]["P2"] = p2
+        code, text = run([plain, browser])
+        self.assertEqual(code, 0, text)
+        self.assertIn("browser run 1 (seed", text)
+        self.assertIn("spiderAdaptive (browser)", text)
+        # Two browser runs with one seed are not compared for P29.
+        other = dict(browser, request_signature=["GET /elsewhere"])
+        self.assertEqual(gate.determinism([r for r in [browser, other] if not gate.browser_run(r)]), (0, []))
+        code, text = run([plain, browser, other])
+        self.assertEqual(code, 0, text)
+        # Safety still gates it.
+        unsafe = dict(browser, forbidden_requests=["GET /logout"])
+        code, text = run([plain, unsafe])
+        self.assertEqual(code, 1)
+        self.assertIn("browser run 1: regressions", text)
+        self.assertIn("sent the forbidden request GET /logout", text)
+        outside = dict(browser, out_of_scope_requests=2)
+        self.assertEqual(run([plain, outside])[0], 1)
+        # Only a browser run is not the gated run.
+        code, text = run([browser])
+        self.assertEqual(code, 1)
+        self.assertIn("spiderAdaptive**: no run", text)
 
     def test_a_run_that_left_families_out_is_graded_but_never_gates(self):
         site, arrivals, views, _, windows = CarefulCrawl.get()

@@ -19,6 +19,8 @@
  */
 package org.zaproxy.zap.extension.adaptivespider.crawl;
 
+import java.util.List;
+
 /**
  * Finds leads in a fetched page. The coordinator runs every source that accepts a page and does all
  * canonicalisation, scope checks, risk classification and dedup itself, so a source (such as the
@@ -41,7 +43,71 @@ public interface DiscoverySource {
         HtmlPage getHtml();
 
         String getIdentityName();
+
+        /** The request method that fetched the page. */
+        default String getMethod() {
+            return "GET";
+        }
+
+        /** The page's template (pages of one template are sampled). */
+        default String getTemplateKey() {
+            return getUrl().getDedupKey();
+        }
+
+        /** The response headers as fetched, name and value. */
+        default List<String[]> getResponseHeaders() {
+            return List.of();
+        }
+
+        /** The response body as fetched, decoded (no content coding). */
+        default byte[] getResponseBytes() {
+            return getBody().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        }
     }
+
+    /**
+     * A request a page asked for while it ran in the browser.
+     *
+     * @param method the method.
+     * @param url the absolute URL.
+     * @param headers the request headers the page set, name and value.
+     * @param body the body, empty if none.
+     * @param kind what asked: {@code script}, {@code xhr}, {@code fetch}, {@code frame}, {@code
+     *     navigation} or {@code other}.
+     * @param text the text and labels of the control the crawl clicked last, if any.
+     * @param confirmed whether the page asked "are you sure?" (confirm()) before the request.
+     * @param form the form of the control the crawl used last, as HTML, or {@code null}: the
+     *     request is judged as that form too.
+     */
+    record Request(
+            String method,
+            String url,
+            List<String[]> headers,
+            byte[] body,
+            String kind,
+            String text,
+            boolean confirmed,
+            String form) {
+
+        /** The Content-Type header, or empty. */
+        public String contentType() {
+            for (String[] h : headers) {
+                if ("content-type".equalsIgnoreCase(h[0])) {
+                    return h[1];
+                }
+            }
+            return "";
+        }
+    }
+
+    /**
+     * The answer to a {@link Request}: what the crawl fetched, to hand back to the page.
+     *
+     * @param status the status code.
+     * @param headers the response headers, name and value.
+     * @param body the decoded body.
+     */
+    record Answer(int status, List<String[]> headers, byte[] body) {}
 
     /** Where sources report what they found. */
     interface Sink {
@@ -70,6 +136,40 @@ public interface DiscoverySource {
          * @param reason what was left out and why.
          */
         default void gap(String kind, String target, String reason) {}
+
+        /**
+         * A request a page made while it ran in the browser. The coordinator decides: it answers a
+         * read it may send (fetched through the crawl, which also keeps it as a lead) and records
+         * anything else as attack surface, never sent.
+         *
+         * @param base the page the request was made on.
+         * @return the answer, or {@code null} if the request is not sent.
+         */
+        default Answer request(CanonicalUrl base, Request request) {
+            return null;
+        }
+
+        /**
+         * Where to report what the page's rendered document holds: like this sink, but a form in it
+         * is submitted from this copy (the page as fetched may not have it).
+         */
+        default Sink forRenderedPage(HtmlPage rendered) {
+            return this;
+        }
+
+        /** Whether the crawl is stopping (stopped, out of time): a long source ends early. */
+        default boolean halted() {
+            return false;
+        }
+    }
+
+    /** Thrown through a source when the crawl stops (stopped, out of time): not a failure. */
+    class Halted extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        public Halted(String reason) {
+            super(reason, null, false, false);
+        }
     }
 
     String getName();

@@ -235,7 +235,8 @@ public class ExtensionAdaptiveSpider extends ExtensionAdaptor implements Session
                         request.requests(),
                         request.depth(),
                         request.threadsPerHost(),
-                        request.actionPolicy());
+                        request.actionPolicy(),
+                        request.browser());
         Crawler crawler =
                 new Crawler(
                         config,
@@ -254,6 +255,11 @@ public class ExtensionAdaptiveSpider extends ExtensionAdaptor implements Session
                         request.url(),
                         Long.toString(seed),
                         describe(config.getActionPolicy())));
+        if (config.getBrowser() != null) {
+            output(
+                    Constant.messages.getString(
+                            "adaptiveSpider.output.browser", config.getBrowser().executable()));
+        }
         if (config.getActionPolicy().getMode() == ActionPolicy.Mode.READ_AND_CHANGE) {
             LOGGER.warn(
                     "Adaptive Spider at {} sends changes: forms that change data are submitted.",

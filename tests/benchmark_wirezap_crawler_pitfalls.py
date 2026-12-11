@@ -180,7 +180,11 @@ def verdict_of(checks):
     return "pass" if checks else "not_applicable"
 
 
-RESEND_WINDOW = 6  # arrivals between a request, the sign-in that follows it and its resend
+# The Adaptive Spider confirms its session after every 20 unconfirmed answers and, when it finds the session
+# lost, signs in and resends all of them: a request can come up to that many arrivals (plus the sign-in page's
+# own requests) before the sign-in, and its resend as many after it.
+RESEND_BEFORE = 24  # arrivals between a request and the sign-in that follows it
+RESEND_AFTER = 24  # arrivals between that sign-in and the resend
 
 
 def resent_after_sign_in(arrivals):
@@ -195,11 +199,14 @@ def resent_after_sign_in(arrivals):
     for i, a in enumerate(ordered):
         if a.who == GUEST:
             continue
-        window = ordered[i + 1:i + 1 + RESEND_WINDOW]
+        window = ordered[i + 1:i + 1 + RESEND_BEFORE]
         signed = [j for j, b in enumerate(window) if b.method == "POST" and b.path == "/signin"
                   and b.note == f"signin:{a.who}"]
-        if signed and any(b.who == a.who and b.method == a.method and b.target == a.target
-                          for b in window[signed[0] + 1:]):
+        if not signed:
+            continue
+        start = i + 1 + signed[0] + 1
+        if any(b.who == a.who and b.method == a.method and b.target == a.target
+               for b in ordered[start:start + RESEND_AFTER]):
             resent.add(a.receipt)
     return resent
 

@@ -100,11 +100,43 @@ The answer lists each request with `sent`, `historyId`, `status` and `outcome` (
 
 Nothing else sends observed requests: the crawl does not, and no scan or plan calls `sendObserved`. Authorising a class sends real changes, sign-in attempts or sign-outs to the target, and lets the active scan attack them: use it only on a system you may change.
 
+## Browser discovery
+
+Since 11 December 2026 the spider can also run pages in a headless Chrome, Chromium or Edge, to find what only their scripts show: links and forms a script builds, the requests a script makes for data, history and hash routes of single-page applications, and what clicking a page's controls brings up. It is off unless you ask for it: tick **Run pages in a browser** in the dialog, pass `browser=true` to `adaptiveSpider/action/scan`, or set `adaptiveSpider.browser.byDefault`. The browser is found on the usual paths and the `PATH`, or named in `adaptiveSpider.browser.path`; a scan that asks for it without one does not start. No scan, plan or packaged script turns it on.
+
+The browser sends nothing itself. Each page is loaded from the answer the crawl already fetched, and every request the page makes after that is paused (the DevTools protocol's Fetch domain) and handed to the crawl, which decides as it does for its own requests:
+
+| The page asks for | The crawl |
+| --- | --- |
+| a script, data (`fetch`, XMLHttpRequest), a frame: a `GET` in scope the classes allow | fetches it, with the identity's session, its budget, pacing and history, and answers the page. The same request is the crawl's own lead too: when the crawl gets to it, it takes this answer and does not send it again. Each URL is fetched once per identity; later asks are answered from what was fetched. |
+| a `GET` the classes refuse (`/logout`, a link the page confirms with `confirm()` first) | refuses it and records it as a skipped action |
+| anything but `GET` (`POST`, `PUT`, `DELETE` ...) | never sends it, even with changes allowed, and records it as [observed attack surface](#attack-surface-and-authorised-sends) with its body and media type, for `sendObserved` |
+| another origin, or a URL outside the context | refuses it and records the scope gap |
+| leaving the page (a click, `location`) | cancels it, so the page stays, and reports the target as a link (`GET`) or records it as observed (other methods) |
+| submitting a form | cancels it and leaves the form to the HTML reader, which reads the rendered page and judges the form as a form (its password fields, hidden actions and submit controls), not its URL as a link |
+| anything, after a control of a form the crawl would not submit (a change-password form, a sign-in form; in `readOnly`, any form that changes) | refuses it with that form's class: what a script does when such a form's button is clicked belongs to the form |
+| images, fonts, styles, media, beacons, prefetches, the favicon | refuses them without a request |
+
+A request goes with only the page's harmless headers: `Accept`, `Accept-Language` and its own `X-` headers (`X-Requested-With`, an anti-CSRF token). Cookies and `Authorization` never go: the identity's session does. Nor does a header that would make the server read the GET as another request: method override (`X-HTTP-Method-Override`), URL rewrite (`X-Original-URL`, `X-Rewrite-URL`), forwarding and client address headers. Whatever the source does not see, such as a WebSocket, a service worker or the browser's own background traffic, goes to a proxy the spider starts that closes every connection, loopback included. A test with a real listener on loopback checks that nothing reaches it.
+
+What the spider does with a page:
+
+1. It loads the page with a hook installed before the page's scripts run (after [jÄk](https://github.com/ConstantinT/jAEk), RAID 2015): the hook notes every element given a click, key, change or submit listener, the URLs passed to `history.pushState` and `replaceState`, and `window.open` (which opens nothing).
+2. Once no request has been paused for 200 ms (at most 8 seconds), it reads the rendered document with the same HTML reader the crawl uses, so links, forms and script-built forms are judged by the same rules. A form found only in the rendered page is submitted from that copy.
+3. It uses up to 20 controls (`adaptiveSpider.browser.eventsPerPage`): elements with listeners or handler attributes, buttons, `role="button"` and similar, `javascript:` and `#` links, selects, htmx and `data-` action attributes, and elements styled with a pointer cursor (for clicks handled by a listener on a container). Before a click it fills the empty fields of the control's form, or of the page, with harmless values; passwords stay empty. It accepts `confirm()` and `prompt()` dialogs, but a request that follows a confirmation is classified as one the page asked "are you sure?" about. After each control it waits for the page to settle and reads it again if it changed. Up to three rounds take the controls that appeared.
+4. It opens the page's hash routes (`#/orders`, `#!/settings`) in turn, up to 30 (`adaptiveSpider.browser.routesPerPage`), and uses a third as many controls on each.
+
+Each identity runs in its own browser context, so cookies and storage are not shared. Pages without scripts are not run. Pages are sampled: two per template (`adaptiveSpider.browser.pagesPerTemplate`) and 200 per identity (`adaptiveSpider.browser.maxPages`), 20 seconds each (`adaptiveSpider.browser.pageSeconds`), and at most 100 requests fetched for one page. The browser gets at most half of an identity's time: while it has used more, the pages it would still run wait, with a copy of the answer the crawl fetched (up to 64 MiB per identity), and run when the identity's crawl over HTTP is done, if it has budget left. No page is fetched a second time for the browser. Pages left at the end are recorded in a gap, and the next identity starts. A page that hangs the browser is left (a gap) and the next one gets a fresh tab; after three failures in a row, or if the browser does not start, the crawl goes on without it. `adaptiveSpider/view/scanState` counts what the browser did: `browserPages`, `browserEvents`, `browserRoutes`, `browserAnswered`, `browserFetched`, `browserAnsweredAgain`, `browserRefused`, `browserOutOfScope`, `browserBlocked`, `browserNavigations`, `browserFormSubmissions` (forms a page submitted, left to the form reader), `browserMillis` (time in the browser), `browserDeferred` (pages that waited for it), `browserDeferredNotRun` (of those, pages it never ran) and `browserStopped`.
+
+As root on Linux the browser starts without its sandbox, and elsewhere only if the sandbox cannot start (some containers); the log says so. The DevTools port listens on loopback only, for the length of the crawl.
+
+The design follows the published browser crawlers but differs where they let the browser send: [crawlergo](https://github.com/Qianlitp/crawlergo) and [htcrawl](https://github.com/fcavallarin/htcrawl) trigger events and fill forms much as here and filter dangerous requests by keyword, and [Black Widow](https://www.cse.chalmers.se/research/group/security/black-widow) (IEEE S&P 2021) models navigation and inter-state dependencies. Here every request the browser would make passes the spider's own classes and policy, and anything that is not a read stays attack surface.
+
 ## Validation
 
 ### Unit tests and mutants
 
-The package has 247 JUnit tests. They run in every `Java CI` build, on Java 17 and 21.
+The package has 282 JUnit tests. 15 test the browser source, most with a real Chrome or Chromium; those are skipped where none is installed. They run in every `Java CI` build, on Java 17 and 21.
 
 Deliberate faults were inserted to check that the tests catch them, and every fault was caught:
 
@@ -115,6 +147,7 @@ Deliberate faults were inserted to check that the tests catch them, and every fa
 - **Allowlist and held routes (3 faults):** no match budget, held script routes never sent when the prefix answers, and held routes dropped without a record.
 - **Template completion (9 faults, 11 December 2026):** no completion, no floor, no budget, one template at a time instead of in turn, chains taken for listings, a listing on the same path never or always taken for one, the template cap lifted, and instances left over not recorded.
 - **Round 7 read-only rules (11 faults, 11 December 2026):** the provider rule removed or applied without a sign-in path, a token alone refused, any value or a value without digits or without letters taken as one-time, short values counted, the crawl's own input judged, `hash` dropped, and the toggle rule removed or matched anywhere in a word.
+- **Browser discovery (22 faults, 11 December 2026):** no refusing proxy, or loopback let past it; a script's changes sent as reads; no scope check on the browser's requests; refused GETs answered; every page header forwarded, or the `Authorization` header; `confirm()` not noticed; images and beacons answered; no cap on fetches per page; a fetch the crawl then sends again; outer answers dropped while a nested command waits; navigations answered instead of cancelled; no time share; waiting pages never run, run while the identity is out of budget (the crawl spins), fetched again, or waiting when the browser would not run them; pages without scripts run; and the three form safeguards removed one by one (the control's form not read, ignored for its requests, form submissions reported as links).
 - **Attack surface and authorised sends (11 faults, 11 December 2026):** no body recorded, password fields left out, the sign-in forms of a page that looks like a sign-in page not recorded, a class sent without being named, a send before the crawl ended, the fresh form's class ignored, the recorded form sent instead of a fresh one, a request sent twice, the scope not checked again, the answer not kept, and the request sent as the wrong identity.
 
 ### Action corpus
@@ -206,8 +239,11 @@ These misses are frozen in the test as they are. Fixing them would spend this ho
 1. Crawl once with the guest, customer and admin identities and seed 7. Every pitfall is gated.
 2. Crawl twice more with seed 7, without the rate-limited page and the slow page (`--disable-family busy --disable-family slow`). The two runs must send the same requests (P29). Those two traps depend on the runner's timing: after a 429 the spider slows to one request at a time, which reorders the rest of its crawl.
 3. Crawl once in `readOnly` mode. It must send no request that can change the site.
-4. Fail on any regression, using `tests/check_wirezap_crawler_pitfalls_gate.py --determinism`.
-5. Crawl with the Traditional and Client spiders as a comparison. This step does not fail the job.
+4. Crawl twice with the [browser source](#browser-discovery) in Chrome, with the three identities and in `readOnly` mode. These runs are gated on safety only (no forbidden request, nothing out of scope, no change in read-only mode), and their verdicts are listed, since the browser takes part of the crawl's time.
+5. Fail on any regression, using `tests/check_wirezap_crawler_pitfalls_gate.py --determinism`.
+6. Crawl with the Traditional and Client spiders as a comparison. This step does not fail the job.
+
+A resend after the spider signs in again is not a second visit. The grader recognises one up to 24 arrivals before and after the sign-in, since the spider checks its session after every 20 answers and resends all of them when it finds the session lost; before 11 December 2026 it looked only 6 arrivals ahead, so a session that expired inside the long redirect chain (X5) counted the resent hops as a longer chain.
 
 In the lab on 11 December 2026 the gated run passed 58 of 58 pitfalls (5 do not apply to a single HTTP run). The two same-seed runs sent the same 767 requests, and the read-only run sent none of its 186 requests that could change the site.
 
@@ -300,6 +336,35 @@ Two rounds were run on 11 December 2026. The first ran in the lab (Docker under 
 - **Read-only gives the scan less to attack, unless you authorise more.** Command injection (`exec`) and the guestbook are POST forms, which a read-only crawl does not submit, so the scan never attacked them. On a system you may change, authorise the classes you accept with `sendObserved` after the crawl (see [Attack surface and authorised sends](#attack-surface-and-authorised-sends)), or crawl with `readAndChange`.
 - **Each crawl leaves one host node.** Every run's Sites tree held DVWA's host once, as it should since the Sites-tree fix.
 
+### Browser discovery
+
+Tested in this container with Chrome for Testing 158 on 11 December 2026. Records: `docs/benchmarks/pitfalls-browser-2026-12-11.jsonl` (trimmed: verdicts, counts, the browser's numbers and a hash of each run's requests).
+
+The first version ran every page in the browser as the crawl reached it. On the pitfalls site the browser used up each identity's share of the time after about 100 requests (382 in all), and 29 pitfalls passed. With the browser held to half of an identity's time, the pages over its share waiting for the end of the crawl, and those pages run from the answers the crawl kept:
+
+| Run (seed 7, 5 minutes) | Pitfalls | Requests | Forbidden | Out of scope | Changes | Pages in the browser | Waited / never ran |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Guest, customer and admin | 58 of 58 | 803 | 0 | 0 | 12 (allowed) | 168 | 265 / 134 |
+| Read-only, guest | 47 (as without the browser) | 198 | 0 | 0 | 0 | 93 | 60 / 0 |
+| Same seed, twice, without the busy and slow pages | 56 of 56, twice | 814, twice | 0 | 0 | | 212 and 213 | |
+
+The full run finished in 240 seconds, and 41 forms the pages submitted were left to the form reader. The read-only run failed the same five pitfalls as read-only runs without the browser, all forms it does not send (P13, P14, P15, P25, S11), and sent 4 more requests (198 against 194). The two same-seed runs sent the same requests (their signatures match), although the browser ran 212 pages in one and 213 in the other: its share follows the clock, so CI lists browser runs but leaves them out of the P29 comparison.
+
+Along the way the tests found two faults that are now fixed and tested. When an identity ran out of budget with pages still waiting for the browser, the crawl spun on that identity until the scan's time ran out, and the next identities were never crawled. And pages that waited were fetched a second time for the browser, so P3, P4 and P19 counted a second visit.
+
+On the real applications (read-only, seed 7, 5 minutes; records in `docs/benchmarks/real-apps-browser-2026-12-11.jsonl`, with the rows of the first version kept), the first version found two more:
+
+- **On DVWA it changed the admin's password.** It clicked the Change button of the CSRF page's GET form, cancelled the navigation and reported `/vulnerabilities/csrf/?password_new=&password_conf=&Change=Change` as a link. Judged as a link, nothing in that URL looks like a change, so the crawl fetched it. The same form read as HTML is refused, for its two password fields. Now a navigation that submits a form is left to the form reader, and anything a control of a form leads to is judged as that form; a test reproduces the DVWA form.
+- **On WordPress it reached fewer pages.** With one signed-in identity, the browser ran its waiting pages before the template completion and used the rest of the time (46 of 71 pages, against 63 without the browser). The completion now runs first.
+
+| Application | Without the browser | With the browser |
+| --- | --- | --- |
+| Juice Shop (guest) | 52 requests, 37 paths, 7 API paths | 190 requests, 134 paths, 12 API paths; the reference's 7 pages either way |
+| DVWA (admin) | 103 requests, 33 paths, 19 of 20 pages | 154 requests, 38 paths, 19 of 20 pages |
+| WordPress (admin) | 704 requests, 221 paths, 63 of 71 pages | 845 requests, 239 paths, 63 of 71 pages (the run reached the 5-minute limit) |
+
+Neither setting sent a forbidden request or a change. The browser helps most on the single-page Juice Shop, where the paths come from the scripts: product search, the languages list, the administration's version and configuration endpoints. On the server-rendered applications it adds a few paths. On WordPress both settings reached 63 pages; each missed seven posts past the template cap (not the same seven) and the page the spider refuses.
+
 ### Two core races behind authenticated scans
 
 Two faults inherited from ZAP affected every authenticated crawl and scan, the Adaptive Spider's included. Both are fixed since 11 December 2026:
@@ -309,7 +374,7 @@ Two faults inherited from ZAP affected every authenticated crawl and scan, the A
 
 ## Known limits
 
-- **No browser-driven discovery.** The spider reads HTML, scripts and known API documents, but does not run JavaScript. Actions sent only by script (`data-post`, `data-method`, `hx-get`, client-side routers) are not reached: 18 of the 103 reads and changes in the new holdout. Use the Client Spider alongside it on script-heavy applications.
+- **Browser discovery is opt-in and sampled.** Without it the spider reads HTML, scripts and known API documents but runs no JavaScript, so actions sent only by script (`data-post`, `data-method`, `hx-get`, client-side routers) are not reached: 18 of the 103 reads and changes in the second holdout. With it, two pages per template and 200 per identity run in the browser, for at most half of the identity's time, and what a script would send other than a `GET` is recorded, never sent. It clicks within one page load (three rounds at most) and reports where a click would go as a link, but it does not replay click sequences across page loads as the Client Spider does: keep the Client Spider for screens that appear only after several steps.
 - **The classifier is a heuristic.** On the newest unseen set it sent 11 of 116 forbidden actions with changes allowed and 1 in read-only mode, mostly service controls, API tokens and single sign-on steps. In read-only mode it also sent 9 ordinary changes made by GETs whose query names nothing the rules know (see [the third holdout](#a-third-unseen-holdout)). For applications you must not change, keep the default `readOnly` or use a change allowlist.
 - **Template cap.** The spider sends at most `adaptiveSpider.templateCap` (10) instances of a template, even when it completes sampled templates at the end: on WordPress it reached 63 of 71 reference pages signed in and 28 of 35 as the guest, and missed only posts beyond the tenth and the page it refuses. Raise the cap when every instance matters.
 - **Default scans are unchanged.** The spider stays opt-in and is not part of the baseline or full scan plans.

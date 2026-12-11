@@ -50,6 +50,7 @@ public final class CrawlConfig {
     private final boolean probeWellKnown;
     private final boolean graphqlIntrospection;
     private final ActionPolicy actionPolicy;
+    private final BrowserOptions browser;
 
     /** The most threads per host any caller (API, options, dialog) gets. */
     public static final int MAX_THREADS_PER_HOST = 8;
@@ -75,6 +76,7 @@ public final class CrawlConfig {
         this.probeWellKnown = b.probeWellKnown;
         this.graphqlIntrospection = b.graphqlIntrospection;
         this.actionPolicy = b.actionPolicy;
+        this.browser = b.browser;
     }
 
     public static long clamp(long v, long min, long max) {
@@ -146,6 +148,11 @@ public final class CrawlConfig {
         return actionPolicy;
     }
 
+    /** The browser source's settings, or {@code null} when pages are not run in a browser. */
+    public BrowserOptions getBrowser() {
+        return browser;
+    }
+
     @Override
     public String toString() {
         return "maxDurationMillis="
@@ -175,7 +182,9 @@ public final class CrawlConfig {
                 + " graphqlIntrospection="
                 + graphqlIntrospection
                 + " actionPolicy="
-                + actionPolicy;
+                + actionPolicy
+                + " browser="
+                + (browser == null ? "off" : browser);
     }
 
     /** Builds a {@link CrawlConfig}; values below the minimum are raised to it. */
@@ -195,6 +204,7 @@ public final class CrawlConfig {
         private boolean probeWellKnown = true;
         private boolean graphqlIntrospection;
         private ActionPolicy actionPolicy = ActionPolicy.DEFAULT;
+        private BrowserOptions browser;
 
         private Builder() {}
 
@@ -271,6 +281,12 @@ public final class CrawlConfig {
         /** Whether and where changes are sent; {@code null} means the default. */
         public Builder actionPolicy(ActionPolicy value) {
             this.actionPolicy = value == null ? ActionPolicy.DEFAULT : value;
+            return this;
+        }
+
+        /** Runs pages in a browser with these settings; {@code null} (the default) does not. */
+        public Builder browser(BrowserOptions value) {
+            this.browser = value;
             return this;
         }
 

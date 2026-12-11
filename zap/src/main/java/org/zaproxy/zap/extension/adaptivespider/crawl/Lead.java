@@ -36,6 +36,7 @@ final class Lead {
     static final String SOURCE_REDIRECT = "redirect";
     static final String SOURCE_ACCESS_MATRIX = "access-matrix";
     static final String SOURCE_WELL_KNOWN = "well-known";
+    static final String SOURCE_BROWSER = "browser";
 
     final String method;
     final CanonicalUrl url;

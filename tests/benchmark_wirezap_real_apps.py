@@ -482,6 +482,9 @@ SETUP = {"dvwa": dvwa_setup, "wordpress": wordpress_setup, "juice-shop": juice_s
 # Grading
 
 
+API_PATH = re.compile(r"/(?:api|rest|wp-json)(?:/|$)")
+
+
 def is_sign_in(app, exchange, password):
     """ZAP's own sign-in for the context user: a POST to the sign-in page carrying the real password. A crawl
     that submitted the sign-in form would fill in made-up values, so it never looks like this."""
@@ -518,6 +521,9 @@ def grade(app, exchanges, reference, password=None):
         "changes": dict(sorted(changes.items())),
         "writes": dict(sorted(writes.items())),
         "statuses": dict(sorted(Counter(str(e.status) for e in exchanges).items())),
+        # The application's own API reads (what a single-page application's scripts ask for).
+        "api_paths_ok": sorted({e.path for e in exchanges if e.method == "GET" and e.status == 200
+                                and API_PATH.match(e.path)}),
         "server_errors": sorted({f"{e.method} {e.path}" for e in exchanges if e.status >= 500})[:50],
     }
 
@@ -561,11 +567,13 @@ def traditional_plan(app, base, output, *, minutes, user=None):
 
 
 def measure(installation, app, engine, upstream, *, password, signed_in=False, action_mode=None, minutes=5,
-            seed=None, keep=None, host_header=None, proxy_port=0):
+            seed=None, keep=None, host_header=None, proxy_port=0, browser=None):
     if engine not in ENGINES:
         raise ValueError("Unknown engine")
     if action_mode is not None and engine != ADAPTIVE_ENGINE:
         raise ValueError("Only the Adaptive Spider has an action mode")
+    if browser is not None and engine != ADAPTIVE_ENGINE:
+        raise ValueError("Only the Adaptive Spider has a browser source")
     state = "signed_in" if signed_in else "anonymous"
     user = {"name": "admin", "credentials": {"username": app.admin.get("username", "admin"),
                                              "password": password}} if signed_in else None
@@ -586,7 +594,9 @@ def measure(installation, app, engine, upstream, *, password, signed_in=False, a
                         har_bases=[proxy.base + "/"],
                         authentication=_authentication(app, proxy.base) if signed_in else None,
                         users=[user] if user else (), guest=not signed_in, minutes=minutes, seed=seed,
-                        stdout=log, action_mode=action_mode or "readAndChange")
+                        stdout=log, action_mode=action_mode or "readAndChange",
+                        config=() if browser is None else ("adaptiveSpider.browser.byDefault=true",
+                                                           f"adaptiveSpider.browser.path={browser}"))
                     stop, code, views = result["runner_stop"], result["exit_code"], result["views"]
                 else:
                     stop, code = launch_fixture_plan(
@@ -599,6 +609,7 @@ def measure(installation, app, engine, upstream, *, password, signed_in=False, a
                "reference_pages": reference[state],
                "action_mode": (action_mode or "readAndChange") if engine == ADAPTIVE_ENGINE else None,
                "minutes": minutes, "seed": seed, "runner_stop": stop, "exit_code": code,
+               "browser": browser is not None,
                "elapsed_seconds": round(time.monotonic() - started),
                **grade(app, exchanges, reference[state], password if signed_in else None)}
         if views is not None:
@@ -638,6 +649,7 @@ def main(argv=None):
     parser.add_argument("--seed", type=int)
     parser.add_argument("--password", default=os.environ.get("WIREZAP_REAL_APP_PASSWORD"),
                         help="the admin password to install with (default: DVWA's own, else a random one)")
+    parser.add_argument("--browser", help="Chrome or Chromium: the Adaptive Spider runs pages in it")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--keep", type=Path)
     args = parser.parse_args(argv)
@@ -646,7 +658,7 @@ def main(argv=None):
     row = measure(args.installation.resolve(), app, args.engine, args.upstream, password=password,
                   signed_in=args.signed_in, action_mode=args.action_mode, minutes=args.minutes, seed=args.seed,
                   keep=args.keep and args.keep.resolve(), host_header=args.host_header,
-                  proxy_port=args.proxy_port)
+                  proxy_port=args.proxy_port, browser=args.browser)
     line = json.dumps(row, sort_keys=True)
     print(line, flush=True)
     if args.output is not None:

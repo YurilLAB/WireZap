@@ -47,6 +47,7 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
     private static final String FIELD_READ_ONLY = "adaptiveSpider.dialog.readOnly";
     private static final String FIELD_CHANGES_WARNING = "adaptiveSpider.dialog.changesWarning";
     private static final String FIELD_ALLOWLIST = "adaptiveSpider.dialog.allowlist";
+    private static final String FIELD_BROWSER = "adaptiveSpider.dialog.browser";
 
     private final ExtensionAdaptiveSpider extension;
 
@@ -64,6 +65,7 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
         addReadOnlyField(
                 FIELD_CHANGES_WARNING, Constant.messages.getString(FIELD_CHANGES_WARNING), true);
         addMultilineField(FIELD_ALLOWLIST, String.join("\n", p.getChangeAllowlist()));
+        addCheckBoxField(FIELD_BROWSER, p.isBrowserByDefault());
         pack();
     }
 
@@ -182,6 +184,7 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
                         -1,
                         null,
                         0,
-                        policy()));
+                        policy(),
+                        getBoolValue(FIELD_BROWSER)));
     }
 }

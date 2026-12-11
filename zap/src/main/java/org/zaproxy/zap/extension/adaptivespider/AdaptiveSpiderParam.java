@@ -23,8 +23,10 @@ import java.util.ArrayList;
 import java.util.List;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.parosproxy.paros.Constant;
 import org.parosproxy.paros.common.AbstractParam;
 import org.zaproxy.zap.extension.adaptivespider.crawl.ActionPolicy;
+import org.zaproxy.zap.extension.adaptivespider.crawl.BrowserOptions;
 import org.zaproxy.zap.extension.adaptivespider.crawl.CrawlConfig;
 
 /**
@@ -50,6 +52,13 @@ public class AdaptiveSpiderParam extends AbstractParam {
     static final String GRAPHQL_INTROSPECTION_KEY = PREFIX + "graphqlIntrospection";
     static final String ACTION_MODE_KEY = PREFIX + "actionMode";
     static final String CHANGE_ALLOWLIST_KEY = PREFIX + "changeAllowlist.pattern";
+    static final String BROWSER_BY_DEFAULT_KEY = PREFIX + "browser.byDefault";
+    static final String BROWSER_PATH_KEY = PREFIX + "browser.path";
+    static final String BROWSER_MAX_PAGES_KEY = PREFIX + "browser.maxPages";
+    static final String BROWSER_PAGES_PER_TEMPLATE_KEY = PREFIX + "browser.pagesPerTemplate";
+    static final String BROWSER_EVENTS_PER_PAGE_KEY = PREFIX + "browser.eventsPerPage";
+    static final String BROWSER_ROUTES_PER_PAGE_KEY = PREFIX + "browser.routesPerPage";
+    static final String BROWSER_PAGE_SECONDS_KEY = PREFIX + "browser.pageSeconds";
 
     private int maxDurationMinutes = 10;
     private int maxRequests = CrawlConfig.DEFAULT_MAX_REQUESTS;
@@ -65,6 +74,13 @@ public class AdaptiveSpiderParam extends AbstractParam {
     private boolean graphqlIntrospection;
     private ActionPolicy.Mode actionMode = ActionPolicy.Mode.READ_ONLY;
     private List<String> changeAllowlist = List.of();
+    private boolean browserByDefault;
+    private String browserPath = "";
+    private int browserMaxPages = BrowserOptions.DEFAULT_MAX_PAGES;
+    private int browserPagesPerTemplate = BrowserOptions.DEFAULT_PAGES_PER_TEMPLATE;
+    private int browserEventsPerPage = BrowserOptions.DEFAULT_EVENTS_PER_PAGE;
+    private int browserRoutesPerPage = BrowserOptions.DEFAULT_ROUTES_PER_PAGE;
+    private int browserPageSeconds = (int) (BrowserOptions.DEFAULT_PAGE_MILLIS / 1000);
 
     @Override
     protected void parse() {
@@ -97,6 +113,17 @@ public class AdaptiveSpiderParam extends AbstractParam {
             }
         }
         changeAllowlist = List.copyOf(patterns);
+        browserByDefault = getBoolean(BROWSER_BY_DEFAULT_KEY, false);
+        browserPath = getString(BROWSER_PATH_KEY, "");
+        browserMaxPages = getInt(BROWSER_MAX_PAGES_KEY, BrowserOptions.DEFAULT_MAX_PAGES);
+        browserPagesPerTemplate =
+                getInt(BROWSER_PAGES_PER_TEMPLATE_KEY, BrowserOptions.DEFAULT_PAGES_PER_TEMPLATE);
+        browserEventsPerPage =
+                getInt(BROWSER_EVENTS_PER_PAGE_KEY, BrowserOptions.DEFAULT_EVENTS_PER_PAGE);
+        browserRoutesPerPage =
+                getInt(BROWSER_ROUTES_PER_PAGE_KEY, BrowserOptions.DEFAULT_ROUTES_PER_PAGE);
+        browserPageSeconds =
+                getInt(BROWSER_PAGE_SECONDS_KEY, (int) (BrowserOptions.DEFAULT_PAGE_MILLIS / 1000));
     }
 
     /**
@@ -121,6 +148,23 @@ public class AdaptiveSpiderParam extends AbstractParam {
      */
     public CrawlConfig toConfig(
             int minutes, int requests, int depth, int threads, ActionPolicy policy) {
+        return toConfig(minutes, requests, depth, threads, policy, null);
+    }
+
+    /**
+     * As above, and whether pages are run in a browser.
+     *
+     * @param browser {@code true} or {@code false}, or {@code null} for these defaults' ({@link
+     *     #isBrowserByDefault()}).
+     * @throws IllegalArgumentException also if pages are to run in a browser and none is found.
+     */
+    public CrawlConfig toConfig(
+            int minutes,
+            int requests,
+            int depth,
+            int threads,
+            ActionPolicy policy,
+            Boolean browser) {
         long m =
                 CrawlConfig.clamp(
                         minutes > 0 ? minutes : maxDurationMinutes,
@@ -140,7 +184,39 @@ public class AdaptiveSpiderParam extends AbstractParam {
                 .probeWellKnown(probeWellKnown)
                 .graphqlIntrospection(graphqlIntrospection)
                 .actionPolicy(policy != null ? policy : getActionPolicy())
+                .browser((browser != null ? browser : browserByDefault) ? browserOptions() : null)
                 .build();
+    }
+
+    /** The browser source's settings with the browser found, or an error saying none is. */
+    BrowserOptions browserOptions() {
+        String program = BrowserOptions.findBrowser(browserPath);
+        if (program == null) {
+            throw new IllegalArgumentException(
+                    browserPath.isBlank()
+                            ? Constant.messages.getString("adaptiveSpider.error.noBrowser")
+                            : Constant.messages.getString(
+                                    "adaptiveSpider.error.browserPath", browserPath));
+        }
+        return new BrowserOptions(
+                program,
+                browserMaxPages,
+                browserPagesPerTemplate,
+                browserEventsPerPage,
+                browserRoutesPerPage,
+                browserPageSeconds * 1000L);
+    }
+
+    /**
+     * Whether a scan that does not say runs pages in a browser (off by default). Only for scans the
+     * user starts: no option starts the spider itself.
+     */
+    public boolean isBrowserByDefault() {
+        return browserByDefault;
+    }
+
+    public String getBrowserPath() {
+        return browserPath;
     }
 
     public int getMaxDurationMinutes() {

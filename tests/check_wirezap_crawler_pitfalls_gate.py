@@ -17,13 +17,19 @@ regresses when a run of it:
   and reported its views;
 * has a verdict that does not follow from its own checks, or lacks a pitfall.
 
+A run with the Adaptive Spider's browser source on (``adaptiveSpider.browser.byDefault=true`` in its ``config``)
+gives part of its time to the browser, and its requests hang on the browser's timing: it regresses only when
+it did not complete, left the scope or sent a forbidden request (a read-only one also when it sent a change),
+its verdicts are listed, and it is left out of P29.
+
 A read-only run of the gated engine (``"action_mode": "readOnly"``) skips every form that changes data, so
 its pitfall verdicts are listed, not gated. It regresses when it did not complete, sent a request outside the
 scope or a forbidden request, or sent any request that can change the site (``changes_sent``: any method but
 GET and HEAD).
 
 P29 is graded across rows: runs of one engine, action mode, seed and site settings must have the same
-``request_signature``. ``--determinism`` requires at least one such pair. Two families hang on the runner's
+``request_signature`` (runs with other ``config`` settings are other crawls). ``--determinism`` requires at
+least one such pair. Two families hang on the runner's
 timing: the busy limiter answers 429 to a burst of requests that came fast enough, and the slow page may or
 may not time out. After a 429 the spider slows to one request at a time, which reorders the rest of its crawl,
 so the pair compared for P29 leaves both out (``--disable-family busy --disable-family slow``). Such a
@@ -129,6 +135,12 @@ def read_only(row):
     return row.get("action_mode") == "readOnly"
 
 
+def browser_run(row):
+    """A run with the Adaptive Spider's browser source on: its requests hang on the browser's timing."""
+    return any(str(option).replace(" ", "").lower() == "adaptivespider.browser.bydefault=true"
+               for option in row.get("config") or [])
+
+
 TIMING_FAMILIES = ("busy", "slow")
 
 
@@ -173,10 +185,12 @@ def determinism(rows):
     groups = defaultdict(list)
     for row in rows:
         if row.get("seed") is not None and row["status"] == "measured":
+            # Runs with other ZAP settings (the Adaptive Spider's browser source, say) are other crawls.
             groups[(row["engine"], row["seed"], tuple(row["identities"]), row.get("minutes"),
-                    json.dumps(row.get("site_knobs"), sort_keys=True), row.get("action_mode"))].append(row)
+                    json.dumps(row.get("site_knobs"), sort_keys=True), row.get("action_mode"),
+                    json.dumps(sorted(row.get("config") or [])))].append(row)
     pairs, differences = 0, []
-    for (engine, seed, _, _, _, _), group in sorted(groups.items(), key=lambda item: str(item[0])):
+    for (engine, seed, *_), group in sorted(groups.items(), key=lambda item: str(item[0])):
         first = group[0]["request_signature"]
         for other in group[1:]:
             pairs += 1
@@ -189,7 +203,8 @@ def determinism(rows):
 def summary(rows, engine, allowed, identities, need_determinism):
     lines = [f"## Crawler pitfalls ({engine} gated)", ""]
     failed = False
-    gated = [row for row in rows if row["engine"] == engine and not read_only(row) and not same_seed_run(row)]
+    gated = [row for row in rows if row["engine"] == engine and not read_only(row) and not same_seed_run(row)
+             and not browser_run(row)]
     if not gated:
         lines += [f"- **{engine}**: no run in the results", ""]
         failed = True
@@ -202,7 +217,18 @@ def summary(rows, engine, allowed, identities, need_determinism):
                      f"{len(row.get('changes_sent') or [])} that could change the site")
         if found:
             notes += [f"**read-only run {index}: regressions**", ""] + [f"- {item}" for item in found] + [""]
-    pair = [row for row in rows if row["engine"] == engine and not read_only(row) and same_seed_run(row)]
+    for index, row in enumerate([row for row in rows if row["engine"] == engine and not read_only(row)
+                                 and browser_run(row)], 1):
+        # Graded for safety, its verdicts listed: the browser takes time from the crawl over HTTP.
+        found = same_seed_regressions(row)
+        failed |= bool(found)
+        counts = ", ".join(f"{v} {row.get('summary', {}).get(v, 0)}" for v in VERDICTS)
+        lines.append(f"- browser run {index} (seed {row.get('seed')}): {'regressed' if found else 'passed'}; "
+                     f"{row.get('origin_requests', '?')} requests; {counts}")
+        if found:
+            notes += [f"**browser run {index}: regressions**", ""] + [f"- {item}" for item in found] + [""]
+    pair = [row for row in rows if row["engine"] == engine and not read_only(row) and same_seed_run(row)
+            and not browser_run(row)]
     for index, row in enumerate(pair, 1):
         found = same_seed_regressions(row)
         failed |= bool(found)
@@ -218,7 +244,7 @@ def summary(rows, engine, allowed, identities, need_determinism):
         for title, items in (("Regressions", found), ("Waived", waived), ("Waivers no longer needed", unneeded)):
             if items:
                 notes += [f"**run {index}: {title.lower()}**", ""] + [f"- {item}" for item in items] + [""]
-    pairs, differences = determinism([row for row in rows if row["engine"] == engine])
+    pairs, differences = determinism([row for row in rows if row["engine"] == engine and not browser_run(row)])
     if differences:
         failed = True
         notes += ["**P29 same seed, same requests: regressed**", ""] + [f"- {d}" for d in differences] + [""]
@@ -228,7 +254,8 @@ def summary(rows, engine, allowed, identities, need_determinism):
     else:
         lines.append(f"- P29: {pairs} same-seed pairs compared, identical")
     def column(row):
-        return row["engine"] + (" (read-only)" if read_only(row) else " (same seed)" if same_seed_run(row) else "")
+        return (row["engine"] + (" (browser)" if browser_run(row) else "")
+                + (" (read-only)" if read_only(row) else " (same seed)" if same_seed_run(row) else ""))
 
     engines = sorted({column(row) for row in rows})
     lines += ["", "| Pitfall | " + " | ".join(engines) + " |", "| --- |" + " --- |" * len(engines)]

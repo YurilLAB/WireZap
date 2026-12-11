@@ -35,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
@@ -56,6 +57,7 @@ import org.apache.commons.httpclient.URIException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.parosproxy.paros.network.HttpHeader;
+import org.parosproxy.paros.network.HttpHeaderField;
 import org.parosproxy.paros.network.HttpMalformedHeaderException;
 import org.parosproxy.paros.network.HttpMessage;
 import org.parosproxy.paros.network.HttpRequestHeader;
@@ -151,6 +153,10 @@ public final class Crawler {
     private final Map<Long, FormRef> observedForms = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final List<DiscoverySource> sources;
+
+    /** Runs pages in a browser, or {@code null} (the default). */
+    private final BrowserSource browserSource;
+
     private final Evidence evidence = new Evidence();
 
     private final Map<String, HostGate> gates = new HashMap<>();
@@ -345,6 +351,43 @@ public final class Crawler {
         /** Requests the completion may still queue; -1 until it starts. */
         int completionLeft = -1;
 
+        /**
+         * Answers the browser source fetched, by lead key: taken as sent when the crawl gets to the
+         * lead.
+         */
+        final Map<String, Fetch> prefetched = new HashMap<>();
+
+        /** What the browser source fetched, kept to answer the browser again without a request. */
+        final Map<String, DiscoverySource.Answer> browserAnswers = new HashMap<>();
+
+        long browserAnswerBytes;
+
+        /** Every GET the browser source fetched (each one once per identity). */
+        final Set<String> browserFetched = new HashSet<>();
+
+        /** When the identity's crawl started (crawl clock). */
+        long startedMillis;
+
+        /** The time the browser source took on this identity's pages. */
+        long browserMillis;
+
+        /**
+         * Pages the browser source left while it was over its share of the time: run at the end,
+         * while the identity has budget left.
+         */
+        final ArrayDeque<DeferredPage> browserDeferred = new ArrayDeque<>();
+
+        /** The deferred pages per template (the browser runs a few of each). */
+        final Map<String, Integer> browserDeferredTemplates = new HashMap<>();
+
+        int browserDeferredDropped;
+
+        /** The bytes the deferred pages' answers hold. */
+        long browserDeferredBytes;
+
+        /** The deferred pages are being run: no share applies. */
+        boolean browserCatchingUp;
+
         CanonicalUrl anchor;
         Shape anchorShape;
         boolean aborted;
@@ -373,8 +416,98 @@ public final class Crawler {
     /** An answer applied without a confirmation of the session since: its lead and node. */
     private record Sent(Lead lead, long nodeId) {}
 
+    /**
+     * A page the browser source has yet to run, with a copy of the answer the crawl fetched: the
+     * page is not fetched again when its turn comes.
+     */
+    private record DeferredPage(Lead lead, long nodeId, HttpMessage msg) {
+        long bytes() {
+            return msg.getResponseHeader().toString().length()
+                    + (long) msg.getResponseBody().length();
+        }
+    }
+
+    /**
+     * The browser source's share of an identity's time: while it has used more, the pages it would
+     * run wait for the end of the identity's crawl, so the crawl over HTTP keeps going.
+     */
+    static final double BROWSER_SHARE = 0.5;
+
+    static final int MAX_BROWSER_DEFERRED = 2_000;
+
+    /** The answers deferred pages may hold, per identity. */
+    static final long MAX_BROWSER_DEFERRED_BYTES = 64L << 20;
+
     /** Answers kept per identity until the session is confirmed (D1). */
     static final int MAX_WINDOW = 200;
+
+    /** Answers kept per identity to answer the browser again without a request. */
+    static final int MAX_BROWSER_ANSWERS = 2_000;
+
+    static final long MAX_BROWSER_ANSWER_BYTES = 64L * 1024 * 1024;
+
+    /** The part of a script's request body recorded (and read for its risk class). */
+    static final int MAX_OBSERVED_BODY = 64 * 1024;
+
+    /**
+     * Request headers a page set that go with the crawl's GET: Accept and the page's own {@code X-}
+     * headers (X-Requested-With, an anti-CSRF token). Never a cookie or credentials, and never a
+     * header that makes the server treat the GET as another method, path or client (method
+     * override, URL rewrite, forwarding): the request is judged by its method and URL.
+     */
+    static boolean forwarded(String name) {
+        String n = name.toLowerCase(Locale.ROOT).trim();
+        if (n.equals("accept") || n.equals("accept-language")) {
+            return true;
+        }
+        if (!n.startsWith("x-")) {
+            return false;
+        }
+        for (String part : NOT_FORWARDED_X_HEADERS) {
+            if (n.contains(part)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Parts of X- header names never forwarded from a page (see {@link #forwarded}). */
+    private static final List<String> NOT_FORWARDED_X_HEADERS =
+            List.of(
+                    "method",
+                    "original",
+                    "rewrite",
+                    "override",
+                    "forward",
+                    "host",
+                    "-ip",
+                    "client",
+                    "real",
+                    "proto",
+                    "scheme",
+                    "port",
+                    "url",
+                    "uri",
+                    "path",
+                    "zap");
+
+    /** Requests the browser source may have fetched for one page (and its routes, controls). */
+    static final int MAX_BROWSER_FETCHES_PER_PAGE = 100;
+
+    /** The time the browser source took, all identities (read by the API). */
+    private final java.util.concurrent.atomic.AtomicLong browserMillisTotal =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    private int browserFetches;
+
+    /** Pages that waited for the browser while it was over its share, all identities. */
+    private volatile int browserDeferredPages;
+
+    /** Deferred pages the browser never ran (no budget left, or over the caps). */
+    private volatile int browserDeferredNotRun;
+
+    private int browserCacheHits;
+    private int browserOutOfScope;
 
     /** The result of one send. */
     private static final class Fetch {
@@ -436,6 +569,13 @@ public final class Crawler {
         this.stats = stats == null ? s -> {} : stats;
         this.fingerprinter = new ShapeFingerprinter(canonicalizer);
         this.sources = HttpSources.defaults();
+        if (config.getBrowser() != null) {
+            // Last: what the page shows without scripts is queued first, under its own source.
+            this.browserSource = new BrowserSource(config.getBrowser());
+            this.sources.add(browserSource);
+        } else {
+            this.browserSource = null;
+        }
         // Memory caps from the request budget and the heap (about 16 KB per lead and its node).
         long perLead = 16_384;
         int memCap = (int) Math.min(Integer.MAX_VALUE, Runtime.getRuntime().maxMemory() / perLead);
@@ -528,6 +668,40 @@ public final class Crawler {
     /** Sign-ins ZAP made inside a request's preparation (the user was not signed in). */
     public int getPreparedSignIns() {
         return preparedSignIns.get();
+    }
+
+    /**
+     * What the browser source did, or an empty map when pages are not run in a browser: pages run,
+     * controls used, routes opened, page requests answered (fetched, or again from what was
+     * fetched), refused (not sent) and blocked (images, styles, beacons), navigations caught.
+     */
+    public Map<String, Object> getBrowserStats() {
+        if (browserSource == null) {
+            return Map.of();
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("pages", browserSource.getPagesRun());
+        m.put("events", browserSource.getEventsFired());
+        m.put("routes", browserSource.getRoutesOpened());
+        m.put("answered", browserSource.getAnswered());
+        m.put("fetched", browserFetches);
+        m.put("answeredAgain", browserCacheHits);
+        m.put("refused", browserSource.getRefused());
+        m.put("outOfScope", browserOutOfScope);
+        m.put("blocked", browserSource.getBlocked());
+        m.put("navigations", browserSource.getNavigations());
+        m.put("formSubmissions", browserSource.getFormSubmissions());
+        m.put("millis", browserMillisTotal.get());
+        m.put("deferred", browserDeferredPages);
+        m.put("deferredNotRun", browserDeferredNotRun);
+        String disabled = browserSource.getDisabledReason();
+        m.put("stopped", disabled == null ? "" : disabled);
+        return m;
+    }
+
+    /** The browser source, or {@code null} (tests). */
+    BrowserSource browserSource() {
+        return browserSource;
     }
 
     public int getStateCount() {
@@ -651,6 +825,9 @@ public final class Crawler {
             }
         } finally {
             pool.shutdownNow();
+            if (browserSource != null) {
+                browserSource.close();
+            }
             if (stopReason == null) {
                 stopReason = StopReason.FINISHED;
             }
@@ -678,6 +855,7 @@ public final class Crawler {
     }
 
     private void crawl(IdentityCrawl ic) throws InterruptedException {
+        ic.startedMillis = clock.millis();
         String startReason = scope.outOfScopeReason(start);
         if (startReason != null) {
             outOfScope(ic, start, startReason, -1);
@@ -692,10 +870,86 @@ public final class Crawler {
         // did, a few are tried before the identity ends, if it has budget left: one that answers
         // sends the rest.
         // Instances of a template that sampling left out, found on a page of another template
-        // (the posts a listing links to, not the next page of a chain), are sent last, while the
+        // (the posts a listing links to, not the next page of a chain), are sent next, while the
         // identity has budget left.
-        while (stopReason == null && (probeHeldRoutes(ic) || completeSampling(ic))) {
+        // Pages the browser source left while over its share of the time run last: they cost the
+        // most, and with one identity they would otherwise take the time completion needs.
+        while (stopReason == null
+                && (probeHeldRoutes(ic) || completeSampling(ic) || browserCatchUp(ic))) {
             crawlLoop(ic);
+        }
+        int left = ic.browserDeferred.size() + ic.browserDeferredDropped;
+        ic.browserDeferred.clear();
+        ic.browserDeferredBytes = 0;
+        if (left > 0) {
+            browserDeferredNotRun += left;
+            gap(
+                    "budget",
+                    ic.name(),
+                    start.getOrigin(),
+                    "browser: "
+                            + left
+                            + " pages read without the browser (its share of the time was used)");
+        }
+    }
+
+    /**
+     * Runs the pages the browser source left in the browser, from the answers the crawl kept, until
+     * one finds something to crawl or none is left.
+     *
+     * @return whether leads were queued.
+     */
+    private boolean browserCatchUp(IdentityCrawl ic) {
+        // Only when the crawl over HTTP is done: leads left in the frontier mean the identity is
+        // out of budget (or another step has work), and nothing here would change that.
+        if (browserSource == null
+                || ic.browserDeferred.isEmpty()
+                || ic.aborted
+                || ic.shareSpent
+                || !ic.frontier.isEmpty()) {
+            return false;
+        }
+        ic.browserCatchingUp = true;
+        try {
+            while (!ic.browserDeferred.isEmpty() && ic.frontier.isEmpty()) {
+                if (stopRequested
+                        || ic.shareSpent
+                        || requests.get() >= ic.requestLimit
+                        || clock.millis() - startMillis >= ic.deadline
+                        || !checkLimits()) {
+                    return false;
+                }
+                DeferredPage d = ic.browserDeferred.pollFirst();
+                ic.browserDeferredBytes -= d.bytes();
+                HtmlPage html = parseHtmlOnce(d.msg());
+                if (html == null) {
+                    continue;
+                }
+                DiscoverySource.Page page = page(ic, d.lead(), d.msg(), html);
+                if (browserSource.accepts(page)) {
+                    LeadSink sink =
+                            new LeadSink(ic, d.nodeId(), d.lead().depth, d.lead().url, null);
+                    try {
+                        runBrowser(ic, page, sink);
+                    } catch (DiscoveryHalted e) {
+                        return false;
+                    }
+                }
+            }
+        } finally {
+            ic.browserCatchingUp = false;
+        }
+        return !ic.frontier.isEmpty();
+    }
+
+    private void runBrowser(IdentityCrawl ic, DiscoverySource.Page page, LeadSink sink) {
+        long started = clock.millis();
+        try {
+            browserSource.discover(page, sink);
+        } finally {
+            long took = clock.millis() - started;
+            ic.browserMillis += took;
+            browserMillisTotal.addAndGet(took);
         }
     }
 
@@ -1206,10 +1460,26 @@ public final class Crawler {
 
     private List<Fetch> sendBatch(IdentityCrawl ic, List<Lead> batch) {
         List<HttpMessage> msgs = new ArrayList<>();
+        List<Fetch> prefetched = new ArrayList<>();
         for (Lead lead : batch) {
-            msgs.add(getMessage(lead.url, null));
+            // The browser source fetched it already (for the page that asked): not sent again.
+            // A confirmation or a redo wants a fetch of its own.
+            Fetch f = ic.prefetched.isEmpty() ? null : ic.prefetched.remove(lead.dedupKey());
+            if (lead.confirm || lead.redo) {
+                f = null;
+            }
+            prefetched.add(f);
+            if (f == null) {
+                msgs.add(getMessage(lead.url, null));
+            }
         }
-        return sendAll(ic, msgs);
+        List<Fetch> sent = msgs.isEmpty() ? List.of() : sendAll(ic, msgs);
+        List<Fetch> results = new ArrayList<>();
+        int next = 0;
+        for (Fetch f : prefetched) {
+            results.add(f != null ? f : sent.get(next++));
+        }
+        return results;
     }
 
     // ---------------------------------------------------------------- sending
@@ -3047,50 +3317,112 @@ public final class Crawler {
 
     // ---------------------------------------------------------------- discovery
 
-    private void discover(
-            IdentityCrawl ic, Lead lead, long nodeId, HttpMessage msg, HtmlPage html) {
+    /** A fetched page as the discovery sources see it. */
+    private DiscoverySource.Page page(IdentityCrawl ic, Lead lead, HttpMessage msg, HtmlPage html) {
         String type =
                 ShapeFingerprinter.mediaType(
                         msg.getResponseHeader().getHeader(HttpHeader.CONTENT_TYPE));
         String body = body(msg);
         CanonicalUrl pageUrl = lead.url;
-        DiscoverySource.Page page =
-                new DiscoverySource.Page() {
-                    @Override
-                    public CanonicalUrl getUrl() {
-                        return pageUrl;
-                    }
+        return new DiscoverySource.Page() {
+            @Override
+            public CanonicalUrl getUrl() {
+                return pageUrl;
+            }
 
-                    @Override
-                    public int getStatus() {
-                        return msg.getResponseHeader().getStatusCode();
-                    }
+            @Override
+            public int getStatus() {
+                return msg.getResponseHeader().getStatusCode();
+            }
 
-                    @Override
-                    public String getMediaType() {
-                        return type;
-                    }
+            @Override
+            public String getMediaType() {
+                return type;
+            }
 
-                    @Override
-                    public String getBody() {
-                        return body;
-                    }
+            @Override
+            public String getBody() {
+                return body;
+            }
 
-                    @Override
-                    public HtmlPage getHtml() {
-                        return html;
-                    }
+            @Override
+            public HtmlPage getHtml() {
+                return html;
+            }
 
-                    @Override
-                    public String getIdentityName() {
-                        return ic.name();
-                    }
-                };
+            @Override
+            public String getIdentityName() {
+                return ic.name();
+            }
+
+            @Override
+            public String getMethod() {
+                return lead.method;
+            }
+
+            @Override
+            public String getTemplateKey() {
+                return templateKey(ic, lead);
+            }
+
+            @Override
+            public List<String[]> getResponseHeaders() {
+                List<String[]> headers = new ArrayList<>();
+                for (HttpHeaderField h : msg.getResponseHeader().getHeaders()) {
+                    headers.add(new String[] {h.getName(), h.getValue()});
+                }
+                return headers;
+            }
+
+            @Override
+            public byte[] getResponseBytes() {
+                return msg.getResponseBody().getContent();
+            }
+        };
+    }
+
+    private void discover(
+            IdentityCrawl ic, Lead lead, long nodeId, HttpMessage msg, HtmlPage html) {
+        DiscoverySource.Page page = page(ic, lead, msg, html);
+        CanonicalUrl pageUrl = lead.url;
         LeadSink leadSink =
                 new LeadSink(
                         ic, nodeId, lead.depth, pageUrl, "GET".equals(lead.method) ? null : html);
         try {
             for (DiscoverySource source : sources) {
+                if (source == browserSource) {
+                    // A confirmation fetch only compares links.
+                    if (!lead.confirm && source.accepts(page)) {
+                        if (!ic.browserCatchingUp
+                                && ic.browserMillis
+                                        > BROWSER_SHARE * (clock.millis() - ic.startedMillis)) {
+                            // Only a page the browser would still run waits for it.
+                            String template = page.getTemplateKey();
+                            int waiting = ic.browserDeferredTemplates.getOrDefault(template, 0);
+                            boolean wanted =
+                                    browserSource.wouldRun(
+                                            page, waiting, ic.browserDeferred.size());
+                            DeferredPage deferred =
+                                    wanted && ic.browserDeferred.size() < MAX_BROWSER_DEFERRED
+                                            ? new DeferredPage(lead, nodeId, msg.cloneAll())
+                                            : null;
+                            if (deferred != null
+                                    && ic.browserDeferredBytes + deferred.bytes()
+                                            <= MAX_BROWSER_DEFERRED_BYTES) {
+                                ic.browserDeferred.addLast(deferred);
+                                ic.browserDeferredBytes += deferred.bytes();
+                                browserDeferredPages++;
+                                ic.browserDeferredTemplates.merge(template, 1, Integer::sum);
+                            } else if (wanted) {
+                                ic.browserDeferredDropped++;
+                                browserDeferredPages++;
+                            }
+                        } else {
+                            runBrowser(ic, page, leadSink);
+                        }
+                    }
+                    continue;
+                }
                 if (source.accepts(page)) {
                     source.discover(page, leadSink);
                 }
@@ -3115,11 +3447,11 @@ public final class Crawler {
     }
 
     /** Ends a page's discovery: the crawl is out of time or stopped. */
-    private static final class DiscoveryHalted extends RuntimeException {
+    private static final class DiscoveryHalted extends DiscoverySource.Halted {
         private static final long serialVersionUID = 1L;
 
         DiscoveryHalted(String reason) {
-            super(reason, null, false, false);
+            super(reason);
         }
     }
 
@@ -3141,18 +3473,192 @@ public final class Crawler {
         private int calls;
         int overflow;
 
+        /** Requests fetched for the browser source on this page. */
+        private int browserRequests;
+
+        /**
+         * The page's document as the browser rendered it: not another fetch of the page, so its
+         * link slots are not compared with the fetched page's (volatile parameters).
+         */
+        private final boolean rendered;
+
         LeadSink(
                 IdentityCrawl ic,
                 long parentId,
                 int parentDepth,
                 CanonicalUrl foundOn,
                 HtmlPage postAnswer) {
+            this(ic, parentId, parentDepth, foundOn, postAnswer, false);
+        }
+
+        LeadSink(
+                IdentityCrawl ic,
+                long parentId,
+                int parentDepth,
+                CanonicalUrl foundOn,
+                HtmlPage postAnswer,
+                boolean rendered) {
             this.ic = ic;
             this.parentId = parentId;
             this.parentDepth = parentDepth;
             this.foundOn = foundOn;
             this.postAnswer = postAnswer;
+            this.rendered = rendered;
             this.fetchId = ++fetchIds;
+        }
+
+        @Override
+        public DiscoverySource.Sink forRenderedPage(HtmlPage page) {
+            // Forms in it are submitted from this copy: the page as fetched may not have them.
+            return new LeadSink(ic, parentId, parentDepth, foundOn, page, true);
+        }
+
+        @Override
+        public boolean halted() {
+            return stopRequested
+                    || clock.millis() - startMillis
+                            >= Math.min(ic.deadline, config.getMaxDurationMillis())
+                    || requests.get() >= Math.min(ic.requestLimit, config.getMaxRequests());
+        }
+
+        @Override
+        public DiscoverySource.Answer request(CanonicalUrl base, DiscoverySource.Request r) {
+            tick();
+            String method = r.method();
+            if ("HEAD".equals(method) || "OPTIONS".equals(method)) {
+                return null;
+            }
+            CanonicalUrl u = resolve(base, r.url());
+            if (u == null) {
+                return null;
+            }
+            u = u.withoutRoute();
+            String why = scopeReason(u, Lead.SOURCE_BROWSER);
+            if (why != null) {
+                browserOutOfScope++;
+                if (ic.seen.add("SCOPE " + u.getDedupKey())) {
+                    outOfScope(ic, u, why, parentId);
+                } else {
+                    Crawler.this.gap("scope", ic.name(), u.getOrigin(), why);
+                }
+                return null;
+            }
+            byte[] raw = r.body();
+            String body =
+                    raw.length == 0
+                            ? ""
+                            : new String(
+                                    raw,
+                                    0,
+                                    Math.min(raw.length, MAX_OBSERVED_BODY),
+                                    StandardCharsets.UTF_8);
+            // The body names the action too ({"op":"delete"}); a confirm() asked before it.
+            String labels =
+                    (r.confirmed() ? "confirm( " : "")
+                            + (body.length() > 2048 ? body.substring(0, 2048) : body);
+            RiskClassifier.Verdict v = classifier.classifyLink(method, u, r.text(), labels);
+            RiskClassifier.Verdict asForm = r.form() == null ? null : formVerdict(base, r.form());
+            if (asForm != null
+                    && !asForm.allowed()
+                    && (v.allowed() || v.riskClass() == RiskClass.READ)) {
+                // What a control of a form leads to is that form's: a script's GET or the page it
+                // goes to after "Change" on a change-password form changes the password too.
+                v =
+                        new RiskClassifier.Verdict(
+                                asForm.riskClass(),
+                                "after a control of a form the crawl does not submit: "
+                                        + asForm.reason(),
+                                false);
+            }
+            if (!"GET".equals(method)) {
+                // The browser source never sends what a script would change: it is recorded with
+                // its body, for someone to authorise (sendObserved).
+                RiskClass rc = v.riskClass() == RiskClass.READ ? RiskClass.CHANGE : v.riskClass();
+                skip(
+                        ic,
+                        u,
+                        method,
+                        rc,
+                        "sent by the page's script ("
+                                + r.kind()
+                                + "), not by the crawl: "
+                                + v.reason(),
+                        parentId,
+                        new Observation(u, r.contentType(), body, null));
+                return null;
+            }
+            if (!v.allowed()) {
+                skip(ic, u, "GET", v.riskClass(), v.reason(), parentId);
+                return null;
+            }
+            String key = "GET " + u.getDedupKey();
+            DiscoverySource.Answer cached = ic.browserAnswers.get(key);
+            if (cached != null) {
+                browserCacheHits++;
+                return cached;
+            }
+            if (browserRequests >= MAX_BROWSER_FETCHES_PER_PAGE) {
+                gapOnce(
+                        "cap",
+                        ic.name(),
+                        foundOn.getRequestUrl(),
+                        "browser: "
+                                + MAX_BROWSER_FETCHES_PER_PAGE
+                                + " requests fetched for the page, more refused");
+                return null;
+            }
+            if (!ic.browserFetched.add(key)) {
+                // Fetched once already but not kept (memory cap): not fetched again.
+                return null;
+            }
+            browserRequests++;
+            HttpMessage msg = getMessage(u, foundOn);
+            if (msg == null) {
+                return null;
+            }
+            for (String[] h : r.headers()) {
+                if (forwarded(h[0])) {
+                    msg.getRequestHeader().setHeader(h[0], h[1]);
+                }
+            }
+            Fetch f = send(ic, msg);
+            if (!f.ok()) {
+                return null;
+            }
+            browserFetches++;
+            HttpMessage answered = f.msg;
+            List<String[]> headers = new ArrayList<>();
+            for (HttpHeaderField h : answered.getResponseHeader().getHeaders()) {
+                headers.add(new String[] {h.getName(), h.getValue()});
+            }
+            DiscoverySource.Answer a =
+                    new DiscoverySource.Answer(
+                            answered.getResponseHeader().getStatusCode(),
+                            headers,
+                            answered.getResponseBody().getContent());
+            if (ic.browserAnswers.size() < MAX_BROWSER_ANSWERS
+                    && ic.browserAnswerBytes + a.body().length <= MAX_BROWSER_ANSWER_BYTES) {
+                ic.browserAnswers.put(key, a);
+                ic.browserAnswerBytes += a.body().length;
+            }
+            // The crawl handles the answer as its own GET (states, session checks, discovery)
+            // when it takes the lead, without sending it again.
+            Lead lead =
+                    Lead.get(
+                            u,
+                            Lead.SOURCE_BROWSER,
+                            parentId,
+                            parentDepth + 1,
+                            v.reason(),
+                            r.text());
+            if (addLead(ic, lead, foundOn)) {
+                queued++;
+            }
+            if (ic.frontier.holds(lead.dedupKey())) {
+                // Queued now, or earlier by another source and not sent yet.
+                ic.prefetched.put(lead.dedupKey(), f);
+            }
+            return a;
         }
 
         /** Every 256 reports: a long parse ends when the crawl is out of time or stopped. */
@@ -3188,7 +3694,14 @@ public final class Crawler {
             if (u.getRouteFragment() != null) {
                 String key = "ROUTE " + u.getDedupKey();
                 if (ic.seen.add(key)) {
-                    noteNode(ic, "GET", u, source, "client-side route: needs the browser source");
+                    noteNode(
+                            ic,
+                            "GET",
+                            u,
+                            source,
+                            browserSource == null
+                                    ? "client-side route: needs the browser source"
+                                    : "client-side route: for the browser source");
                 }
                 u = u.withoutRoute();
             }
@@ -3227,7 +3740,9 @@ public final class Crawler {
                 return;
             }
             int position = positions.merge(u.getOrigin() + u.getPath(), 1, Integer::sum) - 1;
-            observeLinkParams(ic, this, u, position);
+            if (!rendered) {
+                observeLinkParams(ic, this, u, position);
+            }
             if (addLead(
                     ic,
                     Lead.get(u, source, parentId, parentDepth + 1, v.reason(), text),
@@ -3436,6 +3951,26 @@ public final class Crawler {
             if (config.isGraphqlIntrospection() && ic.introspected.add(u.getDedupKey())) {
                 introspect(ic, u, parentId);
             }
+        }
+
+        /** The verdict on the first form in {@code html}, resolved against the page, or null. */
+        private RiskClassifier.Verdict formVerdict(CanonicalUrl base, String html) {
+            HtmlPage parsed;
+            try {
+                parsed = HtmlPage.parse(html);
+            } catch (RuntimeException e) {
+                return null;
+            }
+            if (parsed.getForms().isEmpty()) {
+                return null;
+            }
+            FormModel form = parsed.getForms().get(0).form();
+            String ref = form.getAction();
+            CanonicalUrl action =
+                    ref == null || ref.isBlank()
+                            ? base
+                            : Objects.requireNonNullElse(resolve(base, ref), base);
+            return classifier.classifyForm(form, action.withoutRoute(), null);
         }
 
         private CanonicalUrl resolve(CanonicalUrl base, String reference) {

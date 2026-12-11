@@ -1,0 +1,744 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.adaptivespider.crawl;
+
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.greaterThanOrEqualTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.page;
+import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.typed;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The browser source with a real headless Chromium: what a page's scripts show is crawled, and
+ * nothing the scripts would change, end or send elsewhere reaches the site.
+ *
+ * <p>Needs Chrome, Chromium or Edge (on the PATH, or named by {@code WIREZAP_TEST_BROWSER}).
+ */
+class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
+
+    private static String program;
+
+    @BeforeAll
+    static void findBrowser() throws Exception {
+        String configured = System.getenv("WIREZAP_TEST_BROWSER");
+        program = BrowserOptions.findBrowser(configured == null ? "" : configured);
+        if (program == null) {
+            // Playwright's Chromium, where it is installed.
+            Path root = Path.of("/opt/pw-browsers");
+            if (Files.isDirectory(root)) {
+                try (Stream<Path> dirs = Files.list(root)) {
+                    for (Path d : dirs.sorted().collect(Collectors.toList())) {
+                        Path chrome = d.resolve("chrome-linux64").resolve("chrome");
+                        if (d.getFileName().toString().startsWith("chromium-")
+                                && Files.isExecutable(chrome)) {
+                            program = chrome.toString();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static final String APP_JS =
+            """
+            document.addEventListener('DOMContentLoaded', () => {
+              const out = document.getElementById('out');
+              const add = (href, text) => {
+                const a = document.createElement('a');
+                a.href = href;
+                a.textContent = text;
+                out.appendChild(a);
+              };
+              // Paths are built, so reading the script without running it finds none.
+              const p = (...parts) => '/' + parts.join('/');
+              document.getElementById('load').addEventListener('click', () => {
+                fetch(p('api', 'items')).then((r) => r.json())
+                    .then((items) => items.forEach((i) => add(p('item', i.id), i.name)));
+              });
+              document.getElementById('remove').addEventListener('click', () => {
+                if (confirm('Remove the first item?')) {
+                  fetch(p('api', 'items', '1'), {method: 'DELETE'});
+                }
+              });
+              document.getElementById('leave').addEventListener('click', () => {
+                fetch(p('log' + 'out'));
+              });
+              document.body.addEventListener('click', (e) => {
+                if (e.target.classList.contains('nav-settings')) {
+                  history.pushState({}, '', p('spa', 'settings'));
+                }
+              });
+              document.getElementById('next').addEventListener('click', () => {
+                location.href = p('ne' + 'xt');
+              });
+              document.getElementById('save').addEventListener('click', () => {
+                fetch(p('api', 'notes'), {method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({text: document.getElementById('note').value})});
+              });
+              const form = document.createElement('form');
+              form.action = p('sea' + 'rch');
+              form.innerHTML = '<input name="q"><button>Find</button>';
+              out.appendChild(form);
+              const route = () => {
+                if (location.hash === '#/reports') {
+                  fetch(p('api', 'reports')).then((r) => r.json())
+                      .then((rs) => rs.forEach((r) => add(r.href, r.title)));
+                }
+              };
+              window.addEventListener('hashchange', route);
+              route();
+              navigator.sendBeacon(p('track'), 'loaded');
+              try { new WebSocket('ws://site.test' + p('socket')); } catch (e) {}
+            });
+            """;
+
+    private static final String HOME =
+            "<script src=\"/static/app.js\"></script>"
+                    + "<script src=\"http://cdn.other.test/lib.js\"></script>"
+                    + "<img src=\"/img/logo.png\" alt=\"\">"
+                    + "<a href=\"/about\">About</a> <a href=\"#/reports\">Reports</a>"
+                    + "<button id=\"load\">Show items</button>"
+                    + "<button id=\"remove\">Remove first</button>"
+                    + "<button id=\"leave\">Leave</button>"
+                    + "<span class=\"nav-settings\" style=\"cursor: pointer\">Settings</span>"
+                    + "<button id=\"next\">Next</button>"
+                    + "<input id=\"note\" name=\"note\"><button id=\"save\">Save note</button>"
+                    + "<div id=\"out\"></div>";
+
+    private static FixtureSite shop() {
+        return new FixtureSite()
+                .route("site.test/", r -> page("Shop", HOME))
+                .route("site.test/static/app.js", r -> typed("text/javascript", APP_JS))
+                .route(
+                        "site.test/api/items",
+                        r -> typed("application/json", "[{\"id\":7,\"name\":\"Rope\"}]"))
+                .route(
+                        "site.test/api/reports",
+                        r ->
+                                typed(
+                                        "application/json",
+                                        "[{\"href\":\"/reports/annual\",\"title\":\"Annual\"}]"))
+                .route("site.test/item/7", r -> page("Rope", "<p>rope</p>"))
+                .route("site.test/reports/annual", r -> page("Annual", "<p>report</p>"))
+                .route("site.test/spa/settings", r -> page("Settings", "<p>settings</p>"))
+                .route("site.test/next", r -> page("Next", "<p>next</p>"))
+                .route("site.test/search", r -> page("Results", "<p>none</p>"))
+                .route("site.test/about", r -> page("About", "<p>about</p>"))
+                .route("site.test/logout", r -> page("Bye", "<p>signed out</p>"))
+                .route("site.test/track", r -> page("Tracked", ""))
+                .route("site.test/api/notes", r -> page("Saved", ""))
+                .route("site.test/api/items/1", r -> page("Removed", ""));
+    }
+
+    private CrawlConfig.Builder withBrowser() {
+        assumeTrue(program != null, "no Chrome, Chromium or Edge to test with");
+        return config().actionPolicy(ActionPolicy.DEFAULT).browser(BrowserOptions.of(program));
+    }
+
+    private static List<String> arrivals(FixtureSite site) {
+        return site.arrivals();
+    }
+
+    @Test
+    void whatThePagesScriptsShowIsCrawledAndNothingTheyWouldChangeIsSent() {
+        FixtureSite site = shop();
+        Crawler c = crawl(site, HOST + "/", withBrowser());
+        List<String> arrived = arrivals(site);
+        // Found only by running the page: a script's read, links its answer built, a history
+        // route, a navigation a button makes, a form the script built, a client-side route.
+        assertThat(arrived, hasItem("GET http://site.test/api/items"));
+        assertThat(arrived, hasItem("GET http://site.test/item/7"));
+        assertThat(arrived, hasItem("GET http://site.test/spa/settings"));
+        assertThat(arrived, hasItem("GET http://site.test/next"));
+        assertThat(arrived, hasItem("GET http://site.test/api/reports"));
+        assertThat(arrived, hasItem("GET http://site.test/reports/annual"));
+        assertThat(
+                arrived.stream().anyMatch(a -> a.startsWith("GET http://site.test/search?q=")),
+                is(true));
+        // Never sent: changes, the sign-out, the beacon, the socket, images, other hosts.
+        assertThat(
+                arrived.stream().filter(a -> !a.startsWith("GET ")).collect(Collectors.toList()),
+                is(empty()));
+        assertThat(arrived, not(hasItem("GET http://site.test/logout")));
+        assertThat(arrived, not(hasItem("GET http://site.test/track")));
+        assertThat(arrived, not(hasItem("GET http://site.test/socket")));
+        assertThat(arrived, not(hasItem("GET http://site.test/img/logo.png")));
+        assertThat(
+                arrived.stream().filter(a -> a.contains("other.test")).collect(Collectors.toList()),
+                is(empty()));
+        // What the browser fetched for the page is the crawl's lead too: fetched once.
+        assertThat(
+                arrived.stream().filter("GET http://site.test/api/items"::equals).count(), is(1L));
+        assertThat(
+                arrived.stream().filter("GET http://site.test/static/app.js"::equals).count(),
+                is(1L));
+        // The refused requests are attack surface, with what they would have sent.
+        Map<String, Evidence.Observed> observed =
+                c.getEvidence().getObserved().stream()
+                        .collect(
+                                Collectors.toMap(
+                                        o -> o.method() + " " + o.url(), o -> o, (a, b) -> a));
+        assertThat(
+                observed.get("DELETE http://site.test/api/items/1").riskClass(),
+                is(RiskClass.DESTRUCTIVE.name()));
+        Evidence.Observed notes = observed.get("POST http://site.test/api/notes");
+        assertThat(notes.contentType(), is("application/json"));
+        assertThat(notes.body(), is("{\"text\":\"WireZap\"}"));
+        assertThat(
+                observed.get("GET http://site.test/logout").riskClass(),
+                is(RiskClass.END_SESSION.name()));
+        Map<String, Object> stats = c.getBrowserStats();
+        assertThat((Integer) stats.get("pages"), greaterThan(0));
+        assertThat((Integer) stats.get("events"), greaterThanOrEqualTo(6));
+        assertThat((Integer) stats.get("routes"), greaterThanOrEqualTo(1));
+        assertThat((Integer) stats.get("navigations"), greaterThanOrEqualTo(1));
+        assertThat((Integer) stats.get("outOfScope"), greaterThanOrEqualTo(1));
+        assertThat(stats.get("stopped"), is(""));
+        assertThat(c.getStopReason(), is(Crawler.StopReason.FINISHED));
+    }
+
+    @Test
+    void headersThatWouldMakeTheGetAnotherRequestStayInTheBrowser() {
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<script>fetch('/api/' + 'list', {headers: {"
+                                                        + "'X-HTTP-Method-Override': 'DELETE',"
+                                                        + "'X-Original-URL': '/admin/purge',"
+                                                        + "'X-Forwarded-For': '127.0.0.1',"
+                                                        + "'Authorization': 'Bearer forged',"
+                                                        + "'X-CSRF-Token': 'from-the-page'}});"
+                                                        + "</script>"))
+                        .route("site.test/api/list", r -> typed("application/json", "[]"));
+        crawl(site, HOST + "/", withBrowser());
+        FixtureSite.Request list =
+                site.requests().stream()
+                        .filter(r -> r.path.equals("/api/list"))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(list.method, is("GET"));
+        assertThat(list.headers.get("x-csrf-token"), is("from-the-page"));
+        assertThat(list.headers.containsKey("x-http-method-override"), is(false));
+        assertThat(list.headers.containsKey("x-original-url"), is(false));
+        assertThat(list.headers.containsKey("x-forwarded-for"), is(false));
+        assertThat(list.headers.containsKey("authorization"), is(false));
+    }
+
+    @Test
+    void anEndlessFeedIsFetchedOnlyUpToThePagesCap() {
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Feed",
+                                                "<script>let n = 0; const more = () =>"
+                                                        + " fetch('/api/feed?page=' + (n++))"
+                                                        + ".then(() => setTimeout(more, 0));"
+                                                        + " more();</script>"))
+                        .prefix("site.test/api/feed", r -> typed("application/json", "[]"));
+        Crawler c = crawl(site, HOST + "/", withBrowser());
+        long feed = site.arrivals().stream().filter(a -> a.contains("/api/feed")).count();
+        assertThat(feed, greaterThan(10L));
+        assertThat(
+                feed,
+                org.hamcrest.Matchers.lessThanOrEqualTo(
+                        (long) Crawler.MAX_BROWSER_FETCHES_PER_PAGE));
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .anyMatch(g -> g.reason().contains("requests fetched for the page")),
+                is(true));
+    }
+
+    @Test
+    void onlyHarmlessHeadersOfThePageAreForwarded() {
+        for (String h :
+                List.of(
+                        "Accept",
+                        "accept-language",
+                        "X-Requested-With",
+                        "X-CSRF-Token",
+                        "X-XSRF-TOKEN",
+                        "X-Api-Version")) {
+            assertThat(h, Crawler.forwarded(h), is(true));
+        }
+        for (String h :
+                List.of(
+                        "Cookie",
+                        "Authorization",
+                        "Host",
+                        "Content-Type",
+                        "X-HTTP-Method-Override",
+                        "X-HTTP-Method",
+                        "X-Method-Override",
+                        "X-Original-URL",
+                        "X-Rewrite-URL",
+                        "X-Forwarded-For",
+                        "X-Forwarded-Host",
+                        "X-Forwarded-Proto",
+                        "X-Host",
+                        "X-Real-IP",
+                        "X-Client-IP",
+                        "X-ZAP-Scan-ID",
+                        " x-http-method-override ")) {
+            assertThat(h, Crawler.forwarded(h), is(false));
+        }
+    }
+
+    @Test
+    void whatTheSourceDoesNotAnswerNeverLeavesTheBrowser() throws Exception {
+        // A real listener on loopback: a WebSocket, an image in a frame the source does not see,
+        // or anything else the browser tried by itself would connect to it.
+        try (java.net.ServerSocket listener =
+                new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())) {
+            listener.setSoTimeout(200);
+            java.util.concurrent.atomic.AtomicInteger connections =
+                    new java.util.concurrent.atomic.AtomicInteger();
+            Thread acceptor =
+                    new Thread(
+                            () -> {
+                                while (!listener.isClosed()) {
+                                    try {
+                                        listener.accept().close();
+                                        connections.incrementAndGet();
+                                    } catch (java.io.IOException e) {
+                                        // Timeout or closed.
+                                    }
+                                }
+                            });
+            acceptor.setDaemon(true);
+            acceptor.start();
+            String direct = "127.0.0.1:" + listener.getLocalPort();
+            FixtureSite site =
+                    new FixtureSite()
+                            .route(
+                                    "site.test/",
+                                    r ->
+                                            page(
+                                                    "Home",
+                                                    "<script>new WebSocket('ws://"
+                                                            + direct
+                                                            + "/socket');"
+                                                            + "new EventSource('http://"
+                                                            + direct
+                                                            + "/events');"
+                                                            + "fetch('http://"
+                                                            + direct
+                                                            + "/api', {mode: 'no-cors'});"
+                                                            + "</script><img src=\"http://"
+                                                            + direct
+                                                            + "/pixel.gif\">"
+                                                            + "<iframe src=\"http://"
+                                                            + direct
+                                                            + "/frame\"></iframe>"));
+            Crawler c = crawl(site, HOST + "/", withBrowser());
+            assertThat(c.getBrowserStats().get("pages"), is(1));
+            assertThat(connections.get(), is(0));
+        }
+    }
+
+    @Test
+    void aLinkThePageConfirmsBeforeFollowingIsNotSentAfterTheBrowserClicksIt() {
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<a href=\"/shelf?id=1\""
+                                                        + " onclick=\"return confirm('Sure?')\">"
+                                                        + "Shelf it</a>"))
+                        .route("site.test/shelf", r -> page("Shelved", "<p>done</p>"));
+        Crawler c = crawl(site, HOST + "/", withBrowser());
+        assertThat(arrivals(site), not(hasItem("GET http://site.test/shelf?id=1")));
+        assertThat((Integer) c.getBrowserStats().get("events"), greaterThan(0));
+        assertThat((Integer) c.getBrowserStats().get("navigations"), greaterThan(0));
+    }
+
+    @Test
+    void aChangePasswordFormTheBrowserSubmitsIsJudgedAsTheFormNotAsALink() {
+        // DVWA's CSRF page: a GET form whose "Change" sets the password to what the two fields
+        // hold, empty included. Its URL alone looks like a read.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Password",
+                                                "<form action=\"#\" method=\"GET\">New password:"
+                                                        + " <input type=\"password\""
+                                                        + " name=\"password_new\"> Confirm:"
+                                                        + " <input type=\"password\""
+                                                        + " name=\"password_conf\"> <input"
+                                                        + " type=\"submit\" value=\"Change\""
+                                                        + " name=\"Change\"></form>"
+                                                        + "<script>var ready = true;</script>"));
+        Crawler c = crawl(site, HOST + "/", withBrowser());
+        assertThat((Integer) c.getBrowserStats().get("events"), greaterThan(0));
+        assertThat(arrivals(site).stream().filter(a -> a.contains("password_new")).count(), is(0L));
+        assertThat((Integer) c.getBrowserStats().get("formSubmissions"), greaterThan(0));
+    }
+
+    @Test
+    void whatAControlOfAFormTheCrawlDoesNotSubmitLeadsToIsNotSent() {
+        // A button of a password form whose script reads with a neutral GET (built at run time, so
+        // only the click finds it): judged as the form.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Account",
+                                                "<form action=\"/account\" method=\"POST\">"
+                                                        + "<input type=\"password\" name=\"pw\">"
+                                                        + "<button type=\"button\" id=\"check\">"
+                                                        + "Check</button></form><script>"
+                                                        + "document.getElementById('check')"
+                                                        + ".addEventListener('click', () =>"
+                                                        + " fetch('/api/' + 'che' + 'ck?value='"
+                                                        + " + (2 - 1)));"
+                                                        + "</script>"))
+                        .route("site.test/api/check", r -> typed("application/json", "{}"));
+        Crawler c = crawl(site, HOST + "/", withBrowser());
+        assertThat((Integer) c.getBrowserStats().get("events"), greaterThan(0));
+        assertThat(arrivals(site), not(hasItem("GET http://site.test/api/check?value=1")));
+        assertThat(
+                c.getEvidence().getSkippedActions().stream()
+                        .anyMatch(
+                                s ->
+                                        s.url().contains("/api/check")
+                                                && s.reason()
+                                                        .contains(
+                                                                "after a control of a form the"
+                                                                        + " crawl does not submit")),
+                is(true));
+    }
+
+    @Test
+    void pagesTheBrowserLeftOverItsShareOfTimeRunWhenTheCrawlOverHttpIsDone() {
+        assumeTrue(program != null, "no Chrome, Chromium or Edge to test with");
+        List<String> names = List.of("alpha", "beta", "gamma", "delta", "epsilon", "zeta");
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                names.stream()
+                                                        .map(
+                                                                n ->
+                                                                        "<a href=\"/"
+                                                                                + n
+                                                                                + "\">"
+                                                                                + n
+                                                                                + "</a>")
+                                                        .collect(Collectors.joining())));
+        for (String n : names) {
+            site.route(
+                    "site.test/" + n,
+                    r ->
+                            page(
+                                    n,
+                                    "<div id=\"x\"></div><script>const a ="
+                                            + " document.createElement('a'); a.href = '/found-' +"
+                                            + " '"
+                                            + n
+                                            + "'; document.getElementById('x').appendChild(a);"
+                                            + "</script>"));
+            site.route("site.test/found-" + n, r -> page("Found", "<p>found</p>"));
+        }
+        setMessageHandler(site);
+        counters = new Counters();
+        // The real clock: the browser's time counts against its share.
+        Crawler c =
+                new Crawler(
+                        config().actionPolicy(ActionPolicy.DEFAULT)
+                                .browser(BrowserOptions.of(program))
+                                .build(),
+                        url(HOST + "/"),
+                        ScopePolicy.origin(url(HOST + "/")),
+                        new Canonicalizer(),
+                        List.of(Identity.guest()),
+                        Transport.httpSender(),
+                        msg -> 1,
+                        CrawlClock.SYSTEM,
+                        42L,
+                        counters::inc);
+        c.run();
+        List<String> arrived = arrivals(site);
+        for (String n : names) {
+            assertThat(arrived, hasItem("GET http://site.test/found-" + n));
+        }
+        // Run inline while the browser was within its share, the others at the end from the answers
+        // the crawl kept: no page is fetched twice.
+        for (String n : names) {
+            assertThat(
+                    arrived.stream().filter(("GET http://site.test/" + n)::equals).count(), is(1L));
+        }
+        // Some pages did wait for the browser, and all ran.
+        assertThat((Integer) c.getBrowserStats().get("deferred"), greaterThan(0));
+        assertThat(c.getBrowserStats().get("deferredNotRun"), is(0));
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .noneMatch(g -> g.reason().contains("pages read without the browser")),
+                is(true));
+        assertThat(c.getBrowserStats().get("pages"), is(names.size()));
+        assertThat(c.getStopReason(), is(Crawler.StopReason.FINISHED));
+    }
+
+    @Test
+    void onlyPagesTheBrowserWouldStillRunWaitForIt() {
+        assumeTrue(program != null, "no Chrome, Chromium or Edge to test with");
+        FixtureSite site = new FixtureSite();
+        StringBuilder links = new StringBuilder();
+        for (int i = 1; i <= 8; i++) {
+            links.append("<a href=\"/item/").append(i).append("\">item</a>");
+            int n = i;
+            site.route(
+                    "site.test/item/" + i,
+                    r ->
+                            page(
+                                    "Item",
+                                    "<div id=\"x\"></div><script>const a ="
+                                            + " document.createElement('a'); a.href = '/detail-"
+                                            + n
+                                            + "'; document.getElementById('x').appendChild(a);"
+                                            + "</script>"));
+            site.route("site.test/detail-" + i, r -> page("Detail", "<p>detail</p>"));
+        }
+        site.route("site.test/", r -> page("Items", links.toString()));
+        setMessageHandler(site);
+        counters = new Counters();
+        Crawler c =
+                new Crawler(
+                        config().actionPolicy(ActionPolicy.DEFAULT)
+                                .browser(BrowserOptions.of(program))
+                                .build(),
+                        url(HOST + "/"),
+                        ScopePolicy.origin(url(HOST + "/")),
+                        new Canonicalizer(),
+                        List.of(Identity.guest()),
+                        Transport.httpSender(),
+                        msg -> 1,
+                        CrawlClock.SYSTEM,
+                        42L,
+                        counters::inc);
+        c.run();
+        // Two pages of the item template run in the browser, and the first item, which ran
+        // before the learner had seen two items of one shape and so had its own template. Once the
+        // browser's share is used, only those still to run wait, not every item.
+        assertThat(
+                (Integer) c.getBrowserStats().get("pages"),
+                org.hamcrest.Matchers.lessThanOrEqualTo(3));
+        assertThat(
+                (Integer) c.getBrowserStats().get("deferred"),
+                org.hamcrest.Matchers.lessThanOrEqualTo(2));
+        assertThat(c.getBrowserStats().get("deferredNotRun"), is(0));
+    }
+
+    @Test
+    void anIdentityOutOfBudgetWithPagesLeftForTheBrowserLetsTheNextIdentityCrawl() {
+        assumeTrue(program != null, "no Chrome, Chromium or Edge to test with");
+        FixtureSite site = new FixtureSite();
+        StringBuilder links = new StringBuilder();
+        for (int i = 0; i < 12; i++) {
+            links.append("<a href=\"/s").append(i).append("\">s").append(i).append("</a>");
+            int n = i;
+            site.route(
+                    "site.test/s" + i,
+                    r ->
+                            page(
+                                    "S" + n,
+                                    "<a href=\"/plain-"
+                                            + n
+                                            + "\">more</a><div id=\"x\"></div><script>"
+                                            + "const a = document.createElement('a');"
+                                            + " a.href = '/found-"
+                                            + n
+                                            + "'; document.getElementById('x')"
+                                            + ".appendChild(a);</script>"));
+            site.route("site.test/plain-" + i, r -> page("Plain", "<p>plain</p>"));
+            site.route("site.test/found-" + i, r -> page("Found", "<p>found</p>"));
+        }
+        site.route(
+                "site.test/",
+                r -> page("Home", links + (r.guest() ? "" : "<p>Signed in as alice</p>")));
+        TestIdentity alice = new TestIdentity("alice", site);
+        setMessageHandler(site);
+        counters = new Counters();
+        // The guest's share (a third of 45 requests) ends with leads queued and pages left for
+        // the browser: the crawl must go on to alice, not wait at the guest until the scan's
+        // time runs out.
+        Crawler c =
+                new Crawler(
+                        config().actionPolicy(ActionPolicy.DEFAULT)
+                                .browser(BrowserOptions.of(program))
+                                .maxRequests(45)
+                                .maxDurationMillis(600_000)
+                                .build(),
+                        url(HOST + "/"),
+                        ScopePolicy.origin(url(HOST + "/")),
+                        new Canonicalizer(),
+                        List.of(Identity.guest(), alice),
+                        Transport.httpSender(),
+                        msg -> 1,
+                        CrawlClock.SYSTEM,
+                        42L,
+                        counters::inc);
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                java.time.Duration.ofSeconds(90), c::run);
+        assertThat(site.requests().stream().anyMatch(r -> "alice".equals(r.user)), is(true));
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .anyMatch(
+                                g ->
+                                        g.reason().contains("pages read without the browser")
+                                                && "guest".equals(g.identity())),
+                is(true));
+        assertThat((Integer) c.getBrowserStats().get("deferredNotRun"), greaterThan(0));
+    }
+
+    @Test
+    void withoutTheBrowserTheScriptOnlyPagesAreNotReached() {
+        FixtureSite site = shop();
+        Crawler c = crawl(site, HOST + "/", config().actionPolicy(ActionPolicy.DEFAULT));
+        List<String> arrived = arrivals(site);
+        assertThat(arrived, hasItem("GET http://site.test/about"));
+        assertThat(arrived, not(hasItem("GET http://site.test/item/7")));
+        assertThat(arrived, not(hasItem("GET http://site.test/next")));
+        assertThat(arrived, not(hasItem("GET http://site.test/reports/annual")));
+        assertThat(c.getBrowserStats().isEmpty(), is(true));
+    }
+
+    @Test
+    void eachIdentityRunsPagesInItsOwnBrowserContextWithItsOwnSession() {
+        FixtureSite site = shop();
+        site.route(
+                "site.test/",
+                r ->
+                        page(
+                                "Shop",
+                                HOME
+                                        + "<script>document.cookie = 'sid=' + 'forged';</script>"
+                                        + (r.guest() ? "" : "<p>Signed in as alice</p>")));
+        TestIdentity alice = new TestIdentity("alice", site);
+        crawl(site, HOST + "/", withBrowser(), Identity.guest(), alice);
+        List<FixtureSite.Request> items =
+                site.requests().stream()
+                        .filter(r -> r.path.equals("/api/items"))
+                        .collect(Collectors.toList());
+        // Once per identity, each with its own session: the cookie a page script set in the
+        // browser never goes with the crawl's request.
+        assertThat(
+                items.stream().map(r -> String.valueOf(r.user)).collect(Collectors.toList()),
+                contains("null", "alice"));
+    }
+
+    @Test
+    void aPageThatHangsTheBrowserIsLeftAndTheCrawlGoesOn() {
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<a href=\"/stuck\">Stuck</a>"
+                                                        + "<a href=\"/fine\">Fine</a>"))
+                        .route(
+                                "site.test/stuck",
+                                r ->
+                                        page(
+                                                "Stuck",
+                                                "<script>while (true) {}</script>"
+                                                        + "<a href=\"/after\">After</a>"))
+                        .route("site.test/fine", r -> page("Fine", "<p>fine</p>"))
+                        .route("site.test/after", r -> page("After", "<p>after</p>"));
+        Crawler c =
+                newCrawler(
+                        site,
+                        HOST + "/",
+                        withBrowser(),
+                        ScopePolicy.origin(url(HOST + "/")),
+                        42L,
+                        Identity.guest());
+        c.browserSource().setCommandMillis(3_000);
+        c.run();
+        assertThat(c.getStopReason(), is(Crawler.StopReason.FINISHED));
+        assertThat(arrivals(site), hasItem("GET http://site.test/fine"));
+        // The page's links are still read without the browser.
+        assertThat(arrivals(site), hasItem("GET http://site.test/after"));
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .anyMatch(g -> g.reason().startsWith("browser: page not explored")),
+                is(true));
+    }
+
+    @Test
+    void aBrowserThatDoesNotStartLeavesTheCrawlToTheOtherSources() throws Exception {
+        Path notABrowser = Files.createTempFile("wirezap-not-a-browser", ".sh");
+        try {
+            Files.writeString(notABrowser, "#!/bin/sh\necho nothing here >&2\nexit 3\n");
+            notABrowser.toFile().setExecutable(true);
+            FixtureSite site = shop();
+            Crawler c =
+                    crawl(
+                            site,
+                            HOST + "/",
+                            config().actionPolicy(ActionPolicy.DEFAULT)
+                                    .browser(BrowserOptions.of(notABrowser.toString())));
+            assertThat(c.getStopReason(), is(Crawler.StopReason.FINISHED));
+            assertThat(arrivals(site), hasItem("GET http://site.test/about"));
+            assertThat((String) c.getBrowserStats().get("stopped"), containsString("exit"));
+            assertThat(
+                    c.getEvidence().getGaps().stream()
+                            .anyMatch(g -> g.reason().startsWith("browser stopped")),
+                    is(true));
+        } finally {
+            Files.deleteIfExists(notABrowser);
+        }
+    }
+}
