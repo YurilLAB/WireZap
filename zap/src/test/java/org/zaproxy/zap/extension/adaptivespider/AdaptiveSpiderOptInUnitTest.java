@@ -88,7 +88,13 @@ class AdaptiveSpiderOptInUnitTest {
         assertThat(
                 api.getApiActions().stream().map(ApiElement::getName).collect(Collectors.toList()),
                 containsInAnyOrder(
-                        "scan", "stop", "pause", "resume", "removeScan", "removeAllScans"));
+                        "scan",
+                        "stop",
+                        "pause",
+                        "resume",
+                        "removeScan",
+                        "removeAllScans",
+                        "sendObserved"));
         assertThat(
                 api.getApiViews().stream().map(ApiElement::getName).collect(Collectors.toList()),
                 containsInAnyOrder(
@@ -98,7 +104,12 @@ class AdaptiveSpiderOptInUnitTest {
                         "states",
                         "gaps",
                         "accessMatrix",
-                        "skippedActions"));
+                        "skippedActions",
+                        "attackSurface"));
+        // Sending what a crawl refused needs the scan and the risk classes authorised by name.
+        ApiElement sendObserved = api.getApiAction("sendObserved");
+        assertThat(sendObserved.getMandatoryParamNames(), containsInAnyOrder("scanId", "classes"));
+        assertThat(sendObserved.getOptionalParamNames(), containsInAnyOrder("ids"));
         ApiElement scan = api.getApiAction("scan");
         assertThat(scan.getMandatoryParamNames(), containsInAnyOrder("url"));
         assertThat(

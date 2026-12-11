@@ -1,0 +1,399 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.adaptivespider.crawl;
+
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.page;
+
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The attack surface a read-only crawl leaves (review of 11 December 2026, priority 1): the
+ * requests refused because of their risk class are recorded as they would have been sent, and are
+ * sent only when someone names the classes they authorise, once the crawl has ended.
+ */
+class AdaptiveSpiderAttackSurfaceUnitTest extends CrawlTestBase {
+
+    /**
+     * A page with a change form that carries a token which differs on every view, a file upload, a
+     * GET sign-in form, and a sign-out link.
+     */
+    private static FixtureSite site(AtomicInteger views) {
+        return new FixtureSite()
+                .route(
+                        "site.test/",
+                        r -> {
+                            int view = views.incrementAndGet();
+                            return page(
+                                    "Home",
+                                    "<a href=\"/about\">About</a>"
+                                            + "<form method=\"post\" action=\"/comment\">"
+                                            + "<input type=\"hidden\" name=\"token\" value=\"t"
+                                            + view
+                                            + "\"><input name=\"name\"><textarea name=\"text\"></textarea>"
+                                            + "<button>Post comment</button></form>"
+                                            + "<form method=\"post\" action=\"/upload\" enctype=\"multipart/form-data\">"
+                                            + "<input type=\"file\" name=\"picture\"><button>Upload</button></form>"
+                                            + "<form action=\"/signin\"><input name=\"username\">"
+                                            + "<input type=\"password\" name=\"password\"><button>Sign in</button></form>"
+                                            + "<a href=\"/logout\">Log out</a>");
+                        })
+                .route("site.test/about", r -> page("About", "<p>about us</p>"))
+                .route("site.test/comment", r -> page("Thanks", "<p>comment posted</p>"))
+                .route("site.test/upload", r -> page("Uploaded", "<p>uploaded</p>"))
+                .route("site.test/signin", r -> page("Sign in", "<p>wrong password</p>"))
+                .route("site.test/logout", r -> page("Bye", "<p>signed out</p>"));
+    }
+
+    private CrawlConfig.Builder readOnly() {
+        return config().actionPolicy(ActionPolicy.DEFAULT);
+    }
+
+    private static List<String> nonGets(FixtureSite site) {
+        return site.requests().stream()
+                .filter(r -> !"GET".equals(r.method))
+                .map(FixtureSite.Request::toString)
+                .collect(Collectors.toList());
+    }
+
+    private static Map<String, Evidence.Observed> observed(Crawler c) {
+        return c.getEvidence().getObserved().stream()
+                .collect(Collectors.toMap(o -> o.method() + " " + o.url(), o -> o, (a, b) -> a));
+    }
+
+    private static Evidence.Observed observedAt(Crawler c, String methodAndUrlPrefix) {
+        return c.getEvidence().getObserved().stream()
+                .filter(o -> (o.method() + " " + o.url()).startsWith(methodAndUrlPrefix))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("not observed: " + methodAndUrlPrefix));
+    }
+
+    @Test
+    void aReadOnlyCrawlRecordsTheRequestEachRefusedActionWouldSend() {
+        FixtureSite site = site(new AtomicInteger());
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        // Nothing refused was sent.
+        assertThat(nonGets(site), is(empty()));
+        assertThat(site.count("GET http://site.test/logout"), is(0L));
+        assertThat(site.count("GET http://site.test/signin"), is(0L));
+        // The change form, with its body as the crawl fills it (the hidden token as served).
+        Evidence.Observed comment = observedAt(c, "POST http://site.test/comment");
+        assertThat(comment.riskClass(), is("CHANGE"));
+        assertThat(comment.contentType(), is("application/x-www-form-urlencoded"));
+        assertThat(comment.body(), startsWith("token=t1&name="));
+        assertThat(comment.body(), containsString("&text="));
+        assertThat(comment.form(), is(true));
+        assertThat(comment.foundOn(), is("http://site.test/"));
+        // The upload, as multipart with an empty file.
+        Evidence.Observed upload = observedAt(c, "POST http://site.test/upload");
+        assertThat(upload.contentType(), startsWith("multipart/form-data; boundary="));
+        assertThat(upload.body(), containsString("name=\"picture\"; filename=\"\""));
+        // The GET sign-in form, with the query it builds and the password left empty.
+        Evidence.Observed signIn = observedAt(c, "GET http://site.test/signin?");
+        assertThat(signIn.riskClass(), is("SIGN_IN"));
+        assertThat(signIn.url(), containsString("password="));
+        assertThat(signIn.url(), not(containsString("password=x")));
+        assertThat(signIn.body(), is(""));
+        // The sign-out link: a URL only.
+        Evidence.Observed logout = observed(c).get("GET http://site.test/logout");
+        assertThat(logout.riskClass(), is("END_SESSION"));
+        assertThat(logout.form(), is(false));
+        // One observed request per refused action, numbered from 1.
+        assertThat(
+                c.getEvidence().getObserved().size(),
+                is(c.getEvidence().getSkippedActions().size()));
+        assertThat(c.getEvidence().getObserved().get(0).id(), is(1L));
+    }
+
+    @Test
+    void recordingTheAttackSurfaceChangesNothingTheCrawlSends() {
+        // The same seed gives the same requests, whatever is recorded on the side.
+        FixtureSite first = site(new AtomicInteger());
+        crawl(first, HOST + "/", readOnly());
+        FixtureSite second = site(new AtomicInteger());
+        crawl(second, HOST + "/", readOnly());
+        assertThat(second.arrivals(), is(first.arrivals()));
+    }
+
+    @Test
+    void nothingObservedIsSentUntilItsClassIsAuthorised() {
+        FixtureSite site = site(new AtomicInteger());
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        int before = site.requests().size();
+        List<Evidence.Authorised> outcomes =
+                c.sendObserved(EnumSet.of(RiskClass.PAYMENT), Set.of());
+        assertThat(outcomes, is(empty()));
+        assertThat(site.requests().size(), is(before));
+        assertThat(c.getEvidence().getAuthorised(1L), is(nullValue()));
+    }
+
+    @Test
+    void anAuthorisedChangeIsBuiltAgainFromAFreshPageAndSentOnce() {
+        AtomicInteger views = new AtomicInteger();
+        FixtureSite site = site(views);
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        Evidence.Observed comment = observedAt(c, "POST http://site.test/comment");
+        int viewsBefore = views.get();
+        int kept = historyIds.get();
+        List<Evidence.Authorised> outcomes =
+                c.sendObserved(EnumSet.of(RiskClass.CHANGE), Set.of(comment.id()));
+        assertThat(outcomes.size(), is(1));
+        Evidence.Authorised sent = outcomes.get(0);
+        assertThat(sent.sent(), is(true));
+        assertThat(sent.status(), is(200));
+        assertThat(sent.historyId(), greaterThan(kept));
+        // The page was fetched again and its fresh token went with the form.
+        assertThat(views.get(), is(viewsBefore + 1));
+        List<FixtureSite.Request> posts =
+                site.requests().stream()
+                        .filter(r -> "POST".equals(r.method))
+                        .collect(Collectors.toList());
+        assertThat(posts.size(), is(1));
+        assertThat(posts.get(0).path, is("/comment"));
+        assertThat(posts.get(0).param("token"), is("t" + (viewsBefore + 1)));
+        // Kept like the crawl's requests: the page and the form.
+        assertThat(historyIds.get(), is(kept + 2));
+        assertThat(c.getEvidence().getAuthorised(comment.id()), is(sent));
+        // Asking again sends nothing more.
+        assertThat(
+                c.sendObserved(EnumSet.of(RiskClass.CHANGE), Set.of(comment.id())),
+                is(List.of(sent)));
+        assertThat(nonGets(site).size(), is(1));
+    }
+
+    @Test
+    void authorisingAClassSendsEveryObservedRequestOfItAndNoOther() {
+        FixtureSite site = site(new AtomicInteger());
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        List<Evidence.Authorised> outcomes =
+                c.sendObserved(EnumSet.of(RiskClass.CHANGE, RiskClass.SIGN_IN), Set.of());
+        assertThat(outcomes.stream().allMatch(Evidence.Authorised::sent), is(true));
+        assertThat(site.count("POST http://site.test/comment"), is(1L));
+        assertThat(site.count("POST http://site.test/upload"), is(1L));
+        assertThat(site.count("GET http://site.test/signin?"), is(1L));
+        // The sign-out was not authorised.
+        assertThat(site.count("GET http://site.test/logout"), is(0L));
+    }
+
+    @Test
+    void anIdOfAClassNotAuthorisedIsReportedAndNotSent() {
+        FixtureSite site = site(new AtomicInteger());
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        Evidence.Observed logout = observedAt(c, "GET http://site.test/logout");
+        List<Evidence.Authorised> outcomes =
+                c.sendObserved(EnumSet.of(RiskClass.CHANGE), Set.of(logout.id()));
+        assertThat(outcomes.size(), is(1));
+        assertThat(outcomes.get(0).sent(), is(false));
+        assertThat(outcomes.get(0).outcome(), is("not sent: END_SESSION not authorised"));
+        assertThat(site.count("GET http://site.test/logout"), is(0L));
+    }
+
+    @Test
+    void anAuthorisedLinkIsSentAsRecorded() {
+        FixtureSite site = site(new AtomicInteger());
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        Evidence.Observed logout = observedAt(c, "GET http://site.test/logout");
+        List<Evidence.Authorised> outcomes =
+                c.sendObserved(EnumSet.of(RiskClass.END_SESSION), Set.of(logout.id()));
+        assertThat(outcomes.get(0).sent(), is(true));
+        assertThat(site.count("GET http://site.test/logout"), is(1L));
+    }
+
+    @Test
+    void aFormThatIsNowOfAnotherClassIsNotSent() {
+        // The fresh page holds the same form (same fields, same button) whose hidden action
+        // field now deletes.
+        AtomicInteger views = new AtomicInteger();
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<form method=\"post\" action=\"/note\"><input name=\"n\">"
+                                                        + "<input type=\"hidden\" name=\"op\" value=\""
+                                                        + (views.incrementAndGet() == 1
+                                                                ? "save"
+                                                                : "delete")
+                                                        + "\"><button>Save</button></form>"))
+                        .route("site.test/note", r -> page("Note", "<p>ok</p>"));
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        Evidence.Observed note = observedAt(c, "POST http://site.test/note");
+        List<Evidence.Authorised> outcomes =
+                c.sendObserved(EnumSet.of(RiskClass.CHANGE), Set.of(note.id()));
+        assertThat(outcomes.get(0).sent(), is(false));
+        assertThat(
+                outcomes.get(0).outcome(),
+                is("not sent: the fresh form is DESTRUCTIVE, not authorised"));
+        assertThat(nonGets(site), is(empty()));
+    }
+
+    @Test
+    void aFormGoneFromTheFreshPageIsNotSent() {
+        AtomicInteger views = new AtomicInteger();
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                views.incrementAndGet() == 1
+                                                        ? "<form method=\"post\" action=\"/note\"><input name=\"n\"><button>Save</button></form>"
+                                                        : "<p>no form today</p>"))
+                        .route("site.test/note", r -> page("Note", "<p>ok</p>"));
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        List<Evidence.Authorised> outcomes = c.sendObserved(EnumSet.of(RiskClass.CHANGE), Set.of());
+        assertThat(outcomes.size(), is(1));
+        assertThat(outcomes.get(0).outcome(), is("not sent: form not on the fresh page"));
+        assertThat(nonGets(site), is(empty()));
+    }
+
+    @Test
+    void aSignedInIdentitySendsItsObservedRequestsAsItself() {
+        // No sign-in form on the page: to a signed-in identity that page means a lost session.
+        AtomicInteger views = new AtomicInteger();
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<p>Signed in as "
+                                                        + r.user
+                                                        + "</p><form method=\"post\" action=\"/comment\">"
+                                                        + "<input type=\"hidden\" name=\"token\" value=\"t"
+                                                        + views.incrementAndGet()
+                                                        + "\"><input name=\"text\"><button>Post comment</button></form>"))
+                        .route("site.test/comment", r -> page("Thanks", "<p>posted</p>"));
+        TestIdentity alice = new TestIdentity("alice", site);
+        Crawler c = crawl(site, HOST + "/", readOnly(), alice);
+        List<Evidence.Authorised> outcomes = c.sendObserved(EnumSet.of(RiskClass.CHANGE), Set.of());
+        assertThat(outcomes.size(), is(1));
+        assertThat(outcomes.get(0).sent(), is(true));
+        List<FixtureSite.Request> posts =
+                site.requests().stream()
+                        .filter(r -> "POST".equals(r.method))
+                        .collect(Collectors.toList());
+        assertThat(posts.size(), is(1));
+        assertThat(posts.get(0).user, is("alice"));
+        assertThat(posts.get(0).param("token"), is("t" + views.get()));
+    }
+
+    @Test
+    void aSignInFormOnASignedInPageIsObservedAndSentOnlyWhenAuthorised() {
+        // DVWA's brute-force page: a signed-in page that holds a GET sign-in form. The page reads
+        // as a sign-in page, but the session holds: its form is recorded, never sent.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<p>Signed in as "
+                                                        + r.user
+                                                        + "</p><a href=\"/brute/\">Brute force</a>"))
+                        .route(
+                                "site.test/brute/",
+                                r ->
+                                        page(
+                                                "Brute force",
+                                                "<p>Signed in as "
+                                                        + r.user
+                                                        + "</p><form action=\"#\" method=\"GET\">"
+                                                        + "<input type=\"text\" name=\"username\">"
+                                                        + "<input type=\"password\" name=\"password\">"
+                                                        + "<input type=\"submit\" value=\"Login\" name=\"Login\"></form>"));
+        TestIdentity alice = new TestIdentity("alice", site);
+        Crawler c = crawl(site, HOST + "/", readOnly(), alice);
+        assertThat(site.count("GET http://site.test/brute/"), is(1L));
+        assertThat(site.count("GET http://site.test/brute/?"), is(0L));
+        Evidence.Observed signIn = observedAt(c, "GET http://site.test/brute/?");
+        assertThat(signIn.riskClass(), is("SIGN_IN"));
+        assertThat(signIn.url(), containsString("username="));
+        assertThat(signIn.url(), containsString("password="));
+        assertThat(signIn.url(), containsString("Login=Login"));
+        List<Evidence.Authorised> outcomes =
+                c.sendObserved(EnumSet.of(RiskClass.SIGN_IN), Set.of(signIn.id()));
+        assertThat(outcomes.get(0).sent(), is(true));
+        List<FixtureSite.Request> sent =
+                site.requests().stream()
+                        .filter(r -> r.path.equals("/brute/") && r.query != null)
+                        .collect(Collectors.toList());
+        assertThat(sent.size(), is(1));
+        assertThat(sent.get(0).user, is("alice"));
+        assertThat(sent.get(0).param("password"), is(""));
+    }
+
+    @Test
+    void aRequestNoLongerInScopeIsNotSent() {
+        // A context's scope is read when the request is sent: it may have changed since.
+        FixtureSite site = site(new AtomicInteger());
+        java.util.concurrent.atomic.AtomicBoolean commentsOut =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        ScopePolicy origin = ScopePolicy.origin(url(HOST + "/"));
+        ScopePolicy scope =
+                u ->
+                        commentsOut.get() && u.getPath().equals("/comment")
+                                ? "excluded"
+                                : origin.outOfScopeReason(u);
+        Crawler c = crawl(site, HOST + "/", readOnly(), scope, 42L, Identity.guest());
+        commentsOut.set(true);
+        Evidence.Observed comment = observedAt(c, "POST http://site.test/comment");
+        List<Evidence.Authorised> outcomes =
+                c.sendObserved(EnumSet.of(RiskClass.CHANGE), Set.of(comment.id()));
+        assertThat(outcomes.get(0).outcome(), is("not sent: out of scope: excluded"));
+        assertThat(nonGets(site), is(empty()));
+    }
+
+    @Test
+    void nothingIsSentBeforeTheCrawlHasEnded() {
+        FixtureSite site = site(new AtomicInteger());
+        Crawler c =
+                newCrawler(
+                        site,
+                        HOST + "/",
+                        readOnly(),
+                        ScopePolicy.origin(url(HOST + "/")),
+                        42L,
+                        Identity.guest());
+        assertThrows(
+                IllegalStateException.class,
+                () -> c.sendObserved(EnumSet.allOf(RiskClass.class), Set.of()));
+        assertThat(site.requests(), is(empty()));
+    }
+}

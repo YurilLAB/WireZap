@@ -957,9 +957,14 @@ class AdaptiveSpiderReviewUnitTest extends CrawlTestBase {
                         .route("site.test/", r -> page("Home", script.toString()))
                         .route("site.test/v1/app/r0", r -> page("Live", "<p>live</p>"));
         Crawler c = crawl(site, "http://site.test/", config().maxRequests(200));
+        System.out.println("Dead prefix arrivals: " + site.arrivals());
         long dead = site.count("GET http://site.test/wp/v2/");
         assertThat(dead, greaterThanOrEqualTo((long) Crawler.DEAD_PREFIX_MISSES));
-        assertThat(dead, lessThanOrEqualTo((long) Crawler.DEAD_PREFIX_MISSES + 2));
+        // The first misses (a batch may overshoot by 2), then the routes tried at the end.
+        assertThat(
+                dead,
+                lessThanOrEqualTo(
+                        (long) Crawler.DEAD_PREFIX_MISSES + 2 + Crawler.HELD_ROUTE_PROBES));
         assertThat(site.count("GET http://site.test/v1/app/"), is(12L));
         assertThat(site.count("GET http://site.test/wp/v2/editor.js"), is(1L));
         assertThat(
@@ -972,6 +977,45 @@ class AdaptiveSpiderReviewUnitTest extends CrawlTestBase {
         assertThat(
                 Crawler.scriptPrefix(url("http://site.test/wp/v2/users/me")),
                 is("http://site.test/wp/v2/"));
+    }
+
+    @Test
+    void aRouteHeldUnderADeadPrefixIsTriedBeforeTheIdentityEnds() {
+        // The site above with one more route that exists, /wp/v2/r14: nothing else under /wp/v2/
+        // answers, and with seed 42 r14 is held after the first routes all answer 404. Before
+        // the identity ends, two held routes are tried; r14 is one, and its answer sends the rest.
+        StringBuilder script = new StringBuilder("<script>");
+        for (int i = 0; i < 30; i++) {
+            script.append("fetch('/wp/v2/r").append(i).append("');");
+        }
+        for (int i = 0; i < 12; i++) {
+            script.append("fetch('/v1/app/r").append(i).append("');");
+        }
+        script.append("fetch('/wp/v2/editor.js');</script>");
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", script.toString()))
+                        .route("site.test/v1/app/r0", r -> page("Live", "<p>live</p>"))
+                        .route("site.test/wp/v2/r14", r -> page("Route", "<p>found</p>"));
+        Crawler c = crawl(site, "http://site.test/", config().maxRequests(200));
+        List<String> arrivals = site.arrivals();
+        int found = arrivals.indexOf("GET http://site.test/wp/v2/r14");
+        assertThat(arrivals.toString(), found, greaterThanOrEqualTo(0));
+        // Held until the end: every route under the prefix before it answered 404.
+        long before =
+                arrivals.subList(0, found).stream()
+                        .filter(a -> a.startsWith("GET http://site.test/wp/v2/r"))
+                        .count();
+        assertThat(before, greaterThanOrEqualTo((long) Crawler.DEAD_PREFIX_MISSES));
+        assertThat(arrivals.subList(found + 1, arrivals.size()).isEmpty(), is(false));
+        // Its answer sent every route held there.
+        assertThat(site.count("GET http://site.test/wp/v2/r"), is(30L));
+        assertThat(verifiedUrls(c, "guest"), hasItem("http://site.test/wp/v2/r14"));
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .map(g -> g.target() + " " + g.reason())
+                        .noneMatch(g -> g.contains("script routes here")),
+                is(true));
     }
 
     @Test

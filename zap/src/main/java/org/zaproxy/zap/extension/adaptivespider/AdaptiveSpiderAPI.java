@@ -20,16 +20,21 @@
 package org.zaproxy.zap.extension.adaptivespider;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import net.sf.json.JSONObject;
 import org.parosproxy.paros.control.Control;
 import org.parosproxy.paros.model.Model;
 import org.zaproxy.zap.extension.adaptivespider.crawl.ActionPolicy;
 import org.zaproxy.zap.extension.adaptivespider.crawl.Crawler;
 import org.zaproxy.zap.extension.adaptivespider.crawl.Evidence;
+import org.zaproxy.zap.extension.adaptivespider.crawl.RiskClass;
 import org.zaproxy.zap.extension.api.ApiAction;
 import org.zaproxy.zap.extension.api.ApiException;
 import org.zaproxy.zap.extension.api.ApiImplementor;
@@ -57,6 +62,7 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
     private static final String ACTION_RESUME = "resume";
     private static final String ACTION_REMOVE_SCAN = "removeScan";
     private static final String ACTION_REMOVE_ALL_SCANS = "removeAllScans";
+    private static final String ACTION_SEND_OBSERVED = "sendObserved";
 
     private static final String VIEW_STATUS = "status";
     private static final String VIEW_SCAN_STATE = "scanState";
@@ -65,6 +71,7 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
     private static final String VIEW_GAPS = "gaps";
     private static final String VIEW_ACCESS_MATRIX = "accessMatrix";
     private static final String VIEW_SKIPPED_ACTIONS = "skippedActions";
+    private static final String VIEW_ATTACK_SURFACE = "attackSurface";
 
     private static final String PARAM_URL = "url";
     private static final String PARAM_CONTEXT_NAME = "contextName";
@@ -78,6 +85,8 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
     private static final String PARAM_ACTION_MODE = "actionMode";
     private static final String PARAM_CHANGE_ALLOWLIST = "changeAllowlist";
     private static final String PARAM_SCAN_ID = "scanId";
+    private static final String PARAM_CLASSES = "classes";
+    private static final String PARAM_IDS = "ids";
 
     private final ExtensionAdaptiveSpider extension;
 
@@ -107,6 +116,11 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
             addApiAction(new ApiAction(action, new String[] {PARAM_SCAN_ID}));
         }
         addApiAction(new ApiAction(ACTION_REMOVE_ALL_SCANS));
+        addApiAction(
+                new ApiAction(
+                        ACTION_SEND_OBSERVED,
+                        new String[] {PARAM_SCAN_ID, PARAM_CLASSES},
+                        new String[] {PARAM_IDS}));
         addApiView(new ApiView(VIEW_SCANS));
         for (String view :
                 new String[] {
@@ -115,7 +129,8 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
                     VIEW_STATES,
                     VIEW_GAPS,
                     VIEW_ACCESS_MATRIX,
-                    VIEW_SKIPPED_ACTIONS
+                    VIEW_SKIPPED_ACTIONS,
+                    VIEW_ATTACK_SURFACE
                 }) {
             addApiView(new ApiView(view, new String[] {PARAM_SCAN_ID}));
         }
@@ -147,9 +162,89 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
             case ACTION_REMOVE_ALL_SCANS:
                 extension.getController().removeAllScans();
                 return ApiResponseElement.OK;
+            case ACTION_SEND_OBSERVED:
+                return sendObserved(params);
             default:
                 throw new ApiException(ApiException.Type.BAD_ACTION);
         }
+    }
+
+    /**
+     * Sends observed requests on the caller's authority: the risk classes must be named, and the
+     * crawl must have ended.
+     */
+    private ApiResponse sendObserved(JSONObject params) throws ApiException {
+        if (Control.getSingleton().getMode() == Control.Mode.safe) {
+            throw new ApiException(ApiException.Type.MODE_VIOLATION);
+        }
+        AdaptiveSpiderScan scan = getScan(params);
+        Set<RiskClass> classes =
+                riskClasses(ApiUtils.getNonEmptyStringParam(params, PARAM_CLASSES));
+        Crawler crawler = scan.getCrawler();
+        Set<Long> ids = observedIds(ApiUtils.getOptionalStringParam(params, PARAM_IDS), crawler);
+        if (!crawler.isFinished()) {
+            throw new ApiException(ApiException.Type.SCAN_IN_PROGRESS);
+        }
+        ApiResponseList list = new ApiResponseList(ACTION_SEND_OBSERVED);
+        for (Evidence.Authorised a : crawler.sendObserved(classes, ids)) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", a.id());
+            m.put("sent", a.sent());
+            m.put("historyId", a.historyId());
+            m.put("status", a.status());
+            m.put("outcome", a.outcome());
+            list.addItem(new ApiResponseSet<>("request", m));
+        }
+        return list;
+    }
+
+    /** Risk class names, comma-separated, any case; at least one, all known. */
+    static Set<RiskClass> riskClasses(String value) throws ApiException {
+        Set<RiskClass> classes = EnumSet.noneOf(RiskClass.class);
+        for (String part : value.split(",")) {
+            String name = part.trim();
+            if (name.isEmpty()) {
+                continue;
+            }
+            try {
+                classes.add(RiskClass.valueOf(name.toUpperCase(Locale.ROOT)));
+            } catch (IllegalArgumentException e) {
+                throw new ApiException(
+                        ApiException.Type.ILLEGAL_PARAMETER, PARAM_CLASSES + ": " + name);
+            }
+        }
+        if (classes.isEmpty()) {
+            throw new ApiException(ApiException.Type.ILLEGAL_PARAMETER, PARAM_CLASSES);
+        }
+        return classes;
+    }
+
+    /** Observed ids, comma-separated; each must name an observed request of the crawl. */
+    private static Set<Long> observedIds(String value, Crawler crawler) throws ApiException {
+        Set<Long> ids = new LinkedHashSet<>();
+        if (value == null || value.isBlank()) {
+            return ids;
+        }
+        Set<Long> known = new HashSet<>();
+        for (Evidence.Observed o : crawler.getEvidence().getObserved()) {
+            known.add(o.id());
+        }
+        for (String part : value.split(",")) {
+            String id = part.trim();
+            if (id.isEmpty()) {
+                continue;
+            }
+            try {
+                long n = Long.parseLong(id);
+                if (!known.contains(n)) {
+                    throw new ApiException(ApiException.Type.DOES_NOT_EXIST, PARAM_IDS + ": " + id);
+                }
+                ids.add(n);
+            } catch (NumberFormatException e) {
+                throw new ApiException(ApiException.Type.ILLEGAL_PARAMETER, PARAM_IDS + ": " + id);
+            }
+        }
+        return ids;
     }
 
     private int startScan(JSONObject params) throws ApiException {
@@ -320,6 +415,58 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
         return scan;
     }
 
+    /**
+     * The crawl's attack surface: what it sent (executed, in the Sites tree for the active
+     * scanner), what it found and did not send because of its risk class (observed, with the
+     * request; the active scanner can test it only once someone authorises it with {@code
+     * sendObserved}), and what it found and did not send for any other reason, or sent without
+     * getting the page it expected (unverified). Out-of-scope URLs are left out.
+     */
+    static ApiResponseList attackSurface(Crawler c) {
+        ApiResponseList list = new ApiResponseList(VIEW_ATTACK_SURFACE);
+        for (Evidence.Node n : c.getEvidence().getNodes()) {
+            if (n.reason() != null && n.reason().startsWith("scope")) {
+                continue;
+            }
+            boolean sent = n.historyId() >= 0 || n.status() > 0;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("state", sent && n.verified() ? "executed" : "unverified");
+            m.put("id", n.id());
+            m.put("identity", n.identity());
+            m.put("method", n.method());
+            m.put("url", n.url());
+            m.put("sent", sent);
+            m.put("status", n.status());
+            m.put("historyId", n.historyId());
+            m.put("reason", n.reason());
+            m.put("activeScan", n.historyId() >= 0 ? "inSitesTree" : "notInSitesTree");
+            list.addItem(new ApiResponseSet<>("node", m));
+        }
+        for (Evidence.Observed o : c.getEvidence().getObserved()) {
+            Evidence.Authorised a = c.getEvidence().getAuthorised(o.id());
+            boolean sent = a != null && a.sent();
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("state", sent ? "executed" : "observed");
+            m.put("observedId", o.id());
+            m.put("identity", o.identity());
+            m.put("method", o.method());
+            m.put("url", o.url());
+            m.put("contentType", o.contentType());
+            m.put("body", o.body());
+            m.put("riskClass", o.riskClass());
+            m.put("reason", o.reason());
+            m.put("foundOn", o.foundOn());
+            m.put("form", o.form());
+            m.put("sent", sent);
+            m.put("status", sent ? a.status() : 0);
+            m.put("historyId", sent ? a.historyId() : -1);
+            m.put("authorisation", a == null ? "" : a.outcome());
+            m.put("activeScan", sent && a.historyId() >= 0 ? "inSitesTree" : "needsAuthorisation");
+            list.addItem(new ApiResponseSet<>("observed", m));
+        }
+        return list;
+    }
+
     @Override
     public ApiResponse handleApiView(String name, JSONObject params) throws ApiException {
         if (VIEW_SCANS.equals(name)) {
@@ -357,6 +504,16 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
                 st.put("sessionLost", c.getSessionLostCount());
                 st.put("reauthentications", c.getReauthentications());
                 st.put("signIns", c.getPreparedSignIns());
+                List<Evidence.Observed> observed = c.getEvidence().getObserved();
+                int authorised = 0;
+                for (Evidence.Observed o : observed) {
+                    Evidence.Authorised a = c.getEvidence().getAuthorised(o.id());
+                    if (a != null && a.sent()) {
+                        authorised++;
+                    }
+                }
+                st.put("observed", observed.size());
+                st.put("authorisedSent", authorised);
                 ActionPolicy policy = c.getConfig().getActionPolicy();
                 st.put("actionMode", policy.getMode().getId());
                 st.put("changeAllowlist", String.join("\n", policy.getChangeAllowlist()));
@@ -403,6 +560,8 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
                     rows.addItem(new ApiResponseSet<>("route", m));
                 }
                 return rows;
+            case VIEW_ATTACK_SURFACE:
+                return attackSurface(c);
             case VIEW_SKIPPED_ACTIONS:
                 ApiResponseList skipped = new ApiResponseList(name);
                 for (Evidence.SkippedAction a : c.getEvidence().getSkippedActions()) {

@@ -1,6 +1,8 @@
 """The DVWA detection benchmark's grading, and the proxy's pinned cookies it relies on."""
 
+import contextlib
 import http.client
+import io
 import re
 import unittest
 from urllib.parse import urlsplit
@@ -47,6 +49,52 @@ class GradeTest(unittest.TestCase):
             self.assertTrue(any(re.fullmatch(e + ".*", path) for e in detection.EXCLUDED), path)
         self.assertFalse(any(re.fullmatch(e + ".*", "/vulnerabilities/sqli/")
                              for e in detection.EXCLUDED))
+
+
+class ScanProgressTest(unittest.TestCase):
+    PROGRESS = [BASE, {"HostProcess": [
+        {"Plugin": ["Path Traversal", "6", "release", "Complete", "1203", "321", "1"]},
+        {"Plugin": ["Remote OS Command Injection (Time Based)", "90037", "release", "57%", "800000", "90", "0"]},
+        {"Plugin": ["User Agent Fuzzer", "10104", "beta", "Pending", "0", "0", "0"]},
+        {"Plugin": ["Hidden File Finder", "40035", "beta", "Skipped, exceeded max scan time", "", "", ""]},
+        {"Plugin": ["too short"]}, "not a rule"]}]
+
+    def test_every_rule_is_recorded_with_its_status_time_requests_and_alerts(self):
+        rules = detection.scan_rules(self.PROGRESS)
+        self.assertEqual(rules[0], ["6", "Path Traversal", "Complete", 1203, 321, 1])
+        self.assertEqual(rules[3], ["40035", "Hidden File Finder", "Skipped, exceeded max scan time", None, None,
+                                    None])
+        self.assertEqual(len(rules), 4)
+
+    def test_a_rule_counts_as_unfinished_unless_complete(self):
+        self.assertEqual(detection.unfinished(detection.scan_rules(self.PROGRESS)), ["90037", "10104", "40035"])
+
+    def test_an_unexpected_answer_gives_no_rules(self):
+        for answer in (None, "x", {"scanProgress": []}, [BASE, {"HostProcess": "x"}]):
+            with self.subTest(answer=answer):
+                self.assertEqual(detection.scan_rules(answer), [])
+
+
+class ArgumentTest(unittest.TestCase):
+    def test_authorising_observed_requests_is_for_the_adaptive_spider_only(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            detection.main(["/nonexistent", "--upstream", "http://127.0.0.1:1", "--engine", "spider",
+                            "--authorise", "CHANGE"])
+        self.assertIn("--authorise applies to the Adaptive Spider only", err.getvalue())
+
+
+class ScanIdTest(unittest.TestCase):
+    def test_the_proxy_records_the_rule_that_sent_each_request(self):
+        upstream = Upstream()
+        self.addCleanup(upstream.close)
+        with real.LoggingProxy(upstream.base) as proxy:
+            parts = urlsplit(proxy.base)
+            for headers in ({"X-ZAP-Scan-ID": "40018"}, {}):
+                connection = http.client.HTTPConnection(parts.hostname, parts.port, timeout=10)
+                connection.request("GET", "/", headers=headers)
+                connection.getresponse().read()
+                connection.close()
+            self.assertEqual([e.scan_id for e in proxy.log()], ["40018", ""])
 
 
 class PinnedCookieTest(unittest.TestCase):

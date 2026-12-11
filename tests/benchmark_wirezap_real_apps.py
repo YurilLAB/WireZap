@@ -66,6 +66,8 @@ class Exchange:
     location: str = ""
     # The start of an error answer (status 400 and above), to tell what the application objected to.
     reply: str = ""
+    # The active scan rule that sent the request (ZAP's X-ZAP-Scan-ID header, with scanner.pluginHeader).
+    scan_id: str = ""
 
 
 class LoggingProxy:
@@ -121,7 +123,8 @@ class LoggingProxy:
                 with proxy._lock:
                     proxy.exchanges.append(Exchange(len(proxy.exchanges) + 1, time.time(), self.command, path,
                                                     query, body[:BODY_SAMPLE].decode("latin-1"), status, location,
-                                                    data[:BODY_SAMPLE].decode("latin-1") if status >= 400 else ""))
+                                                    data[:BODY_SAMPLE].decode("latin-1") if status >= 400 else "",
+                                                    self.headers.get("X-ZAP-Scan-ID", "")))
                 self.send_response_only(status)
                 for name, value in reply_headers:
                     if name.lower() not in HOP_BY_HOP and name.lower() != "content-length":

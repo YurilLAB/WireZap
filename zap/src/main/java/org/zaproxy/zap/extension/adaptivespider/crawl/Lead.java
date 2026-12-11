@@ -149,6 +149,9 @@ final class Lead {
     /** Sent again because its first answer came in a session that had ended (D1). */
     boolean redo;
 
+    /** A held script route tried at the end of the identity's crawl: not held again. */
+    boolean heldProbe;
+
     Lead copyForRetry() {
         Lead l =
                 new Lead(
@@ -168,6 +171,7 @@ final class Lead {
         l.sessionRetries = sessionRetries;
         l.throttleRetries = throttleRetries;
         l.timeoutRetries = timeoutRetries;
+        l.heldProbe = heldProbe;
         l.redirectHops = redirectHops;
         l.tieBreak = tieBreak;
         l.heldPage = heldPage;

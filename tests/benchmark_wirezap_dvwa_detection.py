@@ -2,8 +2,8 @@
 """Crawl DVWA with one spider, actively scan what it found, and grade the alerts by vulnerable module.
 
     benchmark_wirezap_dvwa_detection.py <installation> --upstream http://127.0.0.1:18081 [--proxy-port 18091]
-        [--engine spiderAdaptive|spider] [--action-mode readAndChange|readOnly] [--crawl-minutes 3]
-        [--scan-minutes 20] [--threads 4] [--seed N] [--label TEXT] [--output rows.jsonl]
+        [--engine spiderAdaptive|spider] [--action-mode readAndChange|readOnly] [--authorise CLASSES]
+        [--crawl-minutes 3] [--scan-minutes 20] [--threads 4] [--seed N] [--label TEXT] [--output rows.jsonl]
 
 Both spiders run in a fresh daemon through the API, signed in as DVWA's admin, and the same active scan
 follows: the default policy, as the admin, over the context, with ``--threads`` threads and a ``--scan-minutes``
@@ -20,6 +20,18 @@ What is held fixed:
 Each row records, per DVWA module, the alerts raised on its pages, and whether an injection alert of the kind
 the module is about was raised (``DETECTABLE``). The Sites tree's top nodes are recorded too: DVWA's host must
 be there once.
+
+With ``--authorise CLASSES`` (Adaptive Spider only) the requests the crawl found and did not send because of
+their risk class are sent once after it, for the risk classes named (for example ``CHANGE,SIGN_IN``), through
+``adaptiveSpider/action/sendObserved``, before the scan starts: the scanner can then test them. The row records
+how many were observed (``observed``) and sent (``authorised_sent``), and the requests that took
+(``authorised_requests``, the fresh form pages included). Every Adaptive Spider row lists its observed requests
+(``observed_requests``: class, method, path and query, and the outcome of an authorised send).
+
+So that scans of different crawls can be compared, each row also records how far the scan got: every rule's
+status, time, requests and alerts as the scanner reports them (``scan_rules``), the rules the scan did not
+finish (``scan_unfinished``), the requests DVWA received from each rule (``scan_requests_by_rule``, from
+``X-ZAP-Scan-ID``) and how many URLs the Sites tree held when the scan started from it (``site_urls``).
 """
 
 import argparse
@@ -81,6 +93,39 @@ def grade_alerts(alerts, base):
             "detected_count": sum(found.values()), "detectable": len(DETECTABLE)}
 
 
+def _path_and_query(url):
+    parts = urlsplit(url)
+    return parts.path + ("?" + parts.query if parts.query else "")
+
+
+def scan_rules(progress):
+    """The rules of an ``ascan/view/scanProgress`` answer: ``[id, name, status, millis, requests, alerts]``."""
+    rules = []
+    items = progress if isinstance(progress, list) else []
+    for host in items:
+        if not isinstance(host, dict):
+            continue
+        for entry in host.get("HostProcess", []):
+            plugin = entry.get("Plugin") if isinstance(entry, dict) else None
+            if not isinstance(plugin, list) or len(plugin) < 7:
+                continue
+            name, rule_id, _quality, state, millis, requests, alerts = plugin[:7]
+            rules.append([str(rule_id), str(name), str(state), _int(millis), _int(requests), _int(alerts)])
+    return rules
+
+
+def _int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def unfinished(rules):
+    """The ids of rules the scan skipped, stopped or never started (anything but Complete)."""
+    return [rule[0] for rule in rules if rule[2] != "Complete"]
+
+
 def _wait(api, component, scan, deadline, done):
     while time.monotonic() < deadline:
         state = unwrap(api.call(component, "view", "scanState" if component == "adaptiveSpider" else "status",
@@ -92,7 +137,7 @@ def _wait(api, component, scan, deadline, done):
 
 
 def measure(installation, upstream, *, engine, action_mode=None, crawl_minutes=3, scan_minutes=20, threads=4,
-            seed=None, proxy_port=0, label=""):
+            seed=None, proxy_port=0, label="", authorise=None):
     if engine not in ENGINES:
         raise ValueError("Unknown engine")
     password = real.DVWA.admin["password"]
@@ -106,6 +151,7 @@ def measure(installation, upstream, *, engine, action_mode=None, crawl_minutes=3
                   f"spider.maxDuration={crawl_minutes}", "scanner.pluginHeader=true"]
         row = {"record": RECORD, "label": label, "engine": engine, "action_mode": action_mode, "seed": seed,
                "crawl_minutes": crawl_minutes, "scan_minutes": scan_minutes, "threads": threads,
+               "authorise": authorise,
                "reference": len(reference["signed_in"])}
         started = time.monotonic()
         with (work / "zap.out").open("wb") as out:
@@ -135,10 +181,33 @@ def measure(installation, upstream, *, engine, action_mode=None, crawl_minutes=3
                     crawled = _wait(api, "spider", crawl, crawl_deadline, lambda s: int(s) >= 100)
                 crawl_requests = len(proxy.log())
                 crawl_seconds = round(time.monotonic() - started)
+                observed = sent = None
+                if engine == ADAPTIVE_ENGINE:
+                    surface = unwrap(api.call("adaptiveSpider", "view", "attackSurface", scanId=crawl),
+                                     "attackSurface")
+                    observed = sum(1 for item in surface if item.get("state") == "observed")
+                if authorise:
+                    outcomes = unwrap(api.call("adaptiveSpider", "action", "sendObserved", scanId=crawl,
+                                               classes=authorise), "sendObserved")
+                    sent = sum(1 for item in outcomes if str(item.get("sent")).lower() == "true")
+                    # The Sites tree gets the messages on the event thread: let it catch up.
+                    time.sleep(2)
+                observed_requests = None
+                if engine == ADAPTIVE_ENGINE:
+                    surface = unwrap(api.call("adaptiveSpider", "view", "attackSurface", scanId=crawl),
+                                     "attackSurface")
+                    observed_requests = [
+                        [item.get("riskClass"), item.get("method"), _path_and_query(item.get("url", "")),
+                         item.get("authorisation") or ""]
+                        for item in surface if "observedId" in item]
+                before_scan = len(proxy.log())
+                urls = unwrap(api.call("core", "view", "urls", baseurl=base), "urls")
                 scan = str(unwrap(api.call("ascan", "action", "scanAsUser", url=base + "/", contextId=context,
                                            userId=user, recurse="true"), "scanAsUser"))
                 scanned = _wait(api, "ascan", scan, time.monotonic() + 60 * scan_minutes + 180,
                                 lambda s: int(s) >= 100)
+                rules = scan_rules(unwrap(api.call("ascan", "view", "scanProgress", scanId=scan),
+                                          "scanProgress"))
                 alerts = unwrap(api.call("alert", "view", "alerts", baseurl=base, start="0", count="100000"),
                                 "alerts")
                 sites = unwrap(api.call("core", "view", "sites"), "sites")
@@ -149,12 +218,17 @@ def measure(installation, upstream, *, engine, action_mode=None, crawl_minutes=3
                         "exit_code": _stop_daemon(process, api)}
             code = _stop_daemon(process, api)
         log = proxy.log()
-        scan_log = log[crawl_requests:]
+        scan_log = log[before_scan:]
         return {**row, "status": status, "exit_code": code, "crawl_requests": crawl_requests,
+                "observed": observed, "authorised_sent": sent, "authorised_requests": before_scan - crawl_requests,
+                "observed_requests": observed_requests,
                 "crawl_seconds": crawl_seconds, "scan_requests": len(scan_log),
                 "elapsed_seconds": round(time.monotonic() - started),
                 "crawl_paths_ok": len({e.path for e in log[:crawl_requests] if e.status == 200}),
                 "sites": sites, "host_nodes": sum(1 for s in sites if s.rstrip("/") == base),
+                "site_urls": len(urls) if isinstance(urls, list) else None, "scan_rules": rules,
+                "scan_unfinished": unfinished(rules),
+                "scan_requests_by_rule": dict(sorted(Counter(e.scan_id or "none" for e in scan_log).items())),
                 **grade_alerts(alerts, base)}
 
 
@@ -165,6 +239,8 @@ def main(argv=None):
     parser.add_argument("--proxy-port", type=int, default=0)
     parser.add_argument("--engine", choices=ENGINES, default=ADAPTIVE_ENGINE)
     parser.add_argument("--action-mode", choices=("readAndChange", "readOnly"))
+    parser.add_argument("--authorise", metavar="CLASSES",
+                        help="after the crawl, send its observed requests of these risk classes (comma-separated)")
     parser.add_argument("--crawl-minutes", type=int, choices=range(1, 31), default=3, metavar="1-30")
     parser.add_argument("--scan-minutes", type=int, choices=range(1, 121), default=20, metavar="1-120")
     parser.add_argument("--threads", type=int, choices=range(1, 21), default=4, metavar="1-20")
@@ -174,9 +250,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.action_mode and args.engine != ADAPTIVE_ENGINE:
         parser.error("--action-mode applies to the Adaptive Spider only")
+    if args.authorise and args.engine != ADAPTIVE_ENGINE:
+        parser.error("--authorise applies to the Adaptive Spider only")
     row = measure(args.installation.resolve(), args.upstream, engine=args.engine, action_mode=args.action_mode,
                   crawl_minutes=args.crawl_minutes, scan_minutes=args.scan_minutes, threads=args.threads,
-                  seed=args.seed, proxy_port=args.proxy_port, label=args.label)
+                  seed=args.seed, proxy_port=args.proxy_port, label=args.label, authorise=args.authorise)
     line = json.dumps(row, sort_keys=True)
     print(line, flush=True)
     if args.output is not None:

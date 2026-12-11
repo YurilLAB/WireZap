@@ -20,7 +20,7 @@ The spider puts every link and form it would follow into one of seven classes. I
 | `SIGN_IN` | never (except the spider's own sign-in) | sign-in forms, *Sign in with GitHub*, OAuth and SAML brokers |
 | `CHANGE_CREDENTIALS` | never | change password, add or change an e-mail address, account recovery |
 
-An action that is not sent appears in the scan's skipped actions with its class and the reason, for example `action: action=trashcomment`.
+An action that is not sent appears in the scan's skipped actions with its class and the reason, for example `action: action=trashcomment`, and in its [attack surface](#attack-surface-and-authorised-sends) with the request it would have sent.
 
 The words come from the URL, the link text and labels, the form's action, its fields and its submit button. CamelCase and separators are split and accents are removed, so `deleteItem`, `/user_logout`, *Sign out* and *Löschen* all match. Words are recognised in English, German, French, Spanish, Portuguese, Italian, Dutch and Polish.
 
@@ -37,7 +37,7 @@ A blog archive, a *Clear filters* link or an installation guide therefore stays 
 
 Removing an item from your own cart is an ordinary change, not a deletion, when the request itself names the cart (`/cart/?remove_item=`, or a form that sends `redirectTo=...cart.page`). A cart word in the link text alone is not enough: `/buy/removeitem`, labelled *Basket item*, stays destructive. *Restore* and *untrash* are allowed. A link whose page asks *Are you sure?* (`confirm(`) is treated as destructive.
 
-Script routes are held back per prefix. Once the first 8 extensionless routes under the same first two path segments (for example `/wp/v2/`) have all answered 404, the rest under that prefix are held rather than sent. Holding is not giving up: if anything under the prefix later answers with something other than 404 or 410 (a link, a form, a file or a route from any source), the held routes are sent after all. Only routes still held when the identity's crawl ends are recorded as unexplored, with one gap per prefix. Files with an extension, such as `.js`, are fetched one by one and never held.
+Script routes are held back per prefix. Once the first 8 extensionless routes under the same first two path segments (for example `/wp/v2/`) have all answered 404, the rest under that prefix are held rather than sent. Holding is not giving up: if anything under the prefix later answers with something other than 404 or 410 (a link, a form, a file or a route from any source), the held routes are sent after all. When nothing else is left to crawl and the identity still has budget, two of the routes held under each prefix, the middle one and the last, are tried anyway; if either answers, the rest are sent too (since 11 December 2026: a route that exists behind eight that do not is no longer missed for want of a link). Only routes still held when the identity's crawl ends are recorded as unexplored, with one gap per prefix, and they appear in the [attack surface](#attack-surface-and-authorised-sends) as unverified. Files with an extension, such as `.js`, are fetched one by one and never held.
 
 ## Action policy
 
@@ -70,19 +70,46 @@ The policy never allows a class the classifier forbids. A refused action appears
 
 The change allowlist is matched against the canonical URL: the scheme and host are in lower case, the default port is dropped, percent-encoding is normalised and dot segments are removed (including `%2e%2e`). `http://site.test/account/../admin/x` is therefore `/admin/x` and does not match `http://site\.test/account/.*`, and a URL with userinfo is rejected before it reaches the policy. A pattern may read at most 1,000,000 characters while it matches one URL. A pattern that backtracks catastrophically on a URL, such as `(.*a){12}`, gives up there and the change is refused with `change allowlist pattern too slow for this URL`, so a bad pattern costs one refused change, not a stuck crawl thread. Java 17 already memoises the classic `(a+)+b`, but not every pattern.
 
+## Attack surface and authorised sends
+
+A read-only crawl, or one with a change allowlist, finds forms and links it does not send. They are still attack surface: an active scan can only test what is in the Sites tree, and a refused form never gets there. On DVWA a read-only crawl left out the command injection and guestbook forms, so the scan after it missed both (see [Vulnerability detection on DVWA](#vulnerability-detection-on-dvwa)). Since 11 December 2026 the spider keeps them apart from what it sent, and sends them only when you name the risk you accept.
+
+**What is recorded.** Every action refused because of its class is recorded as an *observed* request, as the crawl would have sent it: the method and URL (a GET form's with the query it builds), the body and its media type for a POST (urlencoded or multipart, as the form says), the class, the reason and the page it was on. Fields are filled as the crawl fills forms; password fields are listed empty, and no password is ever filled. When a signed-in identity meets a page that looks like a sign-in page, such as DVWA's brute-force page, it records that page's sign-in forms too; before, it read no form there. Recording them sends nothing and changes no request the crawl makes: the same seed gives the same requests as before.
+
+**`adaptiveSpider/view/attackSurface`** lists each entry with a `state`:
+
+| State | What it is | Active scan |
+| --- | --- | --- |
+| `executed` | sent, and the answer was the page expected | in the Sites tree |
+| `observed` | refused because of its risk class, with the request it would have sent | only after an authorised send |
+| `unverified` | found and not sent for another reason (budget, cap, template sampling, a route a script names), or sent and not the page expected (soft 404, error, sign-in page) | not in the Sites tree, or not what was meant |
+
+Out-of-scope URLs are left out. `scanState` counts the observed requests and those sent since on your authority.
+
+**`adaptiveSpider/action/sendObserved`** (`scanId`, `classes`, optional `ids`) sends observed requests once each, after the crawl has ended. You must name the classes you authorise, for example `classes=CHANGE,SIGN_IN`. Only observed requests of those classes are sent, and with `ids` only those. Then for each:
+
+- A form is built again from a fresh copy of the page that holds it, so tokens are fresh, and classified again. If the page no longer has the form, or the form is now of a class you did not name (its hidden `op=save` became `op=delete`), it is not sent. A form found in the answer to a POST, which no GET gives again, is sent as recorded.
+- It goes as the identity that found it, without following redirects, and only if its URL is still in scope (a context can change after the crawl).
+- It is kept like the crawl's requests: in the history and the Sites tree, where the active scanner can test it. Its entry becomes `executed`, with the history id and status. Asking again does not send it again.
+
+The answer lists each request with `sent`, `historyId`, `status` and `outcome` (`sent`, or `not sent:` and why). An id of a class you did not name is reported as `not sent: END_SESSION not authorised`. In safe mode the action is refused; while the crawl runs it answers `scan_in_progress`.
+
+Nothing else sends observed requests: the crawl does not, and no scan or plan calls `sendObserved`. Authorising a class sends real changes, sign-in attempts or sign-outs to the target, and lets the active scan attack them: use it only on a system you may change.
+
 ## Validation
 
 ### Unit tests and mutants
 
-The package has 220 JUnit tests. They run in every `Java CI` build, on Java 17 and 21.
+The package has 237 JUnit tests. They run in every `Java CI` build, on Java 17 and 21.
 
 Deliberate faults were inserted to check that the tests catch them, and every fault was caught:
 
 - **Action policy (8 faults):** the policy not applied, a read-only crawl that sends, partial allowlist matches, an ignored allowlist, an unknown mode that fails open, and others.
 - **Round 6 classifier rules (8 faults):** no action context for links or forms, no payment actions, read-only crawls that send GETs with a token, verbs that match any suffix, newsletters treated as credentials, accents kept, and cart words read from the link text.
-- **Script-route back-off (3 faults):** the back-off removed, a prefix given up despite routes that answer, and files given up with routes.
+- **Script-route back-off (3 faults, and 2 more on 11 December 2026):** the back-off removed, a prefix given up despite routes that answer, files given up with routes, no held route tried at the end, and a route tried at the end held again.
 - **Read-only default and read-only GETs (8 faults, 11 December 2026):** the library default or the options default back to sending changes, each of the three new read-only rules removed, the policy's read-only check ignored, GET-form values the crawl chose judged like links, and a GET form's hidden fields trusted as the crawl's own.
 - **Allowlist and held routes (3 faults):** no match budget, held script routes never sent when the prefix answers, and held routes dropped without a record.
+- **Attack surface and authorised sends (11 faults, 11 December 2026):** no body recorded, password fields left out, the sign-in forms of a page that looks like a sign-in page not recorded, a class sent without being named, a send before the crawl ended, the fresh form's class ignored, the recorded form sent instead of a fresh one, a request sent twice, the scope not checked again, the answer not kept, and the request sent as the wrong identity.
 
 ### Action corpus
 
@@ -208,19 +235,25 @@ The previous round's rows, before and after its classifier changes, are in [`ben
 
 The crawl matters for what the active scan that follows it can attack. `tests/benchmark_wirezap_dvwa_detection.py` crawls a fresh DVWA with one spider, signed in as admin, and then runs the same active scan as the admin in the same daemon: the default policy, 4 threads per host and a 15-minute cap. Only the crawl differs. To keep the target the same for every run, the logging proxy pins DVWA's security level to `low` and PHPIDS to off on every request, so a crawl that submits the security page cannot change what the scan meets, and the context leaves out the pages that would end or break the session (sign-out, the database reset, the sign-in page, the security page and the CSRF page, whose form changes the admin password). A module counts as found when an alert of its kind is raised on its pages: SQL injection on `sqli`, `sqli_blind` and `brute`, reflected XSS on `xss_r`, persistent or reflected XSS on `xss_s`, OS command injection on `exec`, and path traversal or file inclusion on `fi`. DVWA's other modules (DOM XSS, uploads, CSP, weak session ids, JavaScript, captcha) need a browser or a person and are not graded. The rows, with every alert by name, are in [`benchmarks/dvwa-detection-2026-12-11.jsonl`](benchmarks/dvwa-detection-2026-12-11.jsonl).
 
-| Crawl before the scan | Runs | Crawl requests | Scan requests | Modules found | Missed | Scan hit its cap |
-| --- | ---: | ---: | ---: | ---: | --- | --- |
-| Traditional | 2 | 51, 51 | 5,326, 5,298 | 7 of 7 | none | yes |
-| Adaptive, read and change | 2 | 110, 110 | 6,528, 6,535 | 6 of 7 | brute | yes |
-| Adaptive, read-only (default) | 1 | 96 | 11,963 | 4 of 7 | brute, exec, xss_s | no |
+Two rounds were run on 11 December 2026. The first ran in the lab (Docker under WSL). The second ran in a cloud container with Docker and the final package, and records each rule's requests, time and alerts (`scan_rules`), the URLs in the Sites tree before the scan (`site_urls`), and the observed requests and those sent on authority. Its rows carry `"round": 2`. The Traditional row comes from an earlier build of that round, which differs only in Adaptive Spider code.
+
+| Crawl before the scan | Round | Runs | Crawl requests | Scan requests | Alerts | Modules found | Missed | Scan hit its cap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| Traditional | 1 | 2 | 51, 51 | 5,326, 5,298 | 452, 451 | 7 of 7 | none | yes |
+| Adaptive, read and change | 1 | 2 | 110, 110 | 6,528, 6,535 | 583, 583 | 6 of 7 | brute | yes |
+| Adaptive, read-only (default) | 1 | 1 | 96 | 11,963 | 927 | 4 of 7 | brute, exec, xss_s | no |
+| Traditional | 2 | 1 | 51 | 12,355 | 822 | 7 of 7 | none | no |
+| Adaptive, read and change | 2 | 1 | 110 | 13,248 | 1,110 | 6 of 7 | brute | no |
+| Adaptive, read-only (default) | 2 | 1 | 96 | 9,307 | 915 | 4 of 7 | brute, exec, xss_s | no |
+| Adaptive, read-only, then `CHANGE` and `SIGN_IN` authorised | 2 | 1 | 96 + 14 | 14,019 | 1,121 | 7 of 7 | none | no |
 
 **What the runs show:**
 
-- **With changes allowed, the scan after the Adaptive Spider found 6 of the 7 modules, and the only persistent XSS.** The Adaptive Spider posts the guestbook form once, and the scan then found the stored XSS on the guestbook. The Traditional Spider's scans reported reflected XSS and SQL injection there instead; the guestbook escapes its input for SQL, so that SQL injection is most likely a false positive. The two Adaptive runs gave the same result.
-- **The brute-force module is a sign-in form**, a GET form with a password field. The Adaptive Spider never submits a sign-in form, so the scan never saw its parameters, and missed the SQL injection that the Traditional Spider's crawl exposed. Add the request by hand, or crawl that page with another spider, when a sign-in form itself is in scope.
-- **Read-only gives the scan less to attack.** Command injection (`exec`) and the guestbook are POST forms, which a read-only crawl does not submit, so the scan never attacked them. Use `readAndChange` on a test system when the crawl feeds an active scan.
+- **A read-only crawl does not make the scan send more.** In the first round only the read-only scan finished: the scans after the Traditional and the read-and-change crawls stopped at the 15-minute cap after 5,300 to 6,500 requests, so the review compared one finished scan with two cut short. In the second round every scan finished, and the one after the read-only crawl sent the fewest requests. Its alerts matched the first round's read-only scan by name and count, apart from the informational User Agent Fuzzer (348 against 360); its request count differed too (11,963 then, 9,307 now). The per-rule records show where the difference goes: the rules that attack form fields (time-based SQL and OS command injection, path traversal, template injection) send fewer requests after a read-only crawl, because the command injection and guestbook forms are not in the Sites tree. Why the first round's two capped scans ran so much slower than here is not known; with the per-rule records, a repeat in the lab will show which rules take the time.
+- **With changes allowed, the scan after the Adaptive Spider found 6 of the 7 modules, and the only persistent XSS, in both rounds.** The Adaptive Spider posts the guestbook form once, and the scan then found the stored XSS on the guestbook; so did the scan after the authorised sends. The Traditional Spider's scans reported reflected XSS and SQL injection there instead; the guestbook escapes its input for SQL, so that SQL injection is most likely a false positive.
+- **The brute-force form was neither sent nor recorded, until this round.** It is a GET form with a password field, on a page that also looks like a sign-in page. For a signed-in identity the spider took the whole page for a sign-in page, which it uses to tell that its session ended, and did not read its forms. It now records the sign-in forms of such a page as observed requests. After a read-only crawl, authorising `CHANGE` and `SIGN_IN` sent the six observed changes and the sign-in GET (the crawl's own user name and an empty password), 14 requests in all with the fresh pages, and the scan found all 7 modules, the brute-force SQL injection included. Before this fix the same run found 6 of 7.
+- **Read-only gives the scan less to attack, unless you authorise more.** Command injection (`exec`) and the guestbook are POST forms, which a read-only crawl does not submit, so the scan never attacked them. On a system you may change, authorise the classes you accept with `sendObserved` after the crawl (see [Attack surface and authorised sends](#attack-surface-and-authorised-sends)), or crawl with `readAndChange`.
 - **Each crawl leaves one host node.** Every run's Sites tree held DVWA's host once, as it should since the Sites-tree fix.
-- **The scans after the Traditional and the read-and-change crawls hit the 15-minute cap**, so a longer cap could find more for both. The read-only scan finished in about five minutes, with fewer forms to attack.
 
 ### Two core races behind authenticated scans
 
@@ -264,6 +297,8 @@ The detection benchmark needs a fresh DVWA on loopback (the image above) for eac
 python3 tests/benchmark_wirezap_dvwa_detection.py <unpacked-package> --upstream http://127.0.0.1:18081 \
     --proxy-port 18091 --engine spiderAdaptive --action-mode readAndChange --output rows.jsonl
 ```
+
+Add `--authorise CHANGE,SIGN_IN` to an Adaptive run to send the observed requests of those classes after the crawl and before the scan.
 
 The session-cookie benchmark needs only the package:
 

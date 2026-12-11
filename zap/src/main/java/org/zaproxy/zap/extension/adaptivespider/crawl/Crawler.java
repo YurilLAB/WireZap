@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -100,6 +101,7 @@ public final class Crawler {
     static final String STAT_SIGNIN_LOST = "signin.lost";
     static final String STAT_SIGNIN_RECOVERED = "signin.recovered";
     static final String STAT_SIGNIN_PREPARED = "signin.prepare";
+    static final String STAT_AUTHORISED = "authorised";
 
     private static final int MAX_THROTTLE_RETRIES = 5;
 
@@ -143,6 +145,10 @@ public final class Crawler {
     private final ShapeFingerprinter fingerprinter;
     private final RiskClassifier classifier;
     private final FormFiller filler = new FormFiller();
+
+    /** The forms of observed requests, by observed id: an authorised send rebuilds them. */
+    private final Map<Long, FormRef> observedForms = new java.util.concurrent.ConcurrentHashMap<>();
+
     private final List<DiscoverySource> sources;
     private final Evidence evidence = new Evidence();
 
@@ -318,6 +324,12 @@ public final class Crawler {
          * anything under the prefix answers, recorded as unexplored when the identity ends.
          */
         final Map<String, List<Lead>> heldScriptRoutes = new LinkedHashMap<>();
+
+        /**
+         * The prefixes whose held routes were tried at the end of the crawl ({@link
+         * #HELD_ROUTE_PROBES}).
+         */
+        final Set<String> probedPrefixes = new HashSet<>();
 
         CanonicalUrl anchor;
         Shape anchorShape;
@@ -661,6 +673,56 @@ public final class Crawler {
         if (config.isProbeWellKnown()) {
             wellKnown(ic, WELL_KNOWN);
         }
+        crawlLoop(ic);
+        // Routes held under a prefix are sent once anything there answers. Where nothing else
+        // did, a few are tried before the identity ends, if it has budget left: one that answers
+        // sends the rest.
+        while (stopReason == null && probeHeldRoutes(ic)) {
+            crawlLoop(ic);
+        }
+    }
+
+    /**
+     * Puts {@link #HELD_ROUTE_PROBES} of the routes held under each prefix not tried yet back in
+     * the frontier: the middle one and the last, so the same seed tries the same ones.
+     *
+     * @return whether any was put back.
+     */
+    private boolean probeHeldRoutes(IdentityCrawl ic) {
+        if (ic.aborted
+                || ic.shareSpent
+                || stopRequested
+                || requests.get() >= ic.requestLimit
+                || clock.millis() - startMillis >= ic.deadline) {
+            return false;
+        }
+        boolean queued = false;
+        for (Iterator<Map.Entry<String, List<Lead>>> it = ic.heldScriptRoutes.entrySet().iterator();
+                it.hasNext(); ) {
+            Map.Entry<String, List<Lead>> held = it.next();
+            if (!ic.probedPrefixes.add(held.getKey())) {
+                continue;
+            }
+            List<Lead> leads = held.getValue();
+            TreeSet<Integer> picks = new TreeSet<>(Collections.reverseOrder());
+            picks.add(leads.size() - 1);
+            if (HELD_ROUTE_PROBES > 1) {
+                picks.add(leads.size() / 2);
+            }
+            for (int i : picks) {
+                Lead probe = leads.remove(i);
+                probe.heldProbe = true;
+                ic.frontier.putBack(probe);
+                queued = true;
+            }
+            if (leads.isEmpty()) {
+                it.remove();
+            }
+        }
+        return queued;
+    }
+
+    private void crawlLoop(IdentityCrawl ic) throws InterruptedException {
         while (!ic.aborted) {
             if (!checkLimits()) {
                 return;
@@ -898,7 +960,7 @@ public final class Crawler {
                 unexplored(ic, lead, "depth", "cap");
                 continue;
             }
-            String deadPrefix = deadScriptPrefix(ic, lead);
+            String deadPrefix = lead.heldProbe ? null : deadScriptPrefix(ic, lead);
             if (deadPrefix != null) {
                 // Held, not dropped: any answer under the prefix later sends them after all.
                 ic.heldScriptRoutes.computeIfAbsent(deadPrefix, k -> new ArrayList<>()).add(lead);
@@ -1632,7 +1694,10 @@ public final class Crawler {
                 }
                 if (looksLikeSignIn(msg, html, location, lead.url)) {
                     String reason = location != null ? "redirected to sign-in" : "sign-in page";
-                    node(ic, lead, f, null, null, false, reason);
+                    long id = node(ic, lead, f, null, null, false, reason);
+                    if (location == null && status >= 200 && status < 300 && html != null) {
+                        observeSignInForms(ic, lead, html, id);
+                    }
                     recordOutcome(ic, lead, "signin");
                     return;
                 }
@@ -2534,6 +2599,37 @@ public final class Crawler {
         return RiskClassifier.isSignInPath(url.getPath());
     }
 
+    /**
+     * A page of a signed-in identity that holds a sign-in form while the session still holds (a
+     * page that tests a sign-in form, a prompt to confirm the password): its sign-in forms are
+     * recorded as observed requests, never sent, so they are in the attack surface. Nothing else on
+     * the page is followed from here.
+     */
+    private void observeSignInForms(IdentityCrawl ic, Lead lead, HtmlPage html, long nodeId) {
+        CanonicalUrl base = lead.url;
+        if (html.getBaseHref() != null) {
+            try {
+                base = canonicalizer.resolve(lead.url, html.getBaseHref());
+            } catch (Canonicalizer.RejectedUrlException e) {
+                // Keep the page URL.
+            }
+        }
+        LeadSink sink = new LeadSink(ic, nodeId, lead.depth, lead.url, null);
+        for (HtmlPage.PageForm pf : html.getForms()) {
+            CanonicalUrl action = base;
+            if (!pf.form().getAction().isEmpty()) {
+                try {
+                    action = canonicalizer.resolve(base, pf.form().getAction());
+                } catch (Canonicalizer.RejectedUrlException e) {
+                    continue;
+                }
+            }
+            if (classifier.classifyForm(pf.form(), action, null).riskClass() == RiskClass.SIGN_IN) {
+                sink.form(base, pf.form(), Lead.SOURCE_FORM);
+            }
+        }
+    }
+
     private boolean looksLikeSignIn(
             HttpMessage msg, HtmlPage html, CanonicalUrl location, CanonicalUrl pageUrl) {
         int status = msg.getResponseHeader().getStatusCode();
@@ -2642,7 +2738,20 @@ public final class Crawler {
         // Classify again against the fresh form: what is sent must be what was allowed.
         RiskClassifier.Verdict fresh = classifier.classifyForm(form, lead.url, submit);
         if (!fresh.allowed()) {
-            skip(ic, lead.url, "POST", fresh.riskClass(), fresh.reason(), lead.parentId);
+            skip(
+                    ic,
+                    lead.url,
+                    "POST",
+                    fresh.riskClass(),
+                    fresh.reason(),
+                    lead.parentId,
+                    formObservation(
+                            lead.url,
+                            "POST",
+                            form,
+                            submit,
+                            lead.submitName,
+                            lead.heldPage == null ? lead.holdingPage : null));
             unexplored(ic, lead, "risk", null);
             return;
         }
@@ -2759,51 +2868,67 @@ public final class Crawler {
 
     private HttpMessage formMessage(
             Lead lead, FormModel form, FormModel.Submit submit, List<CanonicalUrl.Param> params) {
+        return formMessage(lead.url, lead.holdingPage, form, submit, params);
+    }
+
+    private HttpMessage formMessage(
+            CanonicalUrl url,
+            CanonicalUrl holdingPage,
+            FormModel form,
+            FormModel.Submit submit,
+            List<CanonicalUrl.Param> params) {
         try {
             HttpRequestHeader header =
                     new HttpRequestHeader(
                             HttpRequestHeader.POST,
-                            new URI(lead.url.getRequestUrl(), true),
+                            new URI(url.getRequestUrl(), true),
                             HttpHeader.HTTP11);
-            header.setHeader(HttpHeader.REFERER, lead.holdingPage.getRequestUrl());
+            header.setHeader(HttpHeader.REFERER, holdingPage.getRequestUrl());
             HttpMessage msg = new HttpMessage(header);
-            byte[] body;
-            if (form.isMultipartFor(submit)) {
-                String boundary = "----WireZapAdaptiveSpider" + Long.toHexString(seed & 0xffffffL);
-                StringBuilder sb = new StringBuilder();
-                for (CanonicalUrl.Param p : params) {
-                    sb.append("--").append(boundary).append("\r\n");
-                    boolean file = isFileField(form, p.name());
-                    sb.append("Content-Disposition: form-data; name=\"")
-                            .append(p.name().replace("\"", "%22"))
-                            .append('"');
-                    if (file) {
-                        sb.append("; filename=\"\"\r\nContent-Type: application/octet-stream");
-                    }
-                    sb.append("\r\n\r\n").append(p.value()).append("\r\n");
-                }
-                sb.append("--").append(boundary).append("--\r\n");
-                header.setHeader(
-                        HttpHeader.CONTENT_TYPE, "multipart/form-data; boundary=" + boundary);
-                body = sb.toString().getBytes(StandardCharsets.UTF_8);
-            } else {
-                StringBuilder sb = new StringBuilder();
-                for (CanonicalUrl.Param p : params) {
-                    if (sb.length() > 0) {
-                        sb.append('&');
-                    }
-                    sb.append(encode(p.name())).append('=').append(encode(p.value()));
-                }
-                header.setHeader(HttpHeader.CONTENT_TYPE, HttpHeader.FORM_URLENCODED_CONTENT_TYPE);
-                body = sb.toString().getBytes(StandardCharsets.UTF_8);
-            }
-            msg.getRequestBody().setBody(body);
-            header.setContentLength(body.length);
+            FormBody body = formBody(form, submit, params);
+            header.setHeader(HttpHeader.CONTENT_TYPE, body.contentType());
+            msg.getRequestBody().setBody(body.bytes());
+            header.setContentLength(body.bytes().length);
             return msg;
         } catch (URIException | HttpMalformedHeaderException | RuntimeException e) {
-            LOGGER.debug("Cannot build the form request for {}: {}", lead.url, e.getMessage());
+            LOGGER.debug("Cannot build the form request for {}: {}", url, e.getMessage());
             return null;
         }
+    }
+
+    /** A form's body and its media type: multipart where the form says so, else urlencoded. */
+    private record FormBody(String contentType, byte[] bytes) {}
+
+    private FormBody formBody(
+            FormModel form, FormModel.Submit submit, List<CanonicalUrl.Param> params) {
+        StringBuilder sb = new StringBuilder();
+        if (form.isMultipartFor(submit)) {
+            String boundary = "----WireZapAdaptiveSpider" + Long.toHexString(seed & 0xffffffL);
+            for (CanonicalUrl.Param p : params) {
+                sb.append("--").append(boundary).append("\r\n");
+                boolean file = isFileField(form, p.name());
+                sb.append("Content-Disposition: form-data; name=\"")
+                        .append(p.name().replace("\"", "%22"))
+                        .append('"');
+                if (file) {
+                    sb.append("; filename=\"\"\r\nContent-Type: application/octet-stream");
+                }
+                sb.append("\r\n\r\n").append(p.value()).append("\r\n");
+            }
+            sb.append("--").append(boundary).append("--\r\n");
+            return new FormBody(
+                    "multipart/form-data; boundary=" + boundary,
+                    sb.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        for (CanonicalUrl.Param p : params) {
+            if (sb.length() > 0) {
+                sb.append('&');
+            }
+            sb.append(encode(p.name())).append('=').append(encode(p.value()));
+        }
+        return new FormBody(
+                HttpHeader.FORM_URLENCODED_CONTENT_TYPE,
+                sb.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     private static boolean isFileField(FormModel form, String name) {
@@ -3042,6 +3167,7 @@ public final class Crawler {
                 }
                 RiskClassifier.Verdict v = classifier.classifyForm(form, action, submit);
                 RiskClass rc = v.riskClass();
+                CanonicalUrl holding = postAnswer == null ? foundOn : null;
                 if (rc == RiskClass.SIGN_IN) {
                     // Identities sign in through ZAP's authentication; the crawl never sends a
                     // password, and the guest has none.
@@ -3053,11 +3179,31 @@ public final class Crawler {
                             ic.identity.isGuest()
                                     ? "sign-in form: the guest has no credentials"
                                     : "sign-in form: " + ic.name() + " signs in through ZAP",
-                            parentId);
+                            parentId,
+                            formObservation(
+                                    action,
+                                    form.methodFor(submit),
+                                    form,
+                                    submit,
+                                    submitKey(submit, index),
+                                    holding));
                     continue;
                 }
                 if (!v.allowed()) {
-                    skip(ic, action, form.methodFor(submit), rc, v.reason(), parentId);
+                    skip(
+                            ic,
+                            action,
+                            form.methodFor(submit),
+                            rc,
+                            v.reason(),
+                            parentId,
+                            formObservation(
+                                    action,
+                                    form.methodFor(submit),
+                                    form,
+                                    submit,
+                                    submitKey(submit, index),
+                                    holding));
                     continue;
                 }
                 String label = submit == null ? "" : submit.label();
@@ -3088,7 +3234,25 @@ public final class Crawler {
                     RiskClassifier.Verdict built =
                             classifier.classifyFormUrl(u, label, crawlInputs);
                     if (!built.allowed()) {
-                        skip(ic, u, "GET", built.riskClass(), built.reason(), parentId);
+                        skip(
+                                ic,
+                                u,
+                                "GET",
+                                built.riskClass(),
+                                built.reason(),
+                                parentId,
+                                new Observation(
+                                        u,
+                                        "",
+                                        "",
+                                        holding == null
+                                                ? null
+                                                : new FormRef(
+                                                        form.signature(),
+                                                        submitKey(submit, index),
+                                                        holding,
+                                                        action,
+                                                        "GET")));
                         continue;
                     }
                     addLead(
@@ -3596,13 +3760,299 @@ public final class Crawler {
             RiskClass rc,
             String reason,
             long parentId) {
+        skip(ic, url, method, rc, reason, parentId, null);
+    }
+
+    /**
+     * Records an action not sent because of its risk class, and what it would have sent (the attack
+     * surface left for someone to authorise).
+     *
+     * @param observation the request a form would have sent, or {@code null}: the URL alone.
+     */
+    private void skip(
+            IdentityCrawl ic,
+            CanonicalUrl url,
+            String method,
+            RiskClass rc,
+            String reason,
+            long parentId,
+            Observation observation) {
         String foundOn = parentUrl(parentId);
         if (evidence.skip(
                 new Evidence.SkippedAction(
                         ic.name(), url.getRequestUrl(), method, rc.name(), reason, foundOn))) {
             stats.accept(STAT_SKIPPED);
             gap("risk", ic.name(), method + " " + url.getRequestUrl(), reason);
+            Evidence.Observed observed =
+                    evidence.observe(
+                            ic.name(),
+                            method,
+                            (observation == null ? url : observation.url()).getRequestUrl(),
+                            observation == null ? "" : observation.contentType(),
+                            observation == null ? "" : observation.body(),
+                            rc.name(),
+                            reason,
+                            foundOn,
+                            observation != null && observation.form() != null);
+            if (observation != null && observation.form() != null) {
+                observedForms.put(observed.id(), observation.form());
+            }
         }
+    }
+
+    /** Where a refused form was found, so an authorised send can rebuild it from a fresh page. */
+    private record FormRef(
+            String signature,
+            String submitKey,
+            CanonicalUrl holdingPage,
+            CanonicalUrl action,
+            String method) {}
+
+    /** The request a refused action would have sent: URL, body, and its form if a form built it. */
+    private record Observation(CanonicalUrl url, String contentType, String body, FormRef form) {}
+
+    /**
+     * What a refused form would have sent, filled as the crawl fills forms (password fields stay
+     * empty): a GET form's URL with its query, a POST form's body.
+     *
+     * @param holdingPage the page to fetch again for a fresh copy of the form, or {@code null} when
+     *     it was found in the answer to a POST (no GET gives it).
+     */
+    private Observation formObservation(
+            CanonicalUrl action,
+            String method,
+            FormModel form,
+            FormModel.Submit submit,
+            String submitKey,
+            CanonicalUrl holdingPage) {
+        List<CanonicalUrl.Param> params =
+                withEmptyPasswords(form, filler.fill(form, submit, seed, 0));
+        FormRef ref =
+                holdingPage == null
+                        ? null
+                        : new FormRef(form.signature(), submitKey, holdingPage, action, method);
+        if ("GET".equalsIgnoreCase(method)) {
+            return new Observation(withQuery(action, params), "", "", ref);
+        }
+        FormBody body = formBody(form, submit, params);
+        return new Observation(
+                action, body.contentType(), new String(body.bytes(), StandardCharsets.UTF_8), ref);
+    }
+
+    /**
+     * The fields as the filler filled them, with each password field it leaves out added back
+     * empty: an observed or authorised sign-in form shows every field, and no password.
+     */
+    static List<CanonicalUrl.Param> withEmptyPasswords(
+            FormModel form, List<CanonicalUrl.Param> params) {
+        Set<String> present = new HashSet<>();
+        for (CanonicalUrl.Param p : params) {
+            present.add(p.name());
+        }
+        List<CanonicalUrl.Param> out = new ArrayList<>(params);
+        for (FormModel.Field f : form.getFields()) {
+            if ("password".equalsIgnoreCase(f.type())
+                    && !f.name().isEmpty()
+                    && !f.attributes().containsKey("disabled")
+                    && present.add(f.name())) {
+                out.add(new CanonicalUrl.Param(f.name(), ""));
+            }
+        }
+        return out;
+    }
+
+    /** The action with the query a GET form builds, or the action alone if that is rejected. */
+    private CanonicalUrl withQuery(CanonicalUrl action, List<CanonicalUrl.Param> params) {
+        String query = queryString(params);
+        if (query.isEmpty()) {
+            return action;
+        }
+        try {
+            return canonicalizer.canonicalize(action.getOrigin() + action.getPath() + "?" + query);
+        } catch (Canonicalizer.RejectedUrlException e) {
+            return action;
+        }
+    }
+
+    /**
+     * Sends observed requests once each, on the authority of whoever asks: only those whose risk
+     * class is one of {@code classes} and, if {@code ids} is not empty, only those ids. Only after
+     * the crawl has ended. A form is built again from a fresh copy of the page that holds it (fresh
+     * tokens) and classified again: one no longer of an authorised class is not sent. Each request
+     * goes as the identity that found it, without following redirects, and is kept like the crawl's
+     * (in the Sites tree, for the active scanner). A request already sent is not sent again.
+     *
+     * @return the outcome for each observed request of an authorised class (and each id named).
+     * @throws IllegalStateException if the crawl has not ended.
+     */
+    public synchronized List<Evidence.Authorised> sendObserved(
+            Set<RiskClass> classes, Set<Long> ids) {
+        if (!finished) {
+            throw new IllegalStateException("The crawl has not ended.");
+        }
+        List<Evidence.Authorised> outcomes = new ArrayList<>();
+        for (Evidence.Observed o : evidence.getObserved()) {
+            if (!ids.isEmpty() && !ids.contains(o.id())) {
+                continue;
+            }
+            RiskClass rc = RiskClass.valueOf(o.riskClass());
+            if (!classes.contains(rc)) {
+                if (!ids.isEmpty()) {
+                    outcomes.add(
+                            new Evidence.Authorised(
+                                    o.id(), false, -1, 0, "not sent: " + rc + " not authorised"));
+                }
+                continue;
+            }
+            Evidence.Authorised before = evidence.getAuthorised(o.id());
+            if (before != null && before.sent()) {
+                outcomes.add(before);
+                continue;
+            }
+            Evidence.Authorised outcome = sendObserved(o, classes);
+            evidence.authorised(outcome);
+            if (outcome.sent()) {
+                stats.accept(STAT_AUTHORISED);
+            }
+            outcomes.add(outcome);
+        }
+        return outcomes;
+    }
+
+    private Evidence.Authorised sendObserved(Evidence.Observed o, Set<RiskClass> classes) {
+        Identity identity = null;
+        for (Identity i : identities) {
+            if (i.getName().equals(o.identity())) {
+                identity = i;
+            }
+        }
+        if (identity == null) {
+            return notSent(o, "identity not in this crawl");
+        }
+        FormRef ref = observedForms.get(o.id());
+        HttpMessage msg;
+        CanonicalUrl url;
+        if (ref != null) {
+            String why = scope.outOfScopeReason(ref.holdingPage());
+            if (why != null) {
+                return notSent(o, "form page out of scope: " + why);
+            }
+            HttpMessage page = getMessage(ref.holdingPage(), null);
+            if (page == null) {
+                return notSent(o, "form page request could not be built");
+            }
+            try {
+                transport.send(page, identity);
+            } catch (IOException e) {
+                return notSent(o, "form page fetch failed: " + e.getMessage());
+            }
+            sink.persist(page);
+            HtmlPage html = parseHtmlOnce(page);
+            FormModel form = null;
+            FormModel.Submit submit = null;
+            boolean submitFound = false;
+            for (HtmlPage.PageForm pf :
+                    html == null ? List.<HtmlPage.PageForm>of() : html.getForms()) {
+                if (!pf.form().signature().equals(ref.signature())) {
+                    continue;
+                }
+                form = pf.form();
+                List<FormModel.Submit> submits = form.getSubmits();
+                if (ref.submitKey().isEmpty()) {
+                    submitFound = submits.size() <= 1;
+                    submit = submits.isEmpty() ? null : submits.get(0);
+                } else {
+                    for (int i = 0; i < submits.size(); i++) {
+                        if (submitKey(submits.get(i), i).equals(ref.submitKey())) {
+                            submit = submits.get(i);
+                            submitFound = true;
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
+            if (form == null || !submitFound) {
+                return notSent(o, "form not on the fresh page");
+            }
+            RiskClass fresh = classifier.classifyForm(form, ref.action(), submit).riskClass();
+            if (!classes.contains(fresh)) {
+                return notSent(o, "the fresh form is " + fresh + ", not authorised");
+            }
+            List<CanonicalUrl.Param> params =
+                    withEmptyPasswords(form, filler.fill(form, submit, seed, 0));
+            if ("GET".equalsIgnoreCase(ref.method())) {
+                url = withQuery(ref.action(), params);
+                msg = getMessage(url, ref.holdingPage());
+            } else {
+                url = ref.action();
+                msg = formMessage(url, ref.holdingPage(), form, submit, params);
+            }
+        } else {
+            // A link, a redirect target, or a form found in the answer to a POST (no GET gives
+            // it again): the request as recorded.
+            try {
+                url = canonicalizer.canonicalize(o.url());
+            } catch (Canonicalizer.RejectedUrlException e) {
+                return notSent(o, "URL not usable: " + e.getMessage());
+            }
+            if ("GET".equals(o.method())) {
+                msg = getMessage(url, null);
+            } else if ("POST".equals(o.method()) && !o.contentType().isEmpty()) {
+                msg = recordedPost(url, o);
+            } else {
+                return notSent(
+                        o, "no request to send: only the URL of this " + o.method() + " is known");
+            }
+        }
+        if (msg == null) {
+            return notSent(o, "request could not be built");
+        }
+        String why = scope.outOfScopeReason(url);
+        if (why != null) {
+            return notSent(o, "out of scope: " + why);
+        }
+        try {
+            transport.send(msg, identity);
+        } catch (IOException e) {
+            return notSent(o, "request failed: " + e.getMessage());
+        }
+        int historyId = sink.persist(msg);
+        LOGGER.info(
+                "Adaptive Spider sent observed {} {} ({}) on the user's authority: {}",
+                msg.getRequestHeader().getMethod(),
+                url.getRequestUrl(),
+                o.riskClass(),
+                msg.getResponseHeader().getStatusCode());
+        return new Evidence.Authorised(
+                o.id(), true, historyId, msg.getResponseHeader().getStatusCode(), "sent");
+    }
+
+    /** A POST with the body and media type an observed request recorded. */
+    private static HttpMessage recordedPost(CanonicalUrl url, Evidence.Observed o) {
+        try {
+            HttpRequestHeader header =
+                    new HttpRequestHeader(
+                            HttpRequestHeader.POST,
+                            new URI(url.getRequestUrl(), true),
+                            HttpHeader.HTTP11);
+            if (!o.foundOn().isEmpty()) {
+                header.setHeader(HttpHeader.REFERER, o.foundOn());
+            }
+            header.setHeader(HttpHeader.CONTENT_TYPE, o.contentType());
+            HttpMessage msg = new HttpMessage(header);
+            byte[] body = o.body().getBytes(StandardCharsets.UTF_8);
+            msg.getRequestBody().setBody(body);
+            header.setContentLength(body.length);
+            return msg;
+        } catch (URIException | HttpMalformedHeaderException | RuntimeException e) {
+            LOGGER.debug("Cannot build the recorded request for {}: {}", url, e.getMessage());
+            return null;
+        }
+    }
+
+    private static Evidence.Authorised notSent(Evidence.Observed o, String why) {
+        return new Evidence.Authorised(o.id(), false, -1, 0, "not sent: " + why);
     }
 
     private String parentUrl(long parentId) {
@@ -3622,6 +4072,9 @@ public final class Crawler {
      * under /wp-json/): on a real WordPress crawl 139 of 233 404s were under /wp/v2/.
      */
     static final int DEAD_PREFIX_MISSES = 8;
+
+    /** How many routes held under a dead prefix are tried at the end of an identity's crawl. */
+    static final int HELD_ROUTE_PROBES = 2;
 
     /**
      * The prefix of a route: its origin and first two path segments ({@code /wp/v2/}), or {@code
@@ -3724,7 +4177,11 @@ public final class Crawler {
                     held.getKey(),
                     "script routes here: the first "
                             + DEAD_PREFIX_MISSES
-                            + " answered 404 and nothing under the prefix answered otherwise, "
+                            + " answered 404 and nothing under the prefix answered otherwise"
+                            + (ic.probedPrefixes.contains(held.getKey())
+                                    ? " (" + HELD_ROUTE_PROBES + " more tried at the end)"
+                                    : "")
+                            + ", "
                             + held.getValue().size()
                             + " not sent");
             for (Lead lead : held.getValue()) {

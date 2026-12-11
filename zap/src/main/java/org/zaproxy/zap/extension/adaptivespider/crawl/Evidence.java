@@ -64,6 +64,36 @@ public final class Evidence {
             String reason,
             String foundOn) {}
 
+    /**
+     * A request found and not sent because of its risk class, as the crawl would have sent it: the
+     * attack surface a read-only crawl leaves for someone to authorise.
+     *
+     * @param id the id {@code sendObserved} takes.
+     * @param url the request URL (a GET form's with the query the crawl would have built).
+     * @param contentType the body's media type, empty without a body.
+     * @param body the body the crawl would have sent (form fields as the crawl fills them; password
+     *     fields stay empty), empty for a GET.
+     * @param form whether a form built it: an authorised send rebuilds it from a fresh copy of the
+     *     page that holds it, for fresh tokens.
+     */
+    public record Observed(
+            long id,
+            String identity,
+            String method,
+            String url,
+            String contentType,
+            String body,
+            String riskClass,
+            String reason,
+            String foundOn,
+            boolean form) {}
+
+    /**
+     * What became of an observed request someone authorised: sent once (with the history id and
+     * status of the answer), or why it was not.
+     */
+    public record Authorised(long id, boolean sent, int historyId, int status, String outcome) {}
+
     /** One route of the access matrix: identity name to outcome. */
     public record AccessRow(String method, String url, Map<String, String> cells) {}
 
@@ -74,6 +104,8 @@ public final class Evidence {
     private final Map<String, int[]> gapCounts = new LinkedHashMap<>();
     private final Map<String, String[]> gapKeys = new LinkedHashMap<>();
     private final Map<String, SkippedAction> skipped = new LinkedHashMap<>();
+    private final Map<Long, Observed> observed = new LinkedHashMap<>();
+    private final Map<Long, Authorised> authorised = new LinkedHashMap<>();
     private final Map<String, Map<String, String>> matrix = new LinkedHashMap<>();
     private long nextId = 1;
 
@@ -153,6 +185,37 @@ public final class Evidence {
         return skipped.putIfAbsent(key, action) == null;
     }
 
+    /** Records an observed request under the next observed id (1, 2 ...; node ids are apart). */
+    synchronized Observed observe(
+            String identity,
+            String method,
+            String url,
+            String contentType,
+            String body,
+            String riskClass,
+            String reason,
+            String foundOn,
+            boolean form) {
+        Observed request =
+                new Observed(
+                        observed.size() + 1L,
+                        identity,
+                        method,
+                        url,
+                        contentType,
+                        body,
+                        riskClass,
+                        reason,
+                        foundOn,
+                        form);
+        observed.put(request.id(), request);
+        return request;
+    }
+
+    synchronized void authorised(Authorised outcome) {
+        authorised.put(outcome.id(), outcome);
+    }
+
     synchronized void accessCell(String method, String url, String identity, String outcome) {
         matrix.computeIfAbsent(method + " " + url, k -> new LinkedHashMap<>())
                 .putIfAbsent(identity, outcome);
@@ -178,6 +241,16 @@ public final class Evidence {
 
     public synchronized List<SkippedAction> getSkippedActions() {
         return new ArrayList<>(skipped.values());
+    }
+
+    /** The requests found and not sent because of their risk class, in the order found. */
+    public synchronized List<Observed> getObserved() {
+        return new ArrayList<>(observed.values());
+    }
+
+    /** The outcome of an authorised send of the observed request, or {@code null} if none. */
+    public synchronized Authorised getAuthorised(long id) {
+        return authorised.get(id);
     }
 
     public synchronized List<AccessRow> getAccessMatrix() {
