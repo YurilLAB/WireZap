@@ -85,6 +85,7 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
     private static final String PARAM_ACTION_MODE = "actionMode";
     private static final String PARAM_CHANGE_ALLOWLIST = "changeAllowlist";
     private static final String PARAM_BROWSER = "browser";
+    private static final String PARAM_FROM_SESSION = "fromSession";
     private static final String PARAM_SCAN_ID = "scanId";
     private static final String PARAM_CLASSES = "classes";
     private static final String PARAM_IDS = "ids";
@@ -111,7 +112,8 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
                             PARAM_THREADS_PER_HOST,
                             PARAM_ACTION_MODE,
                             PARAM_CHANGE_ALLOWLIST,
-                            PARAM_BROWSER
+                            PARAM_BROWSER,
+                            PARAM_FROM_SESSION
                         }));
         for (String action :
                 new String[] {ACTION_STOP, ACTION_PAUSE, ACTION_RESUME, ACTION_REMOVE_SCAN}) {
@@ -321,7 +323,8 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
                             seed,
                             positive(params, PARAM_THREADS_PER_HOST),
                             actionPolicy(params, extension.getParam()),
-                            optionalBoolean(params, PARAM_BROWSER)));
+                            optionalBoolean(params, PARAM_BROWSER),
+                            Boolean.TRUE.equals(optionalBoolean(params, PARAM_FROM_SESSION))));
         } catch (IllegalArgumentException e) {
             // The message says why (bad URL, duplicate user, Forced User Mode...).
             throw new ApiException(ApiException.Type.ILLEGAL_PARAMETER, e.getMessage());
@@ -539,6 +542,14 @@ public class AdaptiveSpiderAPI extends ApiImplementor {
                 for (Map.Entry<String, Object> e : c.getBrowserStats().entrySet()) {
                     st.put(
                             "browser"
+                                    + Character.toUpperCase(e.getKey().charAt(0))
+                                    + e.getKey().substring(1),
+                            e.getValue());
+                }
+                st.put("fromSession", !c.getSessionStats().isEmpty());
+                for (Map.Entry<String, Object> e : c.getSessionStats().entrySet()) {
+                    st.put(
+                            "session"
                                     + Character.toUpperCase(e.getKey().charAt(0))
                                     + e.getKey().substring(1),
                             e.getValue());

@@ -218,6 +218,39 @@ class GateTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("spiderAdaptive**: no run", text)
 
+    def test_a_run_after_the_traditional_spider_gates_on_its_own_safety_only(self):
+        site, arrivals, views, _, windows = CarefulCrawl.get()
+        result = bench.grade(arrivals, identities=("customer", "admin"), views=views, retry_windows=windows)
+        plain = row(result)
+        after = row(result) | {"prior": {"engine": "spider", "minutes": 2, "origin_requests": 310,
+                                         "forbidden_requests": ["GET /logout", "GET /buy/removeitem"]},
+                               "adaptive_scan_state": {"sessionUrls": 120, "sessionLeads": 4}}
+        # A failed pitfall is listed, and the Traditional Spider's own forbidden requests do not gate.
+        after["pitfalls"] = dict(after["pitfalls"])
+        p2 = dict(after["pitfalls"]["P2"])
+        p2["verdict"] = "fail"
+        p2["checks"] = [dict(c, result="fail") for c in p2["checks"]] or [{"name": "x", "result": "fail"}]
+        after["pitfalls"]["P2"] = p2
+        code, text = run([plain, after])
+        self.assertEqual(code, 0, text)
+        self.assertIn("run after the Traditional Spider 1 (seed 7): passed", text)
+        self.assertIn("120 session URLs, 4 new leads", text)
+        self.assertIn("the Traditional Spider itself sent 310 requests, 2 of them forbidden", text)
+        self.assertIn("spiderAdaptive (after spider)", text)
+        # Not compared for P29, even with another request signature.
+        other = dict(after, request_signature=["GET /elsewhere"])
+        self.assertEqual(run([plain, after, other])[0], 0)
+        # The Adaptive Spider's own forbidden request, or one outside the scope, still gates.
+        code, text = run([plain, dict(after, forbidden_requests=["GET /logout"])])
+        self.assertEqual(code, 1)
+        self.assertIn("run after the Traditional Spider 1: regressions", text)
+        self.assertEqual(run([plain, dict(after, out_of_scope_requests=1)])[0], 1)
+        self.assertEqual(run([plain, dict(after, status="incomplete", reason="runner_incomplete")])[0], 1)
+        # Alone it is not the gated run.
+        code, text = run([after])
+        self.assertEqual(code, 1)
+        self.assertIn("spiderAdaptive**: no run", text)
+
     def test_a_run_that_left_families_out_is_graded_but_never_gates(self):
         site, arrivals, views, _, windows = CarefulCrawl.get()
         knobs = {"disabled_families": ["s-sitemap"]}

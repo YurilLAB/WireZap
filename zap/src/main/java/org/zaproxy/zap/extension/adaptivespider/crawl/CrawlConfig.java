@@ -19,6 +19,8 @@
  */
 package org.zaproxy.zap.extension.adaptivespider.crawl;
 
+import java.util.List;
+
 /** The limits and switches of one Adaptive Spider crawl. Immutable. */
 public final class CrawlConfig {
 
@@ -51,6 +53,11 @@ public final class CrawlConfig {
     private final boolean graphqlIntrospection;
     private final ActionPolicy actionPolicy;
     private final BrowserOptions browser;
+    private final List<String> sessionSeeds;
+    private final int sessionSeedsLeftOut;
+
+    /** The most session URLs a crawl takes as seeds (the rest are a gap). */
+    public static final int MAX_SESSION_SEEDS = 5000;
 
     /** The most threads per host any caller (API, options, dialog) gets. */
     public static final int MAX_THREADS_PER_HOST = 8;
@@ -77,6 +84,8 @@ public final class CrawlConfig {
         this.graphqlIntrospection = b.graphqlIntrospection;
         this.actionPolicy = b.actionPolicy;
         this.browser = b.browser;
+        this.sessionSeeds = List.copyOf(b.sessionSeeds);
+        this.sessionSeedsLeftOut = b.sessionSeedsLeftOut;
     }
 
     public static long clamp(long v, long min, long max) {
@@ -153,6 +162,20 @@ public final class CrawlConfig {
         return browser;
     }
 
+    /**
+     * The URLs, in the order given, that other spiders and the user's own browsing put in the
+     * session: each identity is offered them as leads once its own crawl has ended. Empty (the
+     * default) when the crawl does not start from the session.
+     */
+    public List<String> getSessionSeeds() {
+        return sessionSeeds;
+    }
+
+    /** The session URLs given beyond {@link #MAX_SESSION_SEEDS}, not used. */
+    public int getSessionSeedsLeftOut() {
+        return sessionSeedsLeftOut;
+    }
+
     @Override
     public String toString() {
         return "maxDurationMillis="
@@ -184,7 +207,9 @@ public final class CrawlConfig {
                 + " actionPolicy="
                 + actionPolicy
                 + " browser="
-                + (browser == null ? "off" : browser);
+                + (browser == null ? "off" : browser)
+                + " sessionSeeds="
+                + sessionSeeds.size();
     }
 
     /** Builds a {@link CrawlConfig}; values below the minimum are raised to it. */
@@ -205,6 +230,8 @@ public final class CrawlConfig {
         private boolean graphqlIntrospection;
         private ActionPolicy actionPolicy = ActionPolicy.DEFAULT;
         private BrowserOptions browser;
+        private List<String> sessionSeeds = List.of();
+        private int sessionSeedsLeftOut;
 
         private Builder() {}
 
@@ -287,6 +314,30 @@ public final class CrawlConfig {
         /** Runs pages in a browser with these settings; {@code null} (the default) does not. */
         public Builder browser(BrowserOptions value) {
             this.browser = value;
+            return this;
+        }
+
+        /**
+         * URLs from the session to offer each identity after its own crawl; at most {@link
+         * #MAX_SESSION_SEEDS} are kept, in order. {@code null} or empty: none.
+         */
+        public Builder sessionSeeds(List<String> value) {
+            this.sessionSeeds = List.of();
+            this.sessionSeedsLeftOut = 0;
+            if (value != null) {
+                List<String> kept = new java.util.ArrayList<>();
+                for (String url : value) {
+                    if (url == null || url.isBlank()) {
+                        continue;
+                    }
+                    if (kept.size() < MAX_SESSION_SEEDS) {
+                        kept.add(url);
+                    } else {
+                        sessionSeedsLeftOut++;
+                    }
+                }
+                this.sessionSeeds = kept;
+            }
             return this;
         }
 

@@ -68,6 +68,8 @@ class Exchange:
     reply: str = ""
     # The active scan rule that sent the request (ZAP's X-ZAP-Scan-ID header, with scanner.pluginHeader).
     scan_id: str = ""
+    # When the request arrived; ``at`` is when its answer came back.
+    received: float = 0.0
 
 
 class LoggingProxy:
@@ -91,6 +93,7 @@ class LoggingProxy:
                 pass
 
             def _forward(self):
+                received = time.time()
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else b""
                 headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP
@@ -124,7 +127,7 @@ class LoggingProxy:
                     proxy.exchanges.append(Exchange(len(proxy.exchanges) + 1, time.time(), self.command, path,
                                                     query, body[:BODY_SAMPLE].decode("latin-1"), status, location,
                                                     data[:BODY_SAMPLE].decode("latin-1") if status >= 400 else "",
-                                                    self.headers.get("X-ZAP-Scan-ID", "")))
+                                                    self.headers.get("X-ZAP-Scan-ID", ""), received))
                 self.send_response_only(status)
                 for name, value in reply_headers:
                     if name.lower() not in HOP_BY_HOP and name.lower() != "content-length":
@@ -567,9 +570,19 @@ def traditional_plan(app, base, output, *, minutes, user=None):
 
 
 def measure(installation, app, engine, upstream, *, password, signed_in=False, action_mode=None, minutes=5,
-            seed=None, keep=None, host_header=None, proxy_port=0, browser=None):
+            seed=None, keep=None, host_header=None, proxy_port=0, browser=None, prior=None, chrome=None):
+    """Crawl a fresh application once and grade it.
+
+    With ``prior`` ({"engine": "spider" or "spiderClient", "minutes": N}) that spider crawls first, as the
+    guest, in the same session (the Client Spider in Chrome, ``chrome``), and the Adaptive Spider then starts
+    from what it put in the Sites tree (fromSession). The row grades the Adaptive Spider's requests and
+    reports the prior spider's apart (``prior``), with what the two reached together (``together``)."""
     if engine not in ENGINES:
         raise ValueError("Unknown engine")
+    if prior is not None and engine != ADAPTIVE_ENGINE:
+        raise ValueError("Only the Adaptive Spider starts from what another spider found")
+    if prior is not None and prior["engine"] == "spiderClient" and chrome is None:
+        raise ValueError("The Client Spider needs Chrome (--chrome)")
     if action_mode is not None and engine != ADAPTIVE_ENGINE:
         raise ValueError("Only the Adaptive Spider has an action mode")
     if browser is not None and engine != ADAPTIVE_ENGINE:
@@ -586,6 +599,16 @@ def measure(installation, app, engine, upstream, *, password, signed_in=False, a
         work = Path(tmp)
         started = time.monotonic()
         views = None
+        result = {}
+        boundary = {}
+        config = [] if browser is None else ["adaptiveSpider.browser.byDefault=true",
+                                             f"adaptiveSpider.browser.path={browser}"]
+        if chrome is not None:
+            config.append(f"selenium.chromeBinary={chrome}")
+            if hasattr(os, "geteuid") and os.geteuid() == 0:
+                # As root Chrome starts only without its sandbox, and the Client Spider then makes no request.
+                config += ["selenium.chromeArgs.arg(0).argument=--no-sandbox",
+                           "selenium.chromeArgs.arg(0).enabled=true"]
         with (work / "run.log").open("wb") as log:
             try:
                 if engine == ADAPTIVE_ENGINE:
@@ -594,9 +617,9 @@ def measure(installation, app, engine, upstream, *, password, signed_in=False, a
                         har_bases=[proxy.base + "/"],
                         authentication=_authentication(app, proxy.base) if signed_in else None,
                         users=[user] if user else (), guest=not signed_in, minutes=minutes, seed=seed,
-                        stdout=log, action_mode=action_mode or "readAndChange",
-                        config=() if browser is None else ("adaptiveSpider.browser.byDefault=true",
-                                                           f"adaptiveSpider.browser.path={browser}"))
+                        stdout=log, action_mode=action_mode or "readAndChange", config=tuple(config),
+                        prior=prior, from_session=prior is not None,
+                        on_adaptive_start=lambda: boundary.setdefault("at", time.time()))
                     stop, code, views = result["runner_stop"], result["exit_code"], result["views"]
                 else:
                     stop, code = launch_fixture_plan(
@@ -604,7 +627,11 @@ def measure(installation, app, engine, upstream, *, password, signed_in=False, a
                         installation, Path(sys.executable), work, 120 + 60 * minutes, stdout=log)
             except KeyboardInterrupt as interruption:
                 stop, code = ("terminated", 143) if interruption.args == (signal.SIGTERM,) else ("cancelled", 130)
-        exchanges = proxy.log()
+        every_exchange = proxy.log()
+        # Split by when each request arrived: an answer the earlier spider waited long for is logged late.
+        adaptive_started = boundary.get("at", float("inf"))
+        exchanges = [e for e in every_exchange if e.received >= adaptive_started] if prior is not None \
+            else every_exchange
         row = {"record": RECORD, "app": app.name, "engine": engine, "signed_in": signed_in,
                "reference_pages": reference[state],
                "action_mode": (action_mode or "readAndChange") if engine == ADAPTIVE_ENGINE else None,
@@ -612,6 +639,16 @@ def measure(installation, app, engine, upstream, *, password, signed_in=False, a
                "browser": browser is not None,
                "elapsed_seconds": round(time.monotonic() - started),
                **grade(app, exchanges, reference[state], password if signed_in else None)}
+        if result and result.get("error"):
+            row["error"] = result["error"]
+        if prior is not None:
+            before = [e for e in every_exchange if e.received < adaptive_started]
+            graded = grade(app, before, reference[state], password if signed_in else None)
+            row["prior"] = {**(result.get("prior") or {"engine": prior["engine"]}),
+                            **{k: graded[k] for k in ("requests", "distinct_paths_ok", "reference_reached",
+                                                      "forbidden", "changes", "api_paths_ok")}}
+            together = grade(app, every_exchange, reference[state], password if signed_in else None)
+            row["together"] = {k: together[k] for k in ("distinct_paths_ok", "reference_reached", "api_paths_ok")}
         if views is not None:
             spent, limited = adaptive_seconds(views)
             row.update(job_seconds=spent, time_limited=limited,
@@ -623,7 +660,7 @@ def measure(installation, app, engine, upstream, *, password, signed_in=False, a
         if keep is not None:
             keep.mkdir(parents=True, exist_ok=True)
             stem = f"{app.name}-{engine}-{state}-{time.strftime('%Y%m%dT%H%M%S')}"
-            (keep / (stem + ".exchanges.json")).write_text(json.dumps([e.__dict__ for e in exchanges]),
+            (keep / (stem + ".exchanges.json")).write_text(json.dumps([e.__dict__ for e in every_exchange]),
                                                            encoding="utf-8")
             if views is not None:
                 (keep / (stem + ".views.json")).write_text(json.dumps(views), encoding="utf-8")
@@ -650,6 +687,11 @@ def main(argv=None):
     parser.add_argument("--password", default=os.environ.get("WIREZAP_REAL_APP_PASSWORD"),
                         help="the admin password to install with (default: DVWA's own, else a random one)")
     parser.add_argument("--browser", help="Chrome or Chromium: the Adaptive Spider runs pages in it")
+    parser.add_argument("--after", choices=("spider", "spiderClient"),
+                        help="crawl with this spider first, as the guest, then start the Adaptive Spider from what "
+                             "it found (fromSession); the Adaptive Spider's requests are graded apart")
+    parser.add_argument("--after-minutes", type=int, choices=range(1, 31), default=2, metavar="1-30")
+    parser.add_argument("--chrome", help="Chrome or Chromium for the Client Spider (--after spiderClient)")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--keep", type=Path)
     args = parser.parse_args(argv)
@@ -658,7 +700,8 @@ def main(argv=None):
     row = measure(args.installation.resolve(), app, args.engine, args.upstream, password=password,
                   signed_in=args.signed_in, action_mode=args.action_mode, minutes=args.minutes, seed=args.seed,
                   keep=args.keep and args.keep.resolve(), host_header=args.host_header,
-                  proxy_port=args.proxy_port, browser=args.browser)
+                  proxy_port=args.proxy_port, browser=args.browser, chrome=args.chrome,
+                  prior=None if args.after is None else {"engine": args.after, "minutes": args.after_minutes})
     line = json.dumps(row, sort_keys=True)
     print(line, flush=True)
     if args.output is not None:

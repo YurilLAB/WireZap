@@ -236,7 +236,8 @@ public class ExtensionAdaptiveSpider extends ExtensionAdaptor implements Session
                         request.depth(),
                         request.threadsPerHost(),
                         request.actionPolicy(),
-                        request.browser());
+                        request.browser(),
+                        request.fromSession() ? sessionUrls(session, canonicalizer, scope) : null);
         Crawler crawler =
                 new Crawler(
                         config,
@@ -260,12 +261,39 @@ public class ExtensionAdaptiveSpider extends ExtensionAdaptor implements Session
                     Constant.messages.getString(
                             "adaptiveSpider.output.browser", config.getBrowser().executable()));
         }
+        if (request.fromSession()) {
+            output(
+                    Constant.messages.getString(
+                            "adaptiveSpider.output.fromSession",
+                            Integer.toString(
+                                    config.getSessionSeeds().size()
+                                            + config.getSessionSeedsLeftOut())));
+        }
         if (config.getActionPolicy().getMode() == ActionPolicy.Mode.READ_AND_CHANGE) {
             LOGGER.warn(
                     "Adaptive Spider at {} sends changes: forms that change data are submitted.",
                     request.url());
         }
         return new AdaptiveSpiderScan(crawler, request.url(), this::scanEnded);
+    }
+
+    /**
+     * The GET URLs in the Sites tree that are in the crawl's scope: the session's other hosts and
+     * excluded URLs are left out here rather than listed as out of scope for every identity.
+     */
+    static List<String> sessionUrls(
+            Session session, Canonicalizer canonicalizer, ScopePolicy scope) {
+        List<String> inScope = new ArrayList<>();
+        for (String url : SessionUrls.of(session.getSiteTree())) {
+            try {
+                if (scope.outOfScopeReason(canonicalizer.canonicalize(url)) == null) {
+                    inScope.add(url);
+                }
+            } catch (Canonicalizer.RejectedUrlException e) {
+                // Not a URL the crawl could request.
+            }
+        }
+        return inScope;
     }
 
     /** What the crawl sends, for the output panel. */

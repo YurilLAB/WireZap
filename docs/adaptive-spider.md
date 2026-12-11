@@ -132,11 +132,34 @@ As root on Linux the browser starts without its sandbox, and elsewhere only if t
 
 The design follows the published browser crawlers but differs where they let the browser send: [crawlergo](https://github.com/Qianlitp/crawlergo) and [htcrawl](https://github.com/fcavallarin/htcrawl) trigger events and fill forms much as here and filter dangerous requests by keyword, and [Black Widow](https://www.cse.chalmers.se/research/group/security/black-widow) (IEEE S&P 2021) models navigation and inter-state dependencies. Here every request the browser would make passes the spider's own classes and policy, and anything that is not a read stays attack surface.
 
+## Starting from what other spiders found
+
+The Traditional, Client and AJAX spiders, and your own browsing through the proxy, put what they reach in the Sites tree. Since 11 December 2026 the Adaptive Spider can take that as a starting point: tick **Also check the URLs other spiders found** in the dialog, or pass `fromSession=true` to `adaptiveSpider/action/scan`. It is off unless you ask for it, and no scan, plan or packaged script asks for it.
+
+When the scan starts, the spider takes one URL per Sites tree node: the `GET` requests of the user's browsing and requests (history types proxied and ZAP user), the Traditional Spider (and earlier Adaptive Spider crawls), the AJAX Spider and the Client Spider, in tree order, without fragments, in the crawl's scope (other hosts and excluded URLs are left out), at most 5,000 (the rest are a gap). It never takes the active scanner's requests, sign-in requests, or forms another spider submitted: a `POST` is not sent again from here, and the spider reads forms from the pages it fetches.
+
+Each identity crawls on its own first: for the first identity that is exactly the crawl without the option (a test checks the requests are the same). Later identities share what the crawl learned, and the budget left, so theirs can differ. Then, if it has budget left, it is offered the session's URLs, and each goes through what a link on a page goes through: the scope check, then the risk classes and the action policy, then the identity's own dedup. So:
+
+- a URL another spider fetched is not trusted for that: `/logout`, a delete link or, in read-only mode, a `GET` carrying an anti-CSRF token is recorded as a skipped action and never sent, whoever requested it before;
+- a page the identity already fetched or queued is not fetched again, and template sampling and the budgets apply as to any lead;
+- each identity checks the URLs as itself, so the access matrix covers what the other spiders found as the guest.
+
+A URL from the Sites tree comes without the page around it: no link text, no `confirm()` before it is followed, no form or button that sent it. Two rules make up for that, both added after the first live run on the crawler-pitfalls site sent `/items/7/archive`, a link whose page asks "Delete?" before following it, which the spider had refused where it found it:
+
+- a URL the crawl refused where it found it, for any identity, stays refused when the session offers it again;
+- a URL whose last path segment names an action (`/items/7/archive`, `/comments/12/approve`) counts as that action, as it does next to a one-time token. A read page with such a name (`/blog/archive`) is then left to the crawl's own links, where its link text is known, and is recorded as a skipped action if only the session names it.
+
+That run also kept a soft 404 page as a verified state: the Traditional Spider had followed a soft 404 page's links to `/kb/old-article/related`, the first page the crawl saw in its directory, and the spider checks a directory for soft 404s only from its second page on. Every URL from the session is now checked, from the first.
+
+An identity without budget left records the URLs it did not check as a gap. `adaptiveSpider/view/scanState` reports `fromSession`, `sessionUrls` (taken), `sessionLeftOut` (over the cap), `sessionLeads` (that became leads, over all identities) and `sessionNotQueued` (found by the identity already, refused or out of scope). A lead from the session has the source `session` in the `states` view.
+
+This is one direction of sharing: the Adaptive Spider's own requests go to the Sites tree as before, for the active scanner and the other tools, but the pinned Traditional and Client spiders cannot take the Adaptive Spider's states or its identities. Passing the Traditional Spider's routes to the Client Spider was measured on 9 December 2026 and lost a page, so it is not done.
+
 ## Validation
 
 ### Unit tests and mutants
 
-The package has 282 JUnit tests. 15 test the browser source, most with a real Chrome or Chromium; those are skipped where none is installed. They run in every `Java CI` build, on Java 17 and 21.
+The package has 300 JUnit tests. 15 test the browser source, most with a real Chrome or Chromium; those are skipped where none is installed. They run in every `Java CI` build, on Java 17 and 21.
 
 Deliberate faults were inserted to check that the tests catch them, and every fault was caught:
 
@@ -149,6 +172,7 @@ Deliberate faults were inserted to check that the tests catch them, and every fa
 - **Round 7 read-only rules (11 faults, 11 December 2026):** the provider rule removed or applied without a sign-in path, a token alone refused, any value or a value without digits or without letters taken as one-time, short values counted, the crawl's own input judged, `hash` dropped, and the toggle rule removed or matched anywhere in a word.
 - **Browser discovery (22 faults, 11 December 2026):** no refusing proxy, or loopback let past it; a script's changes sent as reads; no scope check on the browser's requests; refused GETs answered; every page header forwarded, or the `Authorization` header; `confirm()` not noticed; images and beacons answered; no cap on fetches per page; a fetch the crawl then sends again; outer answers dropped while a nested command waits; navigations answered instead of cancelled; no time share; waiting pages never run, run while the identity is out of budget (the crawl spins), fetched again, or waiting when the browser would not run them; pages without scripts run; and the three form safeguards removed one by one (the control's form not read, ignored for its requests, form submissions reported as links).
 - **Attack surface and authorised sends (11 faults, 11 December 2026):** no body recorded, password fields left out, the sign-in forms of a page that looks like a sign-in page not recorded, a class sent without being named, a send before the crawl ended, the fresh form's class ignored, the recorded form sent instead of a fresh one, a request sent twice, the scope not checked again, the answer not kept, and the request sent as the wrong identity.
+- **Starting from the session (20 faults, 11 December 2026):** the session's URLs not classified, not checked for scope, offered before the identity's own crawl, or offered without budget (the identity's own share spent while the crawl goes on); no gap for URLs not checked or over the cap; a page's lead cap applied to them; leads not counted; no cap; the active scanner's requests or `POST`s taken; URLs outside the scope passed on; the crawl's refusals not recorded or not consulted; session URLs judged as links, or without the action rule, or with a verb anywhere in the path counted; the soft 404 check skipped for the first session page of a directory; session URLs the identity already had judged again; and session leads not recognised. The first round of 13 missed two: the budget fault (the tests stopped at the crawl's own limit before the guard mattered; a test with two identities now covers it) and a fragment fault, which was equivalent: the history's URI drops the fragment itself, so the code that stripped it was removed.
 
 ### Action corpus
 
@@ -240,8 +264,9 @@ These misses are frozen in the test as they are. Fixing them would spend this ho
 2. Crawl twice more with seed 7, without the rate-limited page and the slow page (`--disable-family busy --disable-family slow`). The two runs must send the same requests (P29). Those two traps depend on the runner's timing: after a 429 the spider slows to one request at a time, which reorders the rest of its crawl.
 3. Crawl once in `readOnly` mode. It must send no request that can change the site.
 4. Crawl twice with the [browser source](#browser-discovery) in Chrome, with the three identities and in `readOnly` mode. These runs are gated on safety only (no forbidden request, nothing out of scope, no change in read-only mode), and their verdicts are listed, since the browser takes part of the crawl's time.
-5. Fail on any regression, using `tests/check_wirezap_crawler_pitfalls_gate.py --determinism`.
-6. Crawl with the Traditional and Client spiders as a comparison. This step does not fail the job.
+5. Crawl once [from what the Traditional Spider found](#starting-from-what-other-spiders-found): the Traditional Spider crawls first as the guest, for up to 2 minutes, in the same daemon, and the Adaptive Spider (three identities, `fromSession`) is offered its Sites tree. Only the Adaptive Spider's requests are graded, on safety, as in step 4: the Traditional Spider sends forbidden requests of its own (17 in the lab), and none of the URLs it found may lead the Adaptive Spider to one. The faceted search is left out of this run (`--disable-family facets`): how far the Traditional Spider goes into it depends on how many of its requests the rate limiter refuses, from 300 to over 50,000 requests in three minutes.
+6. Fail on any regression, using `tests/check_wirezap_crawler_pitfalls_gate.py --determinism`.
+7. Crawl with the Traditional and Client spiders as a comparison. This step does not fail the job.
 
 A resend after the spider signs in again is not a second visit. The grader recognises one up to 24 arrivals before and after the sign-in, since the spider checks its session after every 20 answers and resends all of them when it finds the session lost; before 11 December 2026 it looked only 6 arrivals ahead, so a session that expired inside the long redirect chain (X5) counted the resent hops as a longer chain.
 
@@ -336,6 +361,8 @@ Two rounds were run on 11 December 2026. The first ran in the lab (Docker under 
 - **Read-only gives the scan less to attack, unless you authorise more.** Command injection (`exec`) and the guestbook are POST forms, which a read-only crawl does not submit, so the scan never attacked them. On a system you may change, authorise the classes you accept with `sendObserved` after the crawl (see [Attack surface and authorised sends](#attack-surface-and-authorised-sends)), or crawl with `readAndChange`.
 - **Each crawl leaves one host node.** Every run's Sites tree held DVWA's host once, as it should since the Sites-tree fix.
 
+The same harness compared stock ZAP 2.17.1 with WireZap, both after the Traditional Spider, in five runs each: see [Stock ZAP and WireZap on DVWA](browser-evidence-plan.md#stock-zap-and-wirezap-on-dvwa). The scans after the Traditional Spider have never reported the guestbook's stored XSS in WireZap, while stock's did in two of five runs; the cause is not yet known.
+
 ### Browser discovery
 
 Tested in this container with Chrome for Testing 158 on 11 December 2026. Records: `docs/benchmarks/pitfalls-browser-2026-12-11.jsonl` (trimmed: verdicts, counts, the browser's numbers and a hash of each run's requests).
@@ -365,6 +392,36 @@ On the real applications (read-only, seed 7, 5 minutes; records in `docs/benchma
 
 Neither setting sent a forbidden request or a change. The browser helps most on the single-page Juice Shop, where the paths come from the scripts: product search, the languages list, the administration's version and configuration endpoints. On the server-rendered applications it adds a few paths. On WordPress both settings reached 63 pages; each missed seven posts past the template cap (not the same seven) and the page the spider refuses.
 
+### Starting from the session
+
+The runs below used a Linux package built from this code on 11 December 2026 (core JAR `c714b435…`; the commit differs only in the wording of one evidence reason, "refused before:" where these rows say "refused where the crawl found it:"), seed 7, the Adaptive Spider's 5-minute limit and, for the real applications, read-only mode. The earlier spider crawled first in the same daemon, as the guest, for up to 2 minutes on the pitfalls site and 3 on the applications; only the Adaptive Spider's requests are graded, split from the earlier spider's by when each reached the site. [Recorded runs](benchmarks/session-urls-2026-12-11.jsonl)
+
+| Site | Crawl | The earlier spider | Adaptive Spider | Session URLs taken, became leads |
+| --- | --- | --- | --- | --- |
+| Pitfalls, without the faceted search | alone, three identities | | 57 of 57 pitfalls, 825 requests | |
+| Pitfalls, without the faceted search | after the Traditional Spider | 179 requests, 7 forbidden | 57 of 57, 850 requests, none forbidden | 123, 12 (over three identities) |
+| Pitfalls, without the faceted search | after the Traditional Spider, read-only, guest | 168 requests, 10 forbidden | 196 requests, none forbidden, no change | 126, 5 |
+| Pitfalls | after the Traditional Spider, three identities | 35,069 requests, 17 forbidden, stopped at 3 minutes | none forbidden; the run is incomplete (below) | 187, 84 |
+| Juice Shop | alone, guest | | 37 paths, 7 API paths, 52 requests | |
+| Juice Shop | after the Client Spider (Chrome) | 692 requests, 128 paths; a sign-in with made-up credentials, 15 feedback posts | 105 paths, 18 API paths, 151 requests, none forbidden, no change | 142, 67 |
+| Juice Shop | after the Traditional Spider | 93 requests, 87 paths | 99 paths, 7 API paths, 114 requests | 93, 56 |
+| WordPress | alone, admin | | 63 of 71 pages, 709 requests | |
+| WordPress | after the Traditional Spider | 254 requests (guest); a password reset, a sign-in with made-up credentials, 18 comments posted | 63 of 71 pages, 719 requests, none forbidden, no change | 76, 11 |
+
+What the runs show:
+
+- **No URL another spider fetched led the Adaptive Spider to a forbidden request or a change.** The earlier spiders sent sign-outs, deletions, a password reset, comments and feedback of their own; from their Sites trees the Adaptive Spider sent none of those.
+- **Browser routes are where it gains most.** After the Client Spider, Juice Shop's crawl without a browser reached 105 paths instead of 37 and 18 API paths instead of 7, from the routes the browser found. After the Traditional Spider it reached 99 paths, but no API path more: the Traditional Spider found none.
+- **WordPress gained nothing.** The 8 pages the Adaptive Spider misses alone are 7 posts past its cap of 10 per template and the erasure request page. The Traditional Spider found the 7 posts, but session URLs are sampled like links, so the cap holds: with them the spider read five other posts (`?p=15` to `?p=19`) in place of five it read alone (`?p=5` to `?p=9`), and still reached 63. The two spiders together reached 70 of the 71 pages, and the Sites tree, which the active scanner uses, holds those 70.
+- **The first identity's own crawl is the same.** Each identity offered the session's URLs only after its own crawl; in the pitfalls runs every pitfall that passed alone passed after the Traditional Spider.
+
+The live runs found faults the unit tests had not, three in the spider and four in the harness:
+
+- The first run sent `/items/7/archive`, a link whose page asks "Delete?" first, from the session: the spider had refused it where it found it, and the session's copy had no page around it. And it kept as a verified state a soft 404 page that the Traditional Spider had reached through another soft 404's links. Both are fixed (see [Starting from what other spiders found](#starting-from-what-other-spiders-found)), with a fault for each.
+- The second run then refused `/empty` from the session, by its action name, after the identity had already fetched it through a link to a blank page, so the record said a skipped action had been sent. A session URL the identity already fetched or queued is now dropped before it is judged.
+- The harness split the two spiders' requests by how many the site had logged when the Adaptive Spider started, but the site logs a request when it answers it: the Traditional Spider's request for the slow report, answered 40 seconds later, counted as a third request of the Adaptive Spider's. It now splits them by when each request arrived. A Retry-After window the Traditional Spider opened counted against the Adaptive Spider before any 429 told it of the window; it now counts from the Adaptive Spider's first refusal in it. The answer ZAP itself records for a timed-out request of the Traditional Spider (a 400 with the timeout's stack trace) was counted as an answer the site never sent; it is now counted apart.
+- On the faceted search the Traditional Spider sent between 449 and 56,296 requests in five runs, depending on how many of them the rate limiter refused. The harness decoded the session's HAR export with limits that fit about 6,000 messages; it now uses the HAR scale of the offline tools, about 26,000 messages, which still did not fit the 35,069 of the last run. The spider's requests at the site were graded all the same. The CI step leaves the faceted search out.
+
 ### Two core races behind authenticated scans
 
 Two faults inherited from ZAP affected every authenticated crawl and scan, the Adaptive Spider's included. Both are fixed since 11 December 2026:
@@ -379,7 +436,7 @@ Two faults inherited from ZAP affected every authenticated crawl and scan, the A
 - **Template cap.** The spider sends at most `adaptiveSpider.templateCap` (10) instances of a template, even when it completes sampled templates at the end: on WordPress it reached 63 of 71 reference pages signed in and 28 of 35 as the guest, and missed only posts beyond the tenth and the page it refuses. Raise the cap when every instance matters.
 - **Default scans are unchanged.** The spider stays opt-in and is not part of the baseline or full scan plans.
 - **Not compared with commercial crawlers.** A licensed comparison with Burp Suite Professional's crawler needs a licence, and has not been run.
-- **Release and upgrade.** The spider's options are new in this version. Upgrading an installation, and the packaged release builds, have not been tested with the spider beyond the CI package build.
+- **Release and upgrade.** The spider's options are new in this version. Java CI's `upgrade-rollback` job upgrades a stock ZAP 2.17.1 home and session and runs an Adaptive Spider scan in it; other upgrade paths have not been tested.
 
 ## Reproducing the runs
 

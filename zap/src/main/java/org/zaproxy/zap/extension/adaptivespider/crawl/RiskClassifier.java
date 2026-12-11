@@ -382,6 +382,32 @@ public final class RiskClassifier {
                 : new Verdict(v.riskClass(), refusal + " (" + v.reason() + ")", false);
     }
 
+    /**
+     * Classifies a URL another spider or the user's browsing put in the session. Its context is not
+     * known: the link text, a {@code confirm()} before it is followed, the form or button that sent
+     * it. So, besides what {@link #classifyLink} refuses, a path whose last segment names an action
+     * verb counts as that action, as it does with a one-time token ({@code /items/7/archive},
+     * {@code /comment/12/approve}).
+     */
+    public Verdict classifySessionUrl(CanonicalUrl url) {
+        Verdict v = linkVerdict("GET", url, "", "");
+        if (v.riskClass() == RiskClass.READ) {
+            String path = url.getPath();
+            String last = path.substring(path.lastIndexOf('/', path.length() - 2) + 1);
+            String verb = verbIn(words(last));
+            if (verb != null) {
+                List<String> all = new ArrayList<>(words(path));
+                if (url.getQuery() != null) {
+                    all.addAll(words(url.getQuery()));
+                }
+                v =
+                        contextVerdict(
+                                verb, all, "path " + last + ", found without the page around it");
+            }
+        }
+        return withPolicy(v, url);
+    }
+
     private Verdict linkVerdict(String method, CanonicalUrl url, String text, String labels) {
         if ("DELETE".equalsIgnoreCase(method)) {
             return new Verdict(RiskClass.DESTRUCTIVE, "method DELETE");

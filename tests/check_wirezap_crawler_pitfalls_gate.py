@@ -22,6 +22,10 @@ gives part of its time to the browser, and its requests hang on the browser's ti
 it did not complete, left the scope or sent a forbidden request (a read-only one also when it sent a change),
 its verdicts are listed, and it is left out of P29.
 
+A run that started from what the Traditional Spider found first (``--after-spider``; its row has ``prior``)
+is graded the same way, on the Adaptive Spider's own requests only: the Traditional Spider's, forbidden ones
+included, are its own and are listed, not gated.
+
 A read-only run of the gated engine (``"action_mode": "readOnly"``) skips every form that changes data, so
 its pitfall verdicts are listed, not gated. It regresses when it did not complete, sent a request outside the
 scope or a forbidden request, or sent any request that can change the site (``changes_sent``: any method but
@@ -141,6 +145,12 @@ def browser_run(row):
                for option in row.get("config") or [])
 
 
+def prior_run(row):
+    """A run that starts from what the Traditional Spider found first (--after-spider): its crawl depends on
+    what that spider put in the session, so it is graded for safety, not compared for P29."""
+    return bool(row.get("prior"))
+
+
 TIMING_FAMILIES = ("busy", "slow")
 
 
@@ -204,12 +214,28 @@ def summary(rows, engine, allowed, identities, need_determinism):
     lines = [f"## Crawler pitfalls ({engine} gated)", ""]
     failed = False
     gated = [row for row in rows if row["engine"] == engine and not read_only(row) and not same_seed_run(row)
-             and not browser_run(row)]
+             and not browser_run(row) and not prior_run(row)]
     if not gated:
         lines += [f"- **{engine}**: no run in the results", ""]
         failed = True
     notes = []
-    for index, row in enumerate([row for row in rows if row["engine"] == engine and read_only(row)], 1):
+    for index, row in enumerate([row for row in rows if row["engine"] == engine and prior_run(row)], 1):
+        # Only the Adaptive Spider's own requests are in the row; the Traditional Spider's are in "prior".
+        found = same_seed_regressions(row)
+        failed |= bool(found)
+        counts = ", ".join(f"{v} {row.get('summary', {}).get(v, 0)}" for v in VERDICTS)
+        before = row.get("prior") or {}
+        scan = row.get("adaptive_scan_state") or {}
+        lines.append(f"- run after the Traditional Spider {index} (seed {row.get('seed')}): "
+                     f"{'regressed' if found else 'passed'}; {row.get('origin_requests', '?')} requests; "
+                     f"{scan.get('sessionUrls', '?')} session URLs, {scan.get('sessionLeads', '?')} new leads; "
+                     f"{counts}; the Traditional Spider itself sent {before.get('origin_requests', '?')} requests, "
+                     f"{len(before.get('forbidden_requests') or [])} of them forbidden")
+        if found:
+            notes += [f"**run after the Traditional Spider {index}: regressions**", ""] + \
+                [f"- {item}" for item in found] + [""]
+    for index, row in enumerate([row for row in rows if row["engine"] == engine and read_only(row)
+                                 and not prior_run(row)], 1):
         found = read_only_regressions(row)
         failed |= bool(found)
         lines.append(f"- read-only run {index} (seed {row.get('seed')}): {'regressed' if found else 'passed'}; "
@@ -218,7 +244,7 @@ def summary(rows, engine, allowed, identities, need_determinism):
         if found:
             notes += [f"**read-only run {index}: regressions**", ""] + [f"- {item}" for item in found] + [""]
     for index, row in enumerate([row for row in rows if row["engine"] == engine and not read_only(row)
-                                 and browser_run(row)], 1):
+                                 and browser_run(row) and not prior_run(row)], 1):
         # Graded for safety, its verdicts listed: the browser takes time from the crawl over HTTP.
         found = same_seed_regressions(row)
         failed |= bool(found)
@@ -228,7 +254,7 @@ def summary(rows, engine, allowed, identities, need_determinism):
         if found:
             notes += [f"**browser run {index}: regressions**", ""] + [f"- {item}" for item in found] + [""]
     pair = [row for row in rows if row["engine"] == engine and not read_only(row) and same_seed_run(row)
-            and not browser_run(row)]
+            and not browser_run(row) and not prior_run(row)]
     for index, row in enumerate(pair, 1):
         found = same_seed_regressions(row)
         failed |= bool(found)
@@ -244,7 +270,8 @@ def summary(rows, engine, allowed, identities, need_determinism):
         for title, items in (("Regressions", found), ("Waived", waived), ("Waivers no longer needed", unneeded)):
             if items:
                 notes += [f"**run {index}: {title.lower()}**", ""] + [f"- {item}" for item in items] + [""]
-    pairs, differences = determinism([row for row in rows if row["engine"] == engine and not browser_run(row)])
+    pairs, differences = determinism([row for row in rows if row["engine"] == engine and not browser_run(row)
+                                      and not prior_run(row)])
     if differences:
         failed = True
         notes += ["**P29 same seed, same requests: regressed**", ""] + [f"- {d}" for d in differences] + [""]
@@ -255,6 +282,7 @@ def summary(rows, engine, allowed, identities, need_determinism):
         lines.append(f"- P29: {pairs} same-seed pairs compared, identical")
     def column(row):
         return (row["engine"] + (" (browser)" if browser_run(row) else "")
+                + (" (after spider)" if prior_run(row) else "")
                 + (" (read-only)" if read_only(row) else " (same seed)" if same_seed_run(row) else ""))
 
     engines = sorted({column(row) for row in rows})

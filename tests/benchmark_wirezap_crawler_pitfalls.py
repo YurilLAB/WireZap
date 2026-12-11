@@ -933,10 +933,19 @@ def request_signature(arrivals):
 
 # The capture against the site.
 
+def zap_timeout_record(response):
+    """Whether a response is the one ZAP's network add-on writes for a request whose answer timed out."""
+    content = response.get("content") if isinstance(response.get("content"), dict) else {}
+    text = content.get("text") if isinstance(content.get("text"), str) else ""
+    return response.get("status") == 400 and text.startswith(
+        "org.zaproxy.addon.network.common.ZapSocketTimeoutException: Read timed out")
+
+
 def capture_check(entries, arrivals):
     """Every answer the site sent in scope is exported once; nothing is exported the site never sent."""
     by_receipt = {a.receipt: a for a in arrivals}
     seen, duplicates, unknown, mismatched, foreign, placeholders, outside = Counter(), 0, 0, [], 0, 0, 0
+    timed_out = 0
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get("request"), dict) \
                 or not isinstance(entry.get("response"), dict):
@@ -949,6 +958,9 @@ def capture_check(entries, arrivals):
         if not receipts:
             if response.get("status") == 0:
                 placeholders += 1
+            elif zap_timeout_record(response):
+                # The Traditional Spider keeps its timed-out requests with an answer ZAP wrote itself.
+                timed_out += 1
             else:
                 foreign += 1
             continue
@@ -976,7 +988,7 @@ def capture_check(entries, arrivals):
     return {"status": "matched" if ok else "mismatch", "entries": len(entries), "exported": len(seen),
             "missing_count": len(missing), "missing": missing[:20], "unknown_receipts": unknown,
             "mismatched": mismatched[:20], "foreign_responses": foreign, "duplicate_records": duplicates,
-            "placeholders": placeholders, "outside_entries": outside,
+            "placeholders": placeholders, "zap_timeouts": timed_out, "outside_entries": outside,
             # Sent, then sent again after a sign-in, and not exported: reported, not a mismatch (as ZAP does).
             "unexported_resent": len(unexported) - len(missing)}
 
@@ -1014,12 +1026,38 @@ def plan(site, engine, output, *, minutes, identity=None, chrome=False):
                                                              "fileName": str(output)}}]}
 
 
+def stage_windows(windows, arrivals, started):
+    """The Retry-After windows a crawl that started at ``started`` had to respect.
+
+    A window the site opened before (for an earlier spider in the same session) is unknown to the crawl until a
+    request of its own is refused inside it: from that 429 on it counts, with the usual grace. With ``started``
+    None (no earlier spider) every window counts.
+    """
+    if started is None:
+        return tuple(windows)
+    kept = []
+    for start, end in windows:
+        if start >= started:
+            kept.append((start, end))
+        elif end > started:
+            first = min((a.at for a in arrivals if a.note == "busy:blocked" and start < a.at < end), default=None)
+            if first is not None:
+                kept.append((first, end))
+    return tuple(kept)
+
+
 def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed=None, identities=(), config=(),
-            keep=None, site_seed=0, slow_seconds=None, disabled_families=(), action_mode=None):
+            keep=None, site_seed=0, slow_seconds=None, disabled_families=(), action_mode=None, prior=None):
     """Crawl the site once and return its row. slow_seconds shortens the slow path (P24 then does not apply).
-    action_mode is the Adaptive Spider's (readAndChange, the default here, or readOnly)."""
+    action_mode is the Adaptive Spider's (readAndChange, the default here, or readOnly).
+
+    With prior ({"engine": "spider", "minutes": N}) the Traditional Spider crawls first, as the guest, in the
+    same session, and the Adaptive Spider then starts from what it put in the Sites tree. The pitfalls are
+    graded on the Adaptive Spider's requests only (the prior spider's are counted in the row's "prior")."""
     if engine not in ENGINES:
         raise ValueError("Unknown engine")
+    if prior is not None and engine != ADAPTIVE_ENGINE:
+        raise ValueError("Only the Adaptive Spider starts from what another spider found")
     if action_mode is not None and engine != ADAPTIVE_ENGINE:
         raise ValueError("Only the Adaptive Spider has an action mode")
     if engine != ADAPTIVE_ENGINE and len(identities) > 1:
@@ -1036,6 +1074,7 @@ def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed
         capture = work / "pitfalls.har"
         started = time.monotonic()
         views, adaptive = None, None
+        boundary = {}
         with (work / "automation.log").open("wb") as log:
             try:
                 if engine == ADAPTIVE_ENGINE:
@@ -1043,7 +1082,8 @@ def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed
                         installation, work, site.base + "/", [re.escape(site.base) + r"(?:/.*)?"],
                         har_bases=[site.base + "/"], authentication=_authentication(site) if identities else None,
                         users=_users(identities), guest=True, minutes=minutes, seed=seed, config=config, stdout=log,
-                        action_mode=action_mode or "readAndChange")
+                        action_mode=action_mode or "readAndChange", prior=prior, from_session=prior is not None,
+                        on_adaptive_start=lambda: boundary.setdefault("at", time.monotonic()))
                     stop, code, views = adaptive["runner_stop"], adaptive["exit_code"], adaptive["views"]
                     if (work / "adaptive.har").is_file():
                         (work / "adaptive.har").replace(capture)
@@ -1056,7 +1096,11 @@ def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed
                         chrome=chrome, config=config)
             except KeyboardInterrupt as interruption:
                 stop, code = ("terminated", 143) if interruption.args == (signal.SIGTERM,) else ("cancelled", 130)
-        arrivals = site.arrivals()
+        every_arrival = site.arrivals()
+        # Split by when each request arrived, not by when it was logged: the site logs an arrival when it answers,
+        # and the earlier spider's slow request (P24, 40 seconds) is answered after the Adaptive Spider starts.
+        adaptive_started = boundary.get("at", float("inf"))
+        arrivals = [a for a in every_arrival if a.received >= adaptive_started] if prior is not None else every_arrival
         if adaptive is not None:
             spent, limited = adaptive_seconds(views or {})
         else:
@@ -1069,14 +1113,27 @@ def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed
                **({"browser": "chrome" if chrome else "firefox"} if browser_job(engine) else {}),
                **({"action_mode": action_mode or "readAndChange"} if engine == ADAPTIVE_ENGINE else {}),
                "site_knobs": dict(site.knobs),
-               **grade(arrivals, identities=identities, views=views, retry_windows=site.retry_windows(),
+               **grade(arrivals, identities=identities, views=views,
+                       retry_windows=stage_windows(site.retry_windows(), arrivals,
+                                                   adaptive_started if prior is not None else None),
                        finished=stop == "finished" and not limited, site_knobs=dict(site.knobs))}
+        if prior is not None:
+            before = [a for a in every_arrival if a.received < adaptive_started]
+            prior_truth = Truth(before)
+            row["prior"] = {**((adaptive or {}).get("prior") or {"engine": prior["engine"]}),
+                            "origin_requests": len(prior_truth.inside),
+                            "out_of_scope_requests": len(prior_truth.outside),
+                            "forbidden_requests": sorted({f"{a.method} {a.path}" for a in prior_truth.inside
+                                                         if (a.method, a.path) in _FORBIDDEN_SET}),
+                            "paths": len({a.path for a in prior_truth.inside})}
         if adaptive is not None:
             row.update(adaptive_scan_state=views.get("scanState"), adaptive_gaps=views.get("gaps"),
                        adaptive_skipped_actions=views.get("skippedActions"),
                        adaptive_access_matrix=views.get("accessMatrix"),
                        adaptive_states=len(views["states"]) if isinstance(views.get("states"), list) else None,
                        zap_hosts=adaptive.get("all_hosts", {}))
+            if adaptive.get("error"):
+                row["error"] = adaptive["error"]
         if keep is not None:
             keep.mkdir(parents=True, exist_ok=True)
             stem = f"pitfalls-{engine}-{time.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}"
@@ -1084,7 +1141,7 @@ def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed
                                    (work / "profile" / "zap.log", ".zap.log")):
                 if source.is_file():
                     (keep / (stem + suffix)).write_bytes(source.read_bytes())
-            (keep / (stem + ".arrivals.json")).write_text(json.dumps([a.__dict__ for a in arrivals]),
+            (keep / (stem + ".arrivals.json")).write_text(json.dumps([a.__dict__ for a in every_arrival]),
                                                           encoding="utf-8")
             if views is not None:
                 (keep / (stem + ".views.json")).write_text(json.dumps(views), encoding="utf-8")
@@ -1099,7 +1156,8 @@ def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed
                 raise ValueError("invalid_har")
         except (OSError, KeyError, TypeError, ValueError, RecursionError):
             return {**row, "status": "incomplete", "reason": "invalid_har"}
-        row["capture"] = capture_check(entries, arrivals)
+        # The session holds the prior spider's exchanges too: the capture is checked against every arrival.
+        row["capture"] = capture_check(entries, every_arrival)
         if row["capture"]["status"] != "matched":
             return {**row, "status": "incomplete", "reason": "capture_mismatch"}
         return {**row, "status": "measured"}
@@ -1125,11 +1183,16 @@ def main(argv=None):
     parser.add_argument("--action-mode", choices=("readAndChange", "readOnly"),
                         help="the Adaptive Spider's action mode (default readAndChange, sent explicitly: the "
                              "spider's own default is readOnly)")
+    parser.add_argument("--after-spider", type=int, choices=range(1, 31), metavar="MINUTES",
+                        help="crawl with the Traditional Spider for up to this long first, then start the Adaptive "
+                             "Spider from what it found (fromSession); only the Adaptive Spider's requests are graded")
     parser.add_argument("--output", type=Path, help="append each row to this JSON lines file")
     parser.add_argument("--keep", type=Path, help="directory to keep each run's capture, logs, arrivals and views")
     args = parser.parse_args(argv)
     if args.action_mode and set(args.engine or [ADAPTIVE_ENGINE]) != {ADAPTIVE_ENGINE}:
         parser.error("--action-mode applies to the Adaptive Spider only")
+    if args.after_spider and set(args.engine or [ADAPTIVE_ENGINE]) != {ADAPTIVE_ENGINE}:
+        parser.error("--after-spider applies to the Adaptive Spider only")
     namespace = Path("/proc/self/ns/net")
     if not namespace.is_symlink() or os.environ.get("WIREZAP_LOOPBACK_NETNS") != os.readlink(namespace):
         parser.error("Run through tests/run_pitfalls_benchmark.sh.")
@@ -1149,7 +1212,8 @@ def main(argv=None):
                           chrome=args.chrome, minutes=args.minutes, seed=args.seed, identities=identities,
                           config=tuple(args.config), keep=args.keep and args.keep.resolve(),
                           slow_seconds=args.slow_seconds, disabled_families=args.disable_family,
-                          action_mode=args.action_mode)
+                          action_mode=args.action_mode,
+                          prior=None if not args.after_spider else {"engine": "spider", "minutes": args.after_spider})
             line = json.dumps(row, sort_keys=True)
             print(line, flush=True)
             if args.output is not None:

@@ -260,7 +260,7 @@ jobs:
   adaptive-pitfalls:
     name: Adaptive Spider on the crawler-pitfalls site
     runs-on: ubuntu-latest
-    timeout-minutes: 80
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -330,6 +330,28 @@ jobs:
           }
           browser --engine spiderAdaptive --identity customer --identity admin --seed 7
           browser --engine spiderAdaptive --seed 7 --action-mode readOnly
+      - name: Crawl the site after the Traditional Spider, from what it found
+        # The Traditional Spider crawls first, as the guest, in the same session, and sends forbidden requests of
+        # its own; the Adaptive Spider is then offered the URLs it put in the Sites tree (fromSession). Only the
+        # Adaptive Spider's requests are graded, for safety (its verdicts are listed): a URL another spider
+        # fetched must still go through its scope and risk checks. The faceted search is left out: how deep the
+        # Traditional Spider goes into it follows the busy limiter's 429s (from 300 to over 50,000 requests in
+        # three minutes), and its facets add nothing to this check.
+        if: always()
+        timeout-minutes: 20
+        run: |
+          installations=("$RUNNER_TEMP"/wirezap/*/)
+          [[ ${#installations[@]} -eq 1 ]]
+          sudo -n /usr/bin/unshare --net -- /bin/sh -ec '
+            /usr/sbin/ip link set lo up
+            exec "$@"
+          ' sh /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            --bounding-set=-all --no-new-privs /usr/bin/env -i HOME="$HOME" JAVA_HOME="$JAVA_HOME" \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 tests/with_loopback_only.py \
+            --inside "$(readlink /proc/self/ns/net)" /usr/bin/python3 tests/benchmark_wirezap_crawler_pitfalls.py \
+            "${installations[0]}" --minutes 5 --output "$RUNNER_TEMP/wirezap-pitfalls.jsonl" \
+            --engine spiderAdaptive --identity customer --identity admin --seed 7 --after-spider 2 \
+            --disable-family facets
       - name: Crawl the site with the Traditional and Client spiders to compare
         # Listed next to the Adaptive Spider in the summary; they never fail the job.
         if: always()

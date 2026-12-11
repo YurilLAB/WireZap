@@ -128,7 +128,8 @@ class AdaptiveSpiderOptInUnitTest {
                         "threadsPerHost",
                         "actionMode",
                         "changeAllowlist",
-                        "browser"));
+                        "browser",
+                        "fromSession"));
     }
 
     @Test

@@ -165,6 +165,23 @@ public class AdaptiveSpiderParam extends AbstractParam {
             int threads,
             ActionPolicy policy,
             Boolean browser) {
+        return toConfig(minutes, requests, depth, threads, policy, browser, null);
+    }
+
+    /**
+     * As above, and the URLs from the session each identity is offered after its own crawl.
+     *
+     * @param sessionUrls the URLs, or {@code null} or empty for a crawl that does not start from
+     *     the session.
+     */
+    public CrawlConfig toConfig(
+            int minutes,
+            int requests,
+            int depth,
+            int threads,
+            ActionPolicy policy,
+            Boolean browser,
+            List<String> sessionUrls) {
         long m =
                 CrawlConfig.clamp(
                         minutes > 0 ? minutes : maxDurationMinutes,
@@ -185,6 +202,7 @@ public class AdaptiveSpiderParam extends AbstractParam {
                 .graphqlIntrospection(graphqlIntrospection)
                 .actionPolicy(policy != null ? policy : getActionPolicy())
                 .browser((browser != null ? browser : browserByDefault) ? browserOptions() : null)
+                .sessionSeeds(sessionUrls)
                 .build();
     }
 

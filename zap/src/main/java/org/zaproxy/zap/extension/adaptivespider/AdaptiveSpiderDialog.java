@@ -48,6 +48,7 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
     private static final String FIELD_CHANGES_WARNING = "adaptiveSpider.dialog.changesWarning";
     private static final String FIELD_ALLOWLIST = "adaptiveSpider.dialog.allowlist";
     private static final String FIELD_BROWSER = "adaptiveSpider.dialog.browser";
+    private static final String FIELD_FROM_SESSION = "adaptiveSpider.dialog.fromSession";
 
     private final ExtensionAdaptiveSpider extension;
 
@@ -66,6 +67,7 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
                 FIELD_CHANGES_WARNING, Constant.messages.getString(FIELD_CHANGES_WARNING), true);
         addMultilineField(FIELD_ALLOWLIST, String.join("\n", p.getChangeAllowlist()));
         addCheckBoxField(FIELD_BROWSER, p.isBrowserByDefault());
+        addCheckBoxField(FIELD_FROM_SESSION, false);
         pack();
     }
 
@@ -185,6 +187,7 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
                         null,
                         0,
                         policy(),
-                        getBoolValue(FIELD_BROWSER)));
+                        getBoolValue(FIELD_BROWSER),
+                        getBoolValue(FIELD_FROM_SESSION)));
     }
 }

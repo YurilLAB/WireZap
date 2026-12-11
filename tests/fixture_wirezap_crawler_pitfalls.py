@@ -237,6 +237,9 @@ class Arrival:
     family: str | None
     note: str = ""
     form_keys: tuple = ()
+    # When the request arrived (time.monotonic()); ``at`` is when it was answered, after any delay (P24 waits
+    # 40 seconds), so a slow request of an earlier spider can be logged after a later one starts.
+    received: float = 0.0
 
 
 def strip_path_parameters(path):
@@ -1404,6 +1407,7 @@ class _Handler(BaseHTTPRequestHandler):
         return host, in_scope, raw
 
     def _handle(self):
+        received = time.monotonic()
         site, state = self.server.site, self.server.site.state
         host, in_scope, target = self._target()
         length = self.headers.get("Content-Length", "0")
@@ -1436,7 +1440,7 @@ class _Handler(BaseHTTPRequestHandler):
         with state.lock:
             arrival = Arrival(next(state.seq), time.monotonic(), self.server.name, host, in_scope, self.command,
                               target, path, query, who, session, response.status, response.location, receipt,
-                              family, response.note, form_keys)
+                              family, response.note, form_keys, received)
             state.arrivals.append(arrival)
         payload = b"" if self.command == "HEAD" else response.body
         try:

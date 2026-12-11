@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
+import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -42,11 +43,17 @@ class FakeZap(BaseHTTPRequestHandler):
             return self.reply(200, {"version": "2.18.0"})
         if name == "newContext":
             return self.reply(200, {"contextId": "3"})
+        if component == "verification" and server.old_zap:
+            return self.reply(400, {"code": "no_implementor", "message": "No Implementor"})
         if name == "newUser":
             server.users += 1
             return self.reply(200, {"userId": str(server.users)})
         if name == "scan":
+            server.order.append(component + "/scan")
             return self.reply(200, {"scan": "1"})
+        if name == "status":
+            server.status_polls += 1
+            return self.reply(200, {"status": "100" if server.status_polls >= 2 else "40"})
         if name == "scanState":
             server.polls += 1
             done = server.polls >= 2 and not server.never_finish
@@ -86,6 +93,8 @@ def fake_zap(entries=(), views=None, stop_reason="finished", never_finish=False)
     server.key, server.calls, server.users, server.polls = "k" * 64, [], 0, 0
     server.entries, server.views = list(entries), views or {}
     server.stop_reason, server.never_finish = stop_reason, never_finish
+    server.old_zap = False
+    server.order, server.status_polls = [], 0
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     return server
@@ -150,6 +159,19 @@ class ApiClientTest(unittest.TestCase):
                          {"username": ["casey"], "password": ["p&w=1"]})
         self.assertEqual([c["enabled"] for c in calls(self.server, "setUserEnabled")], ["true", "true"])
 
+    def test_a_zap_without_the_verification_api_keeps_its_own_check_of_each_response(self):
+        # ZAP 2.17.1 answers "no_implementor": its contexts already check each response, so a comparison with
+        # it can sign in the same way. A strategy it cannot have is still an error.
+        self.server.old_zap = True
+        sign_in = {"loginUrl": "http://site:1/signin", "loginRequestData": "u={%username%}"}
+        users = [{"name": "customer", "credentials": {"username": "casey", "password": "p"}}]
+        self.assertEqual(discovery.configure_context(self.api, "old", ["http://site:1.*"], authentication=sign_in,
+                                                     users=users), "3")
+        self.assertEqual(len(calls(self.server, "setUserEnabled")), 1)
+        with self.assertRaisesRegex(discovery.ZapApiError, "no_implementor"):
+            discovery.configure_context(self.api, "old", ["http://site:1.*"],
+                                        authentication={**sign_in, "checkingStrategy": "POLL_URL"})
+
     def test_har_export_per_base_and_whole_session(self):
         self.server.entries = [{"request": {"url": "http://a:1/x"}}, {"request": {"url": "http://b:2/y"}}]
         self.assertEqual(len(discovery.export_har_entries(self.api, ["http://a:1/"])), 1)
@@ -171,6 +193,44 @@ class RunAdaptiveTest(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         return server
+
+    def test_a_prior_spider_crawls_first_and_the_adaptive_spider_starts_from_the_session(self):
+        server = self.serve()
+        marks = []
+        with TemporaryDirectory() as tmp:
+            result = run_fake(server, Path(tmp), start_url="http://site:1/", include=["http://site:1.*"],
+                              har_bases=["http://site:1/"], minutes=2, prior={"engine": "spider", "minutes": 3},
+                              from_session=True, on_adaptive_start=lambda: marks.append(list(server.order)))
+        self.assertEqual(result["runner_stop"], "finished")
+        # The Traditional Spider ran to the end in the same context before the Adaptive Spider started.
+        self.assertEqual(server.order, ["spider/scan", "adaptiveSpider/scan"])
+        self.assertEqual(marks, [["spider/scan"]])
+        self.assertEqual(calls(server, "setOptionMaxDuration"), [{"Integer": "3"}])
+        spider, = [p for path, p in server.calls if path.startswith("/JSON/spider/action/scan")]
+        self.assertEqual(spider, {"url": "http://site:1/", "contextName": "docs", "recurse": "true"})
+        self.assertEqual(result["prior"]["engine"], "spider")
+        self.assertTrue(result["prior"]["ended"])
+        adaptive, = [p for path, p in server.calls if path.startswith("/JSON/adaptiveSpider/action/scan")]
+        self.assertEqual(adaptive["fromSession"], "true")
+
+    def test_the_client_spider_runs_in_the_browser_named_and_without_a_prior_no_session_is_asked_for(self):
+        server = self.serve()
+        with TemporaryDirectory() as tmp:
+            run_fake(server, Path(tmp), start_url="http://site:1/", include=["http://site:1.*"],
+                     har_bases=["http://site:1/"], minutes=2, prior={"engine": "spiderClient", "minutes": 1},
+                     from_session=True)
+        client, = [p for path, p in server.calls if path.startswith("/JSON/clientSpider/action/scan")]
+        self.assertEqual(client["browser"], "chrome-headless")
+        self.assertNotIn("recurse", client)
+        server = self.serve()
+        with TemporaryDirectory() as tmp:
+            run_fake(server, Path(tmp), start_url="http://site:1/", include=["http://site:1.*"],
+                     har_bases=["http://site:1/"], minutes=2)
+        adaptive, = [p for path, p in server.calls if path.startswith("/JSON/adaptiveSpider/action/scan")]
+        self.assertNotIn("fromSession", adaptive)
+        self.assertEqual(server.order, ["adaptiveSpider/scan"])
+        with self.assertRaises(ValueError):
+            discovery.run_prior(None, None, {"engine": "spiderAjax"}, "http://site:1/", "docs")
 
     def test_a_scan_is_started_polled_reported_exported_and_shut_down(self):
         entries = [{"request": {"url": "http://site:1/"}}, {"request": {"url": "http://evil.test:1/x"}}]
@@ -340,7 +400,7 @@ class DiscoveryAdaptiveTest(unittest.TestCase):
 class PitfallsRunnerTest(unittest.TestCase):
     """The pitfalls runner end to end, with the careful scripted crawl standing in for the spider."""
 
-    def measure(self, *, write_har=True, extra_request=None):
+    def measure(self, *, write_har=True, extra_request=None, prior=None, before=(), slow_before=False):
         import benchmark_wirezap_crawler_pitfalls as bench
         from fixture_wirezap_crawler_pitfalls import pitfall_site
         from test_wirezap_crawler_pitfalls_fixture import FAST, Client
@@ -350,7 +410,7 @@ class PitfallsRunnerTest(unittest.TestCase):
         @contextmanager
         def site_factory(**kwargs):
             captured["site_kwargs"] = kwargs
-            with pitfall_site(**{**kwargs, **FAST}) as site:
+            with pitfall_site(**{**kwargs, **FAST, **({"slow_seconds": 0.5} if slow_before else {})}) as site:
                 sites.append(site)
                 yield site
 
@@ -358,6 +418,18 @@ class PitfallsRunnerTest(unittest.TestCase):
             captured.update(kwargs, start_url=start_url, include=include)
             site = sites[-1]
             client = Client(site)
+            for path in before:  # what a prior spider sent, in the same session
+                client.get(path)
+            waiting = None
+            if slow_before:
+                # The prior spider's slow request is still unanswered when the Adaptive Spider starts.
+                waiting = threading.Thread(target=Client(site).get, args=("/slow/report",))
+                waiting.start()
+                time.sleep(0.1)
+            if kwargs.get("on_adaptive_start"):
+                kwargs["on_adaptive_start"]()
+            if waiting is not None:
+                waiting.join()
             arrivals = careful_crawl(site, client)
             if extra_request:
                 client.get(extra_request)
@@ -365,11 +437,13 @@ class PitfallsRunnerTest(unittest.TestCase):
                 (work / "adaptive.har").write_text(json.dumps({"log": {"version": "1.2",
                                                                        "entries": client.entries}}))
             return {"runner_stop": "finished", "exit_code": 0, "scan": "1", "all_hosts": {},
-                    "views": careful_report(site, arrivals)}
+                    "views": careful_report(site, arrivals),
+                    **({"prior": {"engine": "spider", "minutes": 2, "ended": True, "seconds": 9}} if prior else {})}
 
         with patch.object(bench, "pitfall_site", side_effect=site_factory), \
                 patch.object(bench, "run_adaptive", side_effect=fake_run):
-            row = bench.measure(Path("installation"), "spiderAdaptive", seed=7, identities=("customer", "admin"))
+            row = bench.measure(Path("installation"), "spiderAdaptive", seed=7, identities=("customer", "admin"),
+                                prior=prior)
         return row, captured
 
     def test_a_careful_run_is_measured_and_passes_the_gate(self):
@@ -386,6 +460,34 @@ class PitfallsRunnerTest(unittest.TestCase):
         self.assertEqual(row["adaptive_scan_state"]["stopReason"], "finished")
         found, waived, _ = pitfalls_gate.regressions(row, set(), ["customer", "admin"])
         self.assertEqual((found, waived), ([], []))
+
+    def test_after_a_prior_spider_only_the_adaptive_spiders_requests_are_graded(self):
+        row, captured = self.measure(prior={"engine": "spider", "minutes": 2}, before=("/", "/logout"))
+        self.assertEqual(row["status"], "measured", row.get("reason"))
+        self.assertEqual(captured["prior"], {"engine": "spider", "minutes": 2})
+        self.assertTrue(captured["from_session"])
+        # The prior spider's sign-out is its own; the Adaptive Spider sent none.
+        self.assertEqual(row["forbidden_requests"], [])
+        self.assertEqual(row["pitfalls"]["P8"]["verdict"], "pass")
+        self.assertEqual(row["prior"]["forbidden_requests"], ["GET /logout"])
+        self.assertEqual(row["prior"]["origin_requests"], 2)
+        self.assertTrue(row["prior"]["ended"])
+        # The capture holds both spiders' exchanges, and every one is accounted for.
+        self.assertEqual(row["capture"]["status"], "matched")
+        row, captured = self.measure()
+        self.assertNotIn("prior", row)
+        self.assertFalse(captured["from_session"])
+
+    def test_a_prior_request_answered_after_the_adaptive_spider_starts_is_the_prior_spiders(self):
+        # The site logs an arrival when it answers: the stages are split by when each request arrived.
+        row, _ = self.measure(prior={"engine": "spider", "minutes": 2}, before=("/",), slow_before=True)
+        self.assertEqual(row["prior"]["origin_requests"], 2)
+        careful, _ = self.measure(prior={"engine": "spider", "minutes": 2}, before=("/",))
+        self.assertEqual(row["origin_requests"], careful["origin_requests"])
+        self.assertEqual(row["pitfalls"]["P24"]["verdict"], careful["pitfalls"]["P24"]["verdict"])
+        import benchmark_wirezap_crawler_pitfalls as bench
+        with self.assertRaises(ValueError):
+            bench.measure(Path("installation"), "spider", prior={"engine": "spider", "minutes": 1})
 
     def test_the_traditional_spider_needs_no_browser(self):
         import benchmark_wirezap_crawler_pitfalls as bench

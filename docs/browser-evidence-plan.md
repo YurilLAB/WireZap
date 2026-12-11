@@ -494,6 +494,41 @@ unshare --net -- python3 tests/with_loopback_only.py --inside "$(readlink /proc/
 python3 tests/benchmark_wirezap_stock_comparison.py summarize rows.jsonl
 ```
 
+### Stock ZAP and WireZap on DVWA
+
+The corpus is WireZap's own site. DVWA is a vulnerable application others wrote, so it checks the comparison on a site WireZap did not build. `tests/benchmark_wirezap_dvwa_detection.py` ran both products the same way on 11 December 2026: a fresh DVWA container for every run (`vulnerables/web-dvwa`, pinned by digest in `tests/run_real_apps_benchmark.sh`), the Traditional Spider for up to 3 minutes signed in as admin, then the default active scan policy as admin, with 4 threads per host and a 15-minute cap, through the logging proxy that pins DVWA's security level to `low` (see [Vulnerability detection on DVWA](adaptive-spider.md#vulnerability-detection-on-dvwa) for what is held fixed and how modules are graded). Stock ZAP is the official 2.17.1 Linux archive, checked against its SHA-256 in the [roadmap](roadmap.md); WireZap is the Linux package of the code in `d7711bd`. The table numbers the runs in the order they ran, the two products interleaved; a first stock attempt that stopped on a harness error (stock has no `verification` API) is not counted. No browser was installed, so neither stock's DOM XSS rule (40026) nor PTK's rule could run, and DVWA's DOM XSS module is not graded. [Recorded results](benchmarks/dvwa-stock-comparison-2026-12-11.jsonl)
+
+| Run | Product | Modules found | Missed | Alerts | Scan requests | Active rules | Scan seconds | Answered with the sign-in page |
+| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | WireZap | 7 of 7 | none | 831 | 12,376 | 77 | 472 | not counted |
+| 2 | WireZap | 7 of 7 | none | 821 | 12,360 | 77 | 467 | not counted |
+| 3 | Stock ZAP 2.17.1 | 5 of 7 | brute, sqli_blind | 564 | 8,784 | 53 | 442 | not counted |
+| 4 | Stock ZAP 2.17.1 | 7 of 7 | none | 558 | 8,889 | 53 | 449 | 0 |
+| 5 | WireZap | 7 of 7 | none | 831 | 12,379 | 77 | 466 | 0 |
+| 6 | Stock ZAP 2.17.1 | 7 of 7 | none | 568 | 8,734 | 53 | 447 | 0 |
+| 7 | WireZap | 7 of 7 | none | 819 | 12,370 | 77 | 465 | 0 |
+| 8 | Stock ZAP 2.17.1 | 7 of 7 | none | 561 | 8,790 | 53 | 447 | 79 |
+| 9 | WireZap | 7 of 7 | none | 831 | 12,375 | 77 | 470 | 0 |
+| 10 | Stock ZAP 2.17.1 | 7 of 7 | none | 586 | 8,730 | 53 | 450 | 0 |
+
+Both spiders made the same 51 requests and left the same 56 URLs in the Sites tree, so the scans started from the same place. What the runs show:
+
+- **WireZap found all seven graded modules in every run, stock in four of five.** In stock's first run the SQL injection rule (40018) missed the brute-force form and the blind SQL injection: it sent 663 requests in 5.2 seconds, where its other runs sent 627 to 643 in 8.5 to 9.9 seconds. That run came before the harness counted answers with the sign-in page, so whether its session was lost is not known.
+- **Stock ZAP's scan sometimes went on without the session; WireZap's never did.** In run 8 DVWA answered 79 of stock's requests with its sign-in page, 78 of them from the SQL injection rule. That rule then raised 5 alerts instead of 3, one of them SQL injection on the command injection page, where DVWA runs no SQL. In the three WireZap runs counted, no request was answered with the sign-in page. Stock 2.17.1 still has the cookie race WireZap fixed (see [Requests sent without the session cookie](#requests-sent-without-the-session-cookie)): a request that copies the user's cookies while another answer is being written back goes without the session cookie.
+- **Stock found the guestbook's stored XSS in two runs, WireZap in none.** Both report reflected XSS on the guestbook in every run, which the grading counts. The two products ran the three persistent XSS rules in the same order, and their priming rule (40016) sent the same 31 requests, but in WireZap's runs the rule that looks for the primed values (40017) found none, so the attack rule (40014) sent nothing; in stock's two runs it found them, and the site received 175 and 119 requests from it instead of 63. The earlier rounds on DVWA show the same: after the Traditional Spider, WireZap never reported the stored XSS. The cause is not yet known.
+- **False positives.** SQL injection on the guestbook, which escapes both its fields with `mysqli_real_escape_string`, came up in 2 of 5 runs of each. Time-based OS command injection on pages that run no command (the CAPTCHA, CSP and brute-force pages) came up on 1 page in 1 WireZap run and on 8 pages in 3 stock runs.
+- **WireZap's extra alerts come from rules stock does not ship.** WireZap raised 819 to 831 alerts, stock 558 to 586. The difference is mostly the beta passive rules stock's archive lacks (per run: Cookie Slack Detector 63, Cross-Origin-Resource-Policy 39, Permissions-Policy 38, Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy 32 each, Storable but Non-Cacheable Content 32, Storable and Cacheable Content 10) and the beta active rules (Anti-CSRF Tokens Check 8, Relative Path Confusion 5, Source Code Disclosure - SQL 2). WireZap's hidden file rule reported one file in every run and stock's none, with the same 52 requests each; the rows do not record the file, and on the corpus the same difference came from WireZap's host-scan fix.
+- **WireZap's scans sent about 40% more requests in about 5% more time** (12,360 to 12,379 against 8,730 to 8,889; 465 to 472 seconds against 442 to 450), from 77 active rules against 53: the beta and alpha active rules and PTK, which stock does not ship. Stock's DOM XSS rule (40026) and PTK both need a browser and did nothing here.
+
+To repeat a run (the harness runs stock ZAP too: it records `zap_version`, and a ZAP without WireZap's `verification` API keeps its own check of each response):
+
+```sh
+docker run -d --name was-dvwa -p 127.0.0.1:18081:80 vulnerables/web-dvwa@sha256:dae203fe11646a86937bf04db0079adef295f426da68a92b40e3b181f337daa7
+python3 tests/benchmark_wirezap_dvwa_detection.py <installation> --upstream http://127.0.0.1:18081 \
+    --proxy-port 18091 --engine spider --scan-minutes 15 --label <name> --output rows.jsonl
+docker rm -f was-dvwa
+```
+
 ### Site editions for regression checks
 
 One fixed site shows how a crawler or a scan does today, but a later change can lose a page that only one mechanism reaches, or start requesting URLs that do not exist, and the totals barely move. The museum and the clinic therefore come in editions, each with an oracle of what a visitor can reach or what is seeded, and CI fails when a run falls short of the recorded baseline.

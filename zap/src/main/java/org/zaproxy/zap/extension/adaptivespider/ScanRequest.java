@@ -39,6 +39,8 @@ import org.zaproxy.zap.users.User;
  * @param threadsPerHost requests in flight per host (below 1: default).
  * @param actionPolicy whether and where changes are sent, or {@code null} for the options' default.
  * @param browser whether pages are run in a browser, or {@code null} for the options' default.
+ * @param fromSession whether each identity is also offered, after its own crawl, the URLs the other
+ *     spiders and the user's browsing put in the Sites tree.
  */
 public record ScanRequest(
         String url,
@@ -51,7 +53,36 @@ public record ScanRequest(
         Long seed,
         int threadsPerHost,
         ActionPolicy actionPolicy,
-        Boolean browser) {
+        Boolean browser,
+        boolean fromSession) {
+
+    /** A request that does not start from the session. */
+    public ScanRequest(
+            String url,
+            Context context,
+            List<User> users,
+            boolean guest,
+            int minutes,
+            int requests,
+            int depth,
+            Long seed,
+            int threadsPerHost,
+            ActionPolicy actionPolicy,
+            Boolean browser) {
+        this(
+                url,
+                context,
+                users,
+                guest,
+                minutes,
+                requests,
+                depth,
+                seed,
+                threadsPerHost,
+                actionPolicy,
+                browser,
+                false);
+    }
 
     /** A request that leaves the browser source to the options. */
     public ScanRequest(
@@ -76,6 +107,7 @@ public record ScanRequest(
                 seed,
                 threadsPerHost,
                 actionPolicy,
-                null);
+                null,
+                false);
     }
 }

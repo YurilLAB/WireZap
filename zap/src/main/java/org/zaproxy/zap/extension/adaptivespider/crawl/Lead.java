@@ -38,6 +38,9 @@ final class Lead {
     static final String SOURCE_WELL_KNOWN = "well-known";
     static final String SOURCE_BROWSER = "browser";
 
+    /** A URL another spider (or the user's browsing) put in the session. */
+    static final String SOURCE_SESSION = "session";
+
     final String method;
     final CanonicalUrl url;
     final String source;

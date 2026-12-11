@@ -31,7 +31,9 @@ how many were observed (``observed``) and sent (``authorised_sent``), and the re
 So that scans of different crawls can be compared, each row also records how far the scan got: every rule's
 status, time, requests and alerts as the scanner reports them (``scan_rules``), the rules the scan did not
 finish (``scan_unfinished``), the requests DVWA received from each rule (``scan_requests_by_rule``, from
-``X-ZAP-Scan-ID``) and how many URLs the Sites tree held when the scan started from it (``site_urls``).
+``X-ZAP-Scan-ID``), those DVWA answered with its sign-in page (``scan_signed_out``: sent without a live session)
+and how many URLs the Sites tree held when the scan started from it (``site_urls``). ``zap_version`` names the
+ZAP or WireZap that ran, so stock ZAP can be measured the same way.
 """
 
 import argparse
@@ -64,6 +66,12 @@ DETECTABLE = {
 }
 
 EXCLUDED = (r"/logout\.php", r"/setup\.php", r"/login\.php", r"/security\.php", r"/vulnerabilities/csrf/")
+
+
+def signed_out(exchange):
+    """Whether DVWA sent the sign-in page instead of the page asked for (a redirect to login.php)."""
+    return 300 <= exchange.status < 400 and exchange.location.split("?")[0].endswith("login.php") \
+        and not exchange.path.endswith(("login.php", "logout.php"))
 
 
 def module_of(path):
@@ -159,6 +167,7 @@ def measure(installation, upstream, *, engine, action_mode=None, crawl_minutes=3
             try:
                 if not wait_for_api(api, process, time.monotonic() + 180):
                     return {**row, "status": "incomplete", "reason": "api_unavailable"}
+                row["zap_version"] = unwrap(api.call("core", "view", "version"), "version")
                 auth = real._authentication(real.DVWA, base)
                 context = configure_context(
                     api, "dvwa", [re.escape(base) + r"(?:/.*)?"],
@@ -229,6 +238,10 @@ def measure(installation, upstream, *, engine, action_mode=None, crawl_minutes=3
                 "site_urls": len(urls) if isinstance(urls, list) else None, "scan_rules": rules,
                 "scan_unfinished": unfinished(rules),
                 "scan_requests_by_rule": dict(sorted(Counter(e.scan_id or "none" for e in scan_log).items())),
+                # Rule requests DVWA answered with its sign-in page: they went without a live session, so the
+                # rule judged a signed-out page.
+                "scan_signed_out": dict(sorted(Counter(e.scan_id or "none" for e in scan_log
+                                                       if signed_out(e)).items())),
                 **grade_alerts(alerts, base)}
 
 

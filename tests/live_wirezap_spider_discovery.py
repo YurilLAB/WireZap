@@ -24,7 +24,7 @@ from urllib.parse import urlencode
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.wirezap.har import MAX_HAR_BYTES, evaluate_har
+from tools.wirezap.har import HAR_STRUCTURE_SCALE, MAX_HAR_BYTES, evaluate_har
 from tools.wirezap.json_input import decode_json, read_bytes
 
 
@@ -512,8 +512,15 @@ def configure_context(api, name, include, *, exclude=(), authentication=None, us
         # A context made through the API keeps ZAP's default checking strategy, POLL_URL with no URL: every
         # authenticated request then fails its check and signs in again. The Automation Framework plans set
         # "response"; do the same (each response is checked against the indicators).
-        api.call("verification", "action", "setVerificationMethod", contextId=context,
-                 checkingStrategy=authentication.get("checkingStrategy", "EACH_RESP"))
+        strategy = authentication.get("checkingStrategy", "EACH_RESP")
+        try:
+            api.call("verification", "action", "setVerificationMethod", contextId=context,
+                     checkingStrategy=strategy)
+        except ZapApiError as error:
+            # ZAP 2.17.1 and older have no verification API, and there a new context already checks each
+            # response (AuthenticationMethod's default is EACH_RESP). Any other strategy cannot be set there.
+            if "no_implementor" not in str(error) or strategy != "EACH_RESP":
+                raise
         api.call("sessionManagement", "action", "setSessionManagementMethod", contextId=context,
                  methodName="cookieBasedSessionManagement")
     for user in users:
@@ -540,7 +547,10 @@ def export_har_entries(api, bases):
     entries = []
     for base in (bases if bases is not None else (None,)):
         params = {} if base is None else {"baseurl": base}
-        har = decode_json(api.other("core", "messagesHar", **params), allow_bom=True)["log"]
+        # A HAR entry is about 20 JSON containers: the HAR scale admits a session of some 26,000 messages
+        # (a Traditional Spider loose in a faceted search sends more than the plain limits allow).
+        har = decode_json(api.other("core", "messagesHar", **params), allow_bom=True,
+                          structure_scale=HAR_STRUCTURE_SCALE)["log"]
         if har.get("version") != "1.2" or not isinstance(har.get("entries"), list):
             raise ValueError("invalid_har")
         entries.extend(har["entries"])
@@ -560,14 +570,54 @@ def _stop_daemon(process, api, grace=30):
     return process.returncode
 
 
+PRIOR_ENGINES = ("spider", "spiderClient")
+
+
+def run_prior(api, process, prior, start_url, context, *, poll=1.0):
+    """Crawl with another spider before the Adaptive Spider, in the same daemon and context, as the guest.
+
+    ``prior`` is ``{"engine": "spider" | "spiderClient", "minutes": N}``, with ``"browser"`` (a ZAP browser id,
+    default ``chrome-headless``) for the Client Spider. The spider is stopped at its budget plus a minute if
+    it has not ended by then. Returns the engine, whether it ended by itself, and the seconds it took.
+    """
+    engine, minutes = prior["engine"], int(prior.get("minutes", 2))
+    if engine not in PRIOR_ENGINES:
+        raise ValueError("Unknown prior engine")
+    component = "spider" if engine == "spider" else "clientSpider"
+    api.call(component, "action", "setOptionMaxDuration", Integer=str(minutes))
+    params = {"url": start_url, "contextName": context}
+    if engine == "spider":
+        params["recurse"] = "true"
+    else:
+        params["browser"] = prior.get("browser", "chrome-headless")
+    started = time.monotonic()
+    scan = str(unwrap(api.call(component, "action", "scan", **params)))
+    deadline = started + 60 * minutes + 60
+    ended = False
+    while time.monotonic() < deadline and process.poll() is None:
+        if int(unwrap(api.call(component, "view", "status", scanId=scan))) >= 100:
+            ended = True
+            break
+        time.sleep(poll)
+    if not ended:
+        with suppress(OSError, HTTPException, ZapApiError, ValueError):
+            api.call(component, "action", "stop", scanId=scan)
+    return {"engine": engine, "minutes": minutes, "ended": ended, "seconds": round(time.monotonic() - started)}
+
+
 def run_adaptive(installation, work, start_url, include, *, har_bases, exclude=(), authentication=None, users=(),
                  guest=True, minutes=3, seed=None, max_requests=None, max_depth=None, config=(), stdout=None,
-                 startup=120, poll=1.0, wind_down=60, action_mode=None):
+                 startup=120, poll=1.0, wind_down=60, action_mode=None, prior=None, from_session=False,
+                 on_adaptive_start=None):
     """Run one Adaptive Spider scan in a fresh daemon and write its HAR to ``work / "adaptive.har"``.
+
+    With ``prior`` (see ``run_prior``) another spider crawls first, in the same daemon; with ``from_session``
+    the Adaptive Spider is then offered what is in the Sites tree. ``on_adaptive_start`` is called just
+    before the Adaptive Spider starts, so a caller can tell its requests from the prior spider's.
 
     Returns a dict: ``runner_stop`` (finished, launch_error, api_timeout, api_error, scan_timeout),
     ``exit_code`` of the daemon, ``scan`` id, the spider's ``views`` and ``all_hosts``, the hosts of every
-    message in the session, including any outside ``har_bases``.
+    message in the session, including any outside ``har_bases``, and ``prior``, what the prior spider did.
     """
     result = {"runner_stop": "launch_error", "exit_code": None, "scan": None, "views": {}, "all_hosts": {}}
     started = time.monotonic()
@@ -582,14 +632,20 @@ def run_adaptive(installation, work, start_url, include, *, har_bases, exclude=(
         try:
             context = "docs"
             configure_context(api, context, include, exclude=exclude, authentication=authentication, users=users)
+            if prior is not None:
+                result["prior"] = run_prior(api, process, prior, start_url, context, poll=poll)
             params = {"url": start_url, "contextName": context, "guest": "true" if guest else "false",
                       "maxDuration": str(minutes)}
+            if from_session:
+                params["fromSession"] = "true"
             if users:
                 params["userNames"] = ",".join(user["name"] for user in users)
             for name, value in (("seed", seed), ("maxRequests", max_requests), ("maxDepth", max_depth),
                                 ("actionMode", action_mode)):
                 if value is not None:
                     params[name] = str(value)
+            if on_adaptive_start is not None:
+                on_adaptive_start()
             scan = str(unwrap(api.call("adaptiveSpider", "action", "scan", **params), "scan"))
             result["scan"] = scan
             # The spider stops itself at maxDuration; allow a minute for it to wind down and report.

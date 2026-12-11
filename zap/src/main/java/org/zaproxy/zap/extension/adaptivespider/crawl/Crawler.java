@@ -152,6 +152,13 @@ public final class Crawler {
     /** The forms of observed requests, by observed id: an authorised send rebuilds them. */
     private final Map<Long, FormRef> observedForms = new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * The GETs the crawl refused where it found them (by dedup key), with their risk class and why:
+     * the same URL offered again from the session, without the page around it, stays refused.
+     */
+    private final Map<String, RiskClassifier.Verdict> refusedGets =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private final List<DiscoverySource> sources;
 
     /** Runs pages in a browser, or {@code null} (the default). */
@@ -399,6 +406,9 @@ public final class Crawler {
         long deadline = Long.MAX_VALUE;
         boolean shareSpent;
 
+        /** The session's URLs were offered to this identity (once, after its own crawl). */
+        boolean sessionOffered;
+
         /** Grows each time the identity signs in again. */
         volatile int epoch;
 
@@ -502,6 +512,12 @@ public final class Crawler {
 
     /** Pages that waited for the browser while it was over its share, all identities. */
     private volatile int browserDeferredPages;
+
+    /** Session URLs that became leads, over all identities. */
+    private volatile int sessionLeads;
+
+    /** Session URLs offered to an identity that it had found itself or refused. */
+    private volatile int sessionNotQueued;
 
     /** Deferred pages the browser never ran (no budget left, or over the caps). */
     private volatile int browserDeferredNotRun;
@@ -699,6 +715,23 @@ public final class Crawler {
         return m;
     }
 
+    /**
+     * What the crawl did with the session's URLs (empty when it does not start from the session):
+     * how many it took, how many it left out (over the cap), and over all identities how many
+     * became leads and how many did not (already found by the identity, refused or out of scope).
+     */
+    public Map<String, Object> getSessionStats() {
+        if (config.getSessionSeeds().isEmpty() && config.getSessionSeedsLeftOut() == 0) {
+            return Map.of();
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("urls", config.getSessionSeeds().size());
+        m.put("leftOut", config.getSessionSeedsLeftOut());
+        m.put("leads", sessionLeads);
+        m.put("notQueued", sessionNotQueued);
+        return m;
+    }
+
     /** The browser source, or {@code null} (tests). */
     BrowserSource browserSource() {
         return browserSource;
@@ -762,6 +795,17 @@ public final class Crawler {
                             return t;
                         });
         try {
+            if (config.getSessionSeedsLeftOut() > 0) {
+                gap(
+                        "cap",
+                        "",
+                        start.getOrigin(),
+                        "session: "
+                                + config.getSessionSeedsLeftOut()
+                                + " URLs other spiders found not offered (cap "
+                                + CrawlConfig.MAX_SESSION_SEEDS
+                                + ")");
+            }
             int n = identities.size();
             int matrixShare = n > 1 ? 1 : 0;
             for (int i = 0; i < n && stopReason == null; i++) {
@@ -874,9 +918,23 @@ public final class Crawler {
         // identity has budget left.
         // Pages the browser source left while over its share of the time run last: they cost the
         // most, and with one identity they would otherwise take the time completion needs.
+        // Then the URLs the other spiders (or the user) put in the session, which this identity
+        // did not find itself: each is verified as this identity, after the same checks as a link.
         while (stopReason == null
-                && (probeHeldRoutes(ic) || completeSampling(ic) || browserCatchUp(ic))) {
+                && (probeHeldRoutes(ic)
+                        || completeSampling(ic)
+                        || offerSessionUrls(ic)
+                        || browserCatchUp(ic))) {
             crawlLoop(ic);
+        }
+        if (!ic.sessionOffered && !config.getSessionSeeds().isEmpty()) {
+            gap(
+                    "budget",
+                    ic.name(),
+                    start.getOrigin(),
+                    "session: "
+                            + config.getSessionSeeds().size()
+                            + " URLs other spiders found not checked (no budget left)");
         }
         int left = ic.browserDeferred.size() + ic.browserDeferredDropped;
         ic.browserDeferred.clear();
@@ -891,6 +949,45 @@ public final class Crawler {
                             + left
                             + " pages read without the browser (its share of the time was used)");
         }
+    }
+
+    /**
+     * Offers the identity, once, the URLs other spiders and the user's own browsing put in the
+     * session (opt-in, {@link CrawlConfig#getSessionSeeds()}). Each goes through what a link on a
+     * page goes through: scope, then risk classification (a URL the classifier refuses is recorded
+     * as skipped and never sent, whoever fetched it before), then the identity's own dedup, so what
+     * the identity already fetched or queued is not fetched again. Template sampling and the
+     * budgets apply as to any lead.
+     *
+     * @return whether leads were queued.
+     */
+    private static boolean fromSession(Lead lead) {
+        return Lead.SOURCE_SESSION.equals(lead.source);
+    }
+
+    private boolean offerSessionUrls(IdentityCrawl ic) {
+        if (ic.sessionOffered
+                || config.getSessionSeeds().isEmpty()
+                || ic.aborted
+                || ic.shareSpent
+                || stopRequested
+                || requests.get() >= ic.requestLimit
+                || clock.millis() - startMillis >= ic.deadline) {
+            // Without budget they are not offered: crawl() records them as a gap.
+            return false;
+        }
+        ic.sessionOffered = true;
+        LeadSink sink = new LeadSink(ic, -1, 0, start, null, true, true);
+        try {
+            for (String url : config.getSessionSeeds()) {
+                sink.link(start, url, Lead.SOURCE_SESSION, "", "");
+            }
+        } catch (DiscoveryHalted e) {
+            // Stopped or out of time while offering them: what was queued is drained as usual.
+        }
+        sessionLeads += sink.queued;
+        sessionNotQueued += config.getSessionSeeds().size() - sink.queued;
+        return sink.queued > 0;
     }
 
     /**
@@ -2099,7 +2196,7 @@ public final class Crawler {
         if (location != null && status >= 300 && status < 400) {
             ic.redirectedKeys.add(lead.url.getDedupKey());
             Shape shape = shape(lead.url, msg, html);
-            if (isSoftNotFound(ic, lead.url, msg)) {
+            if (isSoftNotFound(ic, lead.url, msg, fromSession(lead))) {
                 node(ic, lead, f, null, shape, false, "soft-404");
                 recordOutcome(ic, lead, "notfound");
                 return;
@@ -2121,7 +2218,7 @@ public final class Crawler {
             return;
         }
         Shape shape = shape(lead.url, msg, html);
-        if (isSoftNotFound(ic, lead.url, msg)) {
+        if (isSoftNotFound(ic, lead.url, msg, fromSession(lead))) {
             node(ic, lead, f, null, shape, false, "soft-404");
             recordOutcome(ic, lead, "notfound");
             return;
@@ -2384,8 +2481,12 @@ public final class Crawler {
      * still recognised; token Jaccard at or over 0.9 is a soft-404, and so is a redirect to the
      * same target as the probe's. A hard 404 on the probe means the directory has no soft-404s.
      * Directory index pages (ending in /) are not checked.
+     *
+     * @param always check the first page seen in a directory too (a URL from the session: another
+     *     spider may have followed the links of a soft-404 page to it).
      */
-    private boolean isSoftNotFound(IdentityCrawl ic, CanonicalUrl url, HttpMessage msg) {
+    private boolean isSoftNotFound(
+            IdentityCrawl ic, CanonicalUrl url, HttpMessage msg, boolean always) {
         String key = url.getOrigin() + ShapeFingerprinter.generalisePath(url.getDirectory());
         int seenInDirectory = dirPages.merge(key, 1, Integer::sum);
         if (url.getPath().endsWith("/") && url.getQuery() == null) {
@@ -2395,7 +2496,7 @@ public final class Crawler {
             return false;
         }
         SoftBaseline baseline = softBaselines.get(key);
-        if (baseline == null && seenInDirectory < 2) {
+        if (baseline == null && seenInDirectory < 2 && !always) {
             // The directory is probed once a second page under it is seen: a directory with one
             // linked page costs no probe.
             return false;
@@ -3482,6 +3583,13 @@ public final class Crawler {
          */
         private final boolean rendered;
 
+        /**
+         * The session's URLs, not one page's links: the per-page caps do not apply, a URL the crawl
+         * refused where it found it stays refused, and the rest are judged without the page around
+         * them ({@link RiskClassifier#classifySessionUrl}).
+         */
+        private final boolean session;
+
         LeadSink(
                 IdentityCrawl ic,
                 long parentId,
@@ -3498,12 +3606,24 @@ public final class Crawler {
                 CanonicalUrl foundOn,
                 HtmlPage postAnswer,
                 boolean rendered) {
+            this(ic, parentId, parentDepth, foundOn, postAnswer, rendered, false);
+        }
+
+        LeadSink(
+                IdentityCrawl ic,
+                long parentId,
+                int parentDepth,
+                CanonicalUrl foundOn,
+                HtmlPage postAnswer,
+                boolean rendered,
+                boolean session) {
             this.ic = ic;
             this.parentId = parentId;
             this.parentDepth = parentDepth;
             this.foundOn = foundOn;
             this.postAnswer = postAnswer;
             this.rendered = rendered;
+            this.session = session;
             this.fetchId = ++fetchIds;
         }
 
@@ -3682,7 +3802,7 @@ public final class Crawler {
         public void link(
                 CanonicalUrl base, String reference, String source, String text, String labels) {
             tick();
-            if (queued >= MAX_PAGE_LEADS || calls > MAX_PAGE_LINK_CALLS) {
+            if (!session && (queued >= MAX_PAGE_LEADS || calls > MAX_PAGE_LINK_CALLS)) {
                 // B3: one page queues a bounded number of leads; the rest are only counted.
                 overflow++;
                 return;
@@ -3722,7 +3842,28 @@ public final class Crawler {
                 return;
             }
             // Classified first: /logout/graphql is a logout before it is an endpoint.
-            RiskClassifier.Verdict v = classifier.classifyLink("GET", u, text, labels);
+            RiskClassifier.Verdict v;
+            if (session) {
+                // What the identity fetched or queued itself is not judged again without its page
+                // (it was judged with it), nor recorded as refused after it was sent.
+                Lead known = Lead.get(u, source, parentId, parentDepth + 1, "", text);
+                String key = dedupKey(known);
+                if (ic.endSession.contains(known.dedupKey())
+                        || ic.seen.contains(key)
+                        || shadowed(ic, known, key)) {
+                    return;
+                }
+                RiskClassifier.Verdict refused = refusedGets.get(u.getDedupKey());
+                v =
+                        refused != null
+                                ? new RiskClassifier.Verdict(
+                                        refused.riskClass(),
+                                        "refused before: " + refused.reason(),
+                                        false)
+                                : classifier.classifySessionUrl(u);
+            } else {
+                v = classifier.classifyLink("GET", u, text, labels);
+            }
             if (!v.allowed()) {
                 skip(ic, u, "GET", v.riskClass(), v.reason(), parentId);
                 return;
@@ -4415,6 +4556,13 @@ public final class Crawler {
             String reason,
             long parentId,
             Observation observation) {
+        if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+            RiskClassifier.Verdict refused = new RiskClassifier.Verdict(rc, reason, false);
+            refusedGets.putIfAbsent(url.getDedupKey(), refused);
+            if (observation != null) {
+                refusedGets.putIfAbsent(observation.url().getDedupKey(), refused);
+            }
+        }
         String foundOn = parentUrl(parentId);
         if (evidence.skip(
                 new Evidence.SkippedAction(
@@ -5158,7 +5306,7 @@ public final class Crawler {
                 return "error";
             }
             Shape shape = shape(route.url, msg, html);
-            if (isSoftNotFound(ic, route.url, msg)) {
+            if (isSoftNotFound(ic, route.url, msg, false)) {
                 node(ic, lead, f, null, shape, false, "soft-404");
                 return "notfound";
             }

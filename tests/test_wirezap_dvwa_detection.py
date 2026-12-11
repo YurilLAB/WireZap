@@ -51,6 +51,20 @@ class GradeTest(unittest.TestCase):
                              for e in detection.EXCLUDED))
 
 
+class SignedOutTest(unittest.TestCase):
+    def test_a_redirect_to_the_sign_in_page_is_a_signed_out_answer(self):
+        from benchmark_wirezap_real_apps import Exchange
+        def ex(path, status, location=""):
+            return Exchange(1, 0.0, "GET", path, "", "", status, location)
+        self.assertTrue(detection.signed_out(ex("/vulnerabilities/sqli_blind/", 302, "login.php")))
+        self.assertTrue(detection.signed_out(ex("/vulnerabilities/brute/", 303, "http://h/login.php?x=1")))
+        # A page, another redirect, or the sign-in and sign-out pages themselves are not.
+        self.assertFalse(detection.signed_out(ex("/vulnerabilities/sqli_blind/", 200)))
+        self.assertFalse(detection.signed_out(ex("/vulnerabilities/fi/", 302, "/vulnerabilities/fi/?page=x")))
+        self.assertFalse(detection.signed_out(ex("/login.php", 302, "login.php")))
+        self.assertFalse(detection.signed_out(ex("/logout.php", 302, "login.php")))
+
+
 class ScanProgressTest(unittest.TestCase):
     PROGRESS = [BASE, {"HostProcess": [
         {"Plugin": ["Path Traversal", "6", "release", "Complete", "1203", "321", "1"]},

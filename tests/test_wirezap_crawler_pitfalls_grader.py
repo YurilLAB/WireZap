@@ -636,6 +636,33 @@ class CaptureCheckTest(unittest.TestCase):
                        "response": {"status": 0, "headers": [], "content": {}}}
         self.assertEqual(bench.capture_check(entries + [placeholder], arrivals)["status"], "matched")
 
+    def test_a_window_an_earlier_spider_opened_counts_from_the_crawls_first_refusal(self):
+        from types import SimpleNamespace as A
+        windows = [(10.0, 20.0), (8.0, 13.0), (30.0, 40.0), (1.0, 5.0)]
+        arrivals = [A(at=12.0, note=""), A(at=14.0, note="busy:blocked"), A(at=15.0, note="busy:blocked"),
+                    A(at=31.0, note="")]
+        # Started at 11: the first window was opened before and counts from the crawl's first 429 in it (14);
+        # the second it never met a 429 in, so never learned of; the third opened after it started; the last
+        # had closed.
+        self.assertEqual(bench.stage_windows(windows, arrivals, 11.0), ((14.0, 20.0), (30.0, 40.0)))
+        # Without an earlier spider every window counts.
+        self.assertEqual(bench.stage_windows(windows, arrivals, None), tuple(windows))
+
+    def test_zaps_own_record_of_a_timed_out_request_is_counted_apart(self):
+        # The Traditional Spider keeps a request whose answer timed out with a 400 ZAP wrote itself.
+        site, arrivals, _, entries, _ = CarefulCrawl.get()
+        trace = ("org.zaproxy.addon.network.common.ZapSocketTimeoutException: Read timed out\n\nStack Trace:\n"
+                 "org.zaproxy.addon.network.common.ZapSocketTimeoutException: Read timed out")
+        timed_out = {"request": {"method": "GET", "url": site.base + "/slow/report"},
+                     "response": {"status": 400, "headers": [], "content": {"text": trace}}}
+        check = bench.capture_check(entries + [timed_out], arrivals)
+        self.assertEqual((check["status"], check["zap_timeouts"], check["foreign_responses"]), ("matched", 1, 0))
+        # Any other answer without a receipt is still foreign, a 400 included.
+        other = copy.deepcopy(timed_out)
+        other["response"]["content"]["text"] = "Bad request"
+        check = bench.capture_check(entries + [other], arrivals)
+        self.assertEqual((check["status"], check["foreign_responses"]), ("mismatch", 1))
+
     def test_a_first_send_dropped_before_a_resend_is_counted_not_a_mismatch(self):
         site, arrivals, _, entries, _ = CarefulCrawl.get()
         resent = bench.resent_after_sign_in(arrivals)
