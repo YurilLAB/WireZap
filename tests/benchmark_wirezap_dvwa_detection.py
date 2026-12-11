@@ -3,7 +3,8 @@
 
     benchmark_wirezap_dvwa_detection.py <installation> --upstream http://127.0.0.1:18081 [--proxy-port 18091]
         [--engine spiderAdaptive|spider] [--action-mode readAndChange|readOnly] [--authorise CLASSES]
-        [--crawl-minutes 3] [--scan-minutes 20] [--threads 4] [--seed N] [--label TEXT] [--output rows.jsonl]
+        [--crawl-minutes 3] [--scan-minutes 20] [--threads 4] [--seed N] [--config KEY=VALUE ...] [--label TEXT]
+        [--output rows.jsonl]
 
 Both spiders run in a fresh daemon through the API, signed in as DVWA's admin, and the same active scan
 follows: the default policy, as the admin, over the context, with ``--threads`` threads and a ``--scan-minutes``
@@ -27,6 +28,9 @@ their risk class are sent once after it, for the risk classes named (for example
 how many were observed (``observed``) and sent (``authorised_sent``), and the requests that took
 (``authorised_requests``, the fresh form pages included). Every Adaptive Spider row lists its observed requests
 (``observed_requests``: class, method, path and query, and the outcome of an authorised send).
+
+``--config KEY=VALUE`` (repeatable) passes more ``-config`` options to the daemon, for example
+``wirezap.ascan.stateDestroyingLast=false`` to scan in the recorded order; the row lists them (``config``).
 
 So that scans of different crawls can be compared, each row also records how far the scan got: every rule's
 status, time, requests and alerts as the scanner reports them (``scan_rules``), the rules the scan did not
@@ -144,8 +148,16 @@ def _wait(api, component, scan, deadline, done):
     return False
 
 
+def config_option(value):
+    """A ``KEY=VALUE`` option for the daemon's ``-config``."""
+    key, sep, _ = value.partition("=")
+    if not sep or not key.strip() or any(c.isspace() for c in key):
+        raise argparse.ArgumentTypeError(f"not KEY=VALUE: {value!r}")
+    return value
+
+
 def measure(installation, upstream, *, engine, action_mode=None, crawl_minutes=3, scan_minutes=20, threads=4,
-            seed=None, proxy_port=0, label="", authorise=None):
+            seed=None, proxy_port=0, label="", authorise=None, extra_config=()):
     if engine not in ENGINES:
         raise ValueError("Unknown engine")
     password = real.DVWA.admin["password"]
@@ -156,10 +168,10 @@ def measure(installation, upstream, *, engine, action_mode=None, crawl_minutes=3
         proxy.clear()
         work = Path(tmp)
         config = [f"scanner.threadPerHost={threads}", f"scanner.maxScanDurationInMins={scan_minutes}",
-                  f"spider.maxDuration={crawl_minutes}", "scanner.pluginHeader=true"]
+                  f"spider.maxDuration={crawl_minutes}", "scanner.pluginHeader=true", *extra_config]
         row = {"record": RECORD, "label": label, "engine": engine, "action_mode": action_mode, "seed": seed,
                "crawl_minutes": crawl_minutes, "scan_minutes": scan_minutes, "threads": threads,
-               "authorise": authorise,
+               "authorise": authorise, "config": list(extra_config),
                "reference": len(reference["signed_in"])}
         started = time.monotonic()
         with (work / "zap.out").open("wb") as out:
@@ -258,6 +270,7 @@ def main(argv=None):
     parser.add_argument("--scan-minutes", type=int, choices=range(1, 121), default=20, metavar="1-120")
     parser.add_argument("--threads", type=int, choices=range(1, 21), default=4, metavar="1-20")
     parser.add_argument("--seed", type=int)
+    parser.add_argument("--config", type=config_option, action="append", default=[], metavar="KEY=VALUE")
     parser.add_argument("--label", default="")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
@@ -267,7 +280,8 @@ def main(argv=None):
         parser.error("--authorise applies to the Adaptive Spider only")
     row = measure(args.installation.resolve(), args.upstream, engine=args.engine, action_mode=args.action_mode,
                   crawl_minutes=args.crawl_minutes, scan_minutes=args.scan_minutes, threads=args.threads,
-                  seed=args.seed, proxy_port=args.proxy_port, label=args.label, authorise=args.authorise)
+                  seed=args.seed, proxy_port=args.proxy_port, label=args.label, authorise=args.authorise,
+                  extra_config=args.config)
     line = json.dumps(row, sort_keys=True)
     print(line, flush=True)
     if args.output is not None:

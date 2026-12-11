@@ -130,10 +130,12 @@ import org.parosproxy.paros.common.ThreadPool;
 import org.parosproxy.paros.control.Control;
 import org.parosproxy.paros.db.DatabaseException;
 import org.parosproxy.paros.model.HistoryReference;
+import org.parosproxy.paros.network.HttpHeader;
 import org.parosproxy.paros.network.HttpMalformedHeaderException;
 import org.parosproxy.paros.network.HttpMessage;
 import org.parosproxy.paros.network.HttpRequestHeader;
 import org.parosproxy.paros.network.HttpSender;
+import org.zaproxy.zap.extension.adaptivespider.crawl.RiskClassifier;
 import org.zaproxy.zap.extension.alert.ExtensionAlert;
 import org.zaproxy.zap.extension.ascan.ScanPolicy;
 import org.zaproxy.zap.extension.ascan.filters.FilterResult;
@@ -149,6 +151,7 @@ import org.zaproxy.zap.network.BrowserRequestGuard;
 import org.zaproxy.zap.network.HttpRedirectionValidator;
 import org.zaproxy.zap.network.HttpRequestConfig;
 import org.zaproxy.zap.users.User;
+import org.zaproxy.zap.utils.Stats;
 
 public class HostProcess implements Runnable {
 
@@ -210,6 +213,24 @@ public class HostProcess implements Runnable {
      * @see #messageIdToHostScan
      */
     private List<Integer> messagesIdsToAppScan;
+
+    /**
+     * The IDs of the messages that destroy what the rest of the scan depends on (they delete or
+     * clear data, end the session or change the credentials), scanned by every app rule only after
+     * all of them have scanned the {@link #messagesIdsToAppScan other messages}.
+     *
+     * @see StateDestroyingRequests
+     */
+    private final List<Integer> messagesIdsToScanLast = new ArrayList<>();
+
+    /** The app rules that scanned the messages, in the order they ran. */
+    private final List<Plugin> appPluginsRun = new ArrayList<>();
+
+    /**
+     * Whether messages are left to {@link #messagesIdsToScanLast scan last}: the progress stays
+     * below 100 until they are scanned, so that no one takes the scan for finished.
+     */
+    private volatile boolean scanLastPending;
 
     /**
      * The HTTP request configuration, uses a {@link HttpRedirectionValidator} that ensures the
@@ -386,6 +407,9 @@ public class HostProcess implements Runnable {
                 }
             }
 
+            boolean scanStateDestroyingLast =
+                    StateDestroyingRequests.isEnabled(scannerParam.getConfig());
+            Set<Integer> stateDestroying = new HashSet<>();
             for (StructuralNode startNode : startNodes) {
                 Map<String, NodeToScan> getNodesToScan = new LinkedHashMap<>();
                 // The first node traversed, normally the start node, is the one the host plugins
@@ -400,6 +424,9 @@ public class HostProcess implements Runnable {
                             if (canScanNode(node)) {
                                 boolean first = firstGetKey[0] == null && firstOtherId[0] == -1;
                                 int nodeHistoryId = node.getHistoryReference().getHistoryId();
+                                if (scanStateDestroyingLast && destroysState(node)) {
+                                    stateDestroying.add(nodeHistoryId);
+                                }
                                 if (node.getMethod().equals(HttpRequestHeader.GET)) {
                                     URI uri = node.getURI();
                                     String key = uri.getEscapedURI();
@@ -432,7 +459,8 @@ public class HostProcess implements Runnable {
                 addGetNodesInPreferredOrder(messagesIdsToAppScan, getNodesToScan);
                 getAnalyser().start(startNode);
             }
-            nodeInScopeCount = messagesIdsToAppScan.size();
+            leaveForLast(stateDestroying);
+            nodeInScopeCount = messagesIdsToAppScan.size() + messagesIdsToScanLast.size();
 
             logScanInfo();
 
@@ -457,13 +485,111 @@ public class HostProcess implements Runnable {
                 }
             }
             threadPool.waitAllThreadComplete(300000);
+            scanLast();
         } catch (Exception e) {
             LOGGER.error("An error occurred while active scanning:", e);
             stop();
         } finally {
+            scanLastPending = false;
             notifyHostProgress(null);
             notifyHostComplete();
         }
+    }
+
+    /**
+     * Tells whether the node's request destroys what the rest of the scan depends on.
+     *
+     * @see StateDestroyingRequests#judge(String, String, String, String)
+     */
+    private boolean destroysState(StructuralNode node) {
+        try {
+            String method = node.getMethod();
+            String contentType = null;
+            String body = null;
+            if (!HttpRequestHeader.GET.equals(method) && !HttpRequestHeader.HEAD.equals(method)) {
+                HttpMessage msg = node.getHistoryReference().getHttpMessage();
+                if (msg != null && msg.getRequestHeader() != null) {
+                    contentType = msg.getRequestHeader().getHeader(HttpHeader.CONTENT_TYPE);
+                }
+                if (msg != null && msg.getRequestBody() != null) {
+                    body = msg.getRequestBody().toString();
+                }
+            }
+            RiskClassifier.Verdict verdict =
+                    StateDestroyingRequests.judge(
+                            method, node.getURI().getEscapedURI(), contentType, body);
+            if (verdict != null) {
+                LOGGER.debug(
+                        "Scanning last {} {}: {} ({})",
+                        method,
+                        node.getURI(),
+                        verdict.riskClass(),
+                        verdict.reason());
+                return true;
+            }
+        } catch (Exception e) {
+            LOGGER.debug("Could not judge the request of {}: {}", node.getName(), e.getMessage());
+        }
+        return false;
+    }
+
+    /**
+     * Moves the messages with the given IDs from the messages to scan to the messages to scan last,
+     * in the order they are scanned.
+     */
+    private void leaveForLast(Set<Integer> ids) {
+        if (ids.isEmpty()) {
+            return;
+        }
+        for (Iterator<Integer> it = messagesIdsToAppScan.iterator(); it.hasNext(); ) {
+            Integer id = it.next();
+            if (ids.contains(id)) {
+                it.remove();
+                messagesIdsToScanLast.add(id);
+            }
+        }
+        scanLastPending = !messagesIdsToScanLast.isEmpty();
+    }
+
+    /**
+     * Has every app rule that ran scan the messages left until last, in the order the rules ran, a
+     * rule at a time as before: a rule that depends on another still runs after it.
+     */
+    private void scanLast() {
+        if (messagesIdsToScanLast.isEmpty()) {
+            return;
+        }
+        int count = messagesIdsToScanLast.size();
+        Stats.incCounter(StateDestroyingRequests.STATS_SCANNED_LAST, count);
+        if (!isStop()) {
+            LOGGER.info(
+                    "Scanning {} request(s) of {} that destroy state (delete data, end the session or change the credentials) after the rest",
+                    count,
+                    hostAndPort);
+        }
+        // The pending flag is cleared where the run ends, whatever ends it.
+        for (Plugin plugin : appPluginsRun) {
+            for (int messageId : messagesIdsToScanLast) {
+                checkPause();
+                if (isStop() || isSkipped(plugin)) {
+                    break;
+                }
+                scanMessage(plugin, messageId);
+            }
+            threadPool.waitAllThreadComplete(600000);
+        }
+        if (isStop()) {
+            Stats.incCounter(StateDestroyingRequests.STATS_NOT_SCANNED, count);
+            LOGGER.warn(
+                    "The scan of {} stopped before every rule scanned the {} request(s) that destroy state, left until last.",
+                    hostAndPort,
+                    count);
+        }
+    }
+
+    /** The IDs of the messages left until last, in the order they are scanned. */
+    List<Integer> getMessagesIdsToScanLast() {
+        return Collections.unmodifiableList(messagesIdsToScanLast);
     }
 
     static void addGetNodesInPreferredOrder(List<Integer> ids, Map<String, NodeToScan> nodes) {
@@ -511,6 +637,11 @@ public class HostProcess implements Runnable {
             strBuilder.append("Scanning ");
             strBuilder.append(nodeInScopeCount);
             strBuilder.append(" node(s) ");
+            if (!messagesIdsToScanLast.isEmpty()) {
+                strBuilder.append("(");
+                strBuilder.append(messagesIdsToScanLast.size());
+                strBuilder.append(" that destroy state last) ");
+            }
         } else {
             strBuilder.append("No nodes to scan ");
         }
@@ -564,6 +695,7 @@ public class HostProcess implements Runnable {
             }
 
         } else if (plugin instanceof AbstractAppPlugin) {
+            appPluginsRun.add(plugin);
             try {
                 for (int messageId : messagesIdsToAppScan) {
                     checkPause();
@@ -673,7 +805,7 @@ public class HostProcess implements Runnable {
      * @param messageId the ID of the message.
      * @return {@code true} if the {@code plugin} was run, {@code false} otherwise.
      */
-    private boolean scanMessage(Plugin plugin, int messageId) {
+    boolean scanMessage(Plugin plugin, int messageId) {
         Plugin test;
         HistoryReference historyReference;
         HttpMessage msg;
@@ -922,6 +1054,10 @@ public class HostProcess implements Runnable {
             percentage =
                     ((100 * pluginFactory.totalPluginCompleted()) + avgRunning)
                             / pluginFactory.totalPluginToRun();
+        }
+        if (scanLastPending && percentage >= 100) {
+            // The rules have scanned the other messages, not yet the ones left until last.
+            percentage = 99;
         }
 
         parentScanner.notifyHostProgress(hostAndPort, msg, percentage);

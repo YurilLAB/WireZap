@@ -5,6 +5,7 @@ import http.client
 import io
 import re
 import unittest
+from unittest import mock
 from urllib.parse import urlsplit
 
 import benchmark_wirezap_dvwa_detection as detection
@@ -95,6 +96,31 @@ class ArgumentTest(unittest.TestCase):
             detection.main(["/nonexistent", "--upstream", "http://127.0.0.1:1", "--engine", "spider",
                             "--authorise", "CHANGE"])
         self.assertIn("--authorise applies to the Adaptive Spider only", err.getvalue())
+
+
+    def test_config_options_reach_the_measurement(self):
+        seen = {}
+
+        def fake_measure(*args, **kwargs):
+            seen.update(kwargs)
+            return {"status": "measured"}
+
+        with mock.patch.object(detection, "measure", fake_measure), contextlib.redirect_stdout(io.StringIO()):
+            code = detection.main(["/nonexistent", "--upstream", "http://127.0.0.1:1", "--engine", "spider",
+                                   "--config", "wirezap.ascan.stateDestroyingLast=false",
+                                   "--config", "scanner.pluginHeader=true"])
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["extra_config"], ["wirezap.ascan.stateDestroyingLast=false",
+                                                "scanner.pluginHeader=true"])
+
+    def test_a_config_option_must_be_key_and_value(self):
+        for bad in ("novalue", "=x", " =x", "a b=c"):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                detection.main(["/nonexistent", "--upstream", "http://127.0.0.1:1", "--config", bad])
+            self.assertIn("not KEY=VALUE", err.getvalue())
+        self.assertEqual(detection.config_option("k=v=w"), "k=v=w")
+        self.assertEqual(detection.config_option("k="), "k=")
 
 
 class ScanIdTest(unittest.TestCase):
