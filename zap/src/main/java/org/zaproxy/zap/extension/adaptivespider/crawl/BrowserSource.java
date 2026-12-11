@@ -1028,6 +1028,11 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
             noteAnswer(l, shape, a);
         }
         fulfil(sessionId, requestId, a.status(), a.headers(), a.body());
+        if (fresh) {
+            // The page waited for this answer while the crawl fetched it: quiet starts now, or
+            // a fetch slower than the quiet time would end the page before it asks for more.
+            l.lastActivity = System.currentTimeMillis();
+        }
     }
 
     /** Counts a shape's answers that repeat the one before; marks the shape polled at the cap. */

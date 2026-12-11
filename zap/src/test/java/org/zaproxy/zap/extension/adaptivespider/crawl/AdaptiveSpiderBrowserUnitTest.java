@@ -293,6 +293,37 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void aPageIsNotQuietWhileTheCrawlFetchesWhatItAskedFor() {
+        // Given: a feed whose server takes longer than the quiet time to answer each page.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Slow feed",
+                                                "<script>let n = 0; const more = () =>"
+                                                        + " fetch('/api/feed?page=' + (n++))"
+                                                        + ".then(() => setTimeout(more, 0));"
+                                                        + " more();</script>"))
+                        .prefix(
+                                "site.test/api/feed",
+                                r -> {
+                                    try {
+                                        Thread.sleep(BrowserSource.QUIET_MILLIS + 100);
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                    return typed("application/json", "[" + r.param("page") + "]");
+                                });
+        // When
+        crawl(site, HOST + "/", withBrowser());
+        // Then: the page asked for the next page as soon as it had one, so it was not quiet.
+        long feed = site.arrivals().stream().filter(a -> a.contains("/api/feed")).count();
+        assertThat(feed, greaterThan(10L));
+    }
+
+    @Test
     void onlyHarmlessHeadersOfThePageAreForwarded() {
         for (String h :
                 List.of(
