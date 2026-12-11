@@ -165,17 +165,42 @@ final class StateDestroyingRequests {
         if (strongest != null) {
             return strongest;
         }
+        List<FormModel.Field> buttons = new ArrayList<>();
         for (FormModel.Field f : fields) {
-            if (!looksLikeLabel(f.value())) {
-                continue;
+            if (looksLikeLabel(f.value())) {
+                buttons.add(f);
             }
-            FormModel.Submit submit = new FormModel.Submit(f.name(), f.value(), f.value(), "");
-            RiskClassifier.Verdict v = destroying(CLASSIFIER.classifyForm(form, action, submit));
+        }
+        if (buttons.size() > MAX_BUTTONS) {
+            // A grid of short values (a recorded bulk edit): each tried as the button against all
+            // the fields is quadratic in the body. Try only those that name a state-destroying
+            // action by themselves, and a bounded number of them.
+            List<FormModel.Field> named = new ArrayList<>();
+            for (FormModel.Field f : buttons) {
+                FormModel alone = new FormModel("POST", "", "", "", "", List.of(f), List.of());
+                if (destroying(CLASSIFIER.classifyForm(alone, action, submit(f))) != null) {
+                    named.add(f);
+                    if (named.size() == MAX_BUTTONS) {
+                        break;
+                    }
+                }
+            }
+            buttons = named;
+        }
+        for (FormModel.Field f : buttons) {
+            RiskClassifier.Verdict v = destroying(CLASSIFIER.classifyForm(form, action, submit(f)));
             if (v != null) {
                 return v;
             }
         }
         return null;
+    }
+
+    /** The most short values of a body tried one by one as the button that sent it. */
+    static final int MAX_BUTTONS = 64;
+
+    private static FormModel.Submit submit(FormModel.Field f) {
+        return new FormModel.Submit(f.name(), f.value(), f.value(), "");
     }
 
     private static RiskClassifier.Verdict destroying(RiskClassifier.Verdict v) {

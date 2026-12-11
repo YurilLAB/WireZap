@@ -83,7 +83,8 @@
 // stops during the request delay. Send only safe methods again, and give the rule an exception
 // rather than a refusal to judge. Send nothing while the scan is paused or once it stops.
 // WireZap: 2026/12/12 Check SQL injection's boolean alerts again before raising them, and let a
-// parameter rule complete an alert first (an attack in a parameter's name says so).
+// parameter rule complete an alert first (an attack in a parameter's name says so). A pause that
+// begins while a request waits for its delay or for the site holds the request too.
 package org.parosproxy.paros.core.scanner;
 
 import java.io.IOException;
@@ -356,11 +357,13 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
     private void sendMessageImpl(HttpMessage message, boolean isFollowRedirect) throws IOException {
         ThrottleBackOff backOff = parent.getThrottleBackOff();
         if (backOff == null) {
+            waitOutAPause();
             sendOnce(message, isFollowRedirect);
             return;
         }
         for (int attempt = 0; ; attempt++) {
             backOff.await(message, this::isStop, getId());
+            waitOutAPause();
             sendOnce(message, isFollowRedirect);
             if (!backOff.throttled(message)) {
                 return;
@@ -376,6 +379,17 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
                 throw backOff.refused(getId());
             }
             backOff.retrying();
+        }
+    }
+
+    /**
+     * WireZap: a pause that began while the request waited (for the request delay, or for the site
+     * to allow it) holds the request too, and nothing is sent once the scan has stopped.
+     */
+    private void waitOutAPause() throws IOException {
+        parent.waitWhilePaused();
+        if (isStop()) {
+            throw new InterruptedIOException("Active scan stopped before the request was sent");
         }
     }
 

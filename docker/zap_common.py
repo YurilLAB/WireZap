@@ -282,6 +282,9 @@ def load_config(config, config_dict, config_msg, out_of_scope_dict):
                 out_of_scope_dict.setdefault(plugin_id, []).append(pattern)
         elif val not in zap_conf_lvls:
             raise RuleConfigError(f'Unsupported rule level on configuration line {number}.')
+        elif not re.fullmatch(r'[0-9]{1,10}', key):
+            # "10010,10011" or a name matched no rule and was ignored; the summary then failed on it.
+            raise RuleConfigError(f'A rule ID must be one whole number on configuration line {number}.')
         else:
             parts = optional.split('\t')
             if len(parts) > 2:
@@ -525,10 +528,26 @@ def running_in_docker():
     return os.path.exists('/.dockerenv') or os.path.exists('/run/.containerenv') or os.environ.get("IS_CONTAINERIZED") == "true"
 
 
+def split_zap_options(zap_options):
+    """Split the -z options as a shell would. An unbalanced quote is the user's mistake, not a fault."""
+    try:
+        return shlex.split(zap_options) if zap_options else []
+    except ValueError:
+        zap_errors.fail(zap_errors.USAGE, 'Option -z has a quote that is not closed.')
+
+
 def add_zap_options(params, zap_options):
-    if zap_options:
-        for zap_opt in shlex.split(zap_options):
-            params.append(zap_opt)
+    params.extend(split_zap_options(zap_options))
+
+
+def require_target_host(target):
+    """Fail unless the target URL names a host: "http:///x" has the scheme and no host."""
+    try:
+        host = urlsplit(target).hostname
+    except ValueError:
+        host = None
+    if not host:
+        zap_errors.fail(zap_errors.USAGE, "Target must name a host after 'http://' or 'https://'.")
 
 
 _packaged_api = ContextVar('packaged_api', default=None)

@@ -413,6 +413,105 @@ class AlertPrecisionUnitTest extends WithConfigsTest {
                 AlertPrecision.drop(privateAddress("<p>nothing here</p>", "10.9.9.9")), is(false));
     }
 
+    // Error details in time linear in the body
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "PHP Warning:  Undefined variable $cart in /var/www/html/cart.php on line 9",
+                "<b>Warning</b>:  Undefined variable $cart in <b>/var/www/html/cart.php</b> on line <b>9</b><br />",
+                "<b>Fatal error</b>:  Uncaught Error in <b>C:\\xampp\\htdocs\\shop\\cart.php</b> on line <b>17</b>",
+                "Notice: Undefined index: id in /srv/app/my in box/view.php on line 3",
+                "Deprecated:  in /a.php on line 1",
+                "Parse error:\nsyntax error, unexpected '}' in /var/www/html/a.php on line 12",
+                "<p>x</p><p>Warning: fopen(/etc/x): failed to open stream in /var/www/a.php on line 4</p><p>y</p>",
+                "{\"error\":\"Warning: Division by zero in \\/var\\/www\\/calc.php on line 7\"}"
+            })
+    void shouldFindPhpErrors(String body) {
+        assertThat(AlertPrecision.showsErrorDetail(body), is(true));
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                // No PHP error word, no file, no line number, or the parts on different lines.
+                "The item is in /var/www/html/cart.php on line 9",
+                "Warning: the order is on line 9 of the form",
+                "Warning: see the notes in the manual on line nine",
+                "Warning: something failed\nlook in /var/www/a.php on line 4",
+                "Warning: failed in <a href=x>/var/www/a.php</a> on line 4",
+                "Warnings in /var/www/a.php on line 4",
+                "Warning: in  on line 4",
+                "Warning: failed in  on line 4",
+                "Warning: failed in <b></b> on line 4"
+            })
+    void shouldNotTakeOtherTextForAPhpError(String body) {
+        assertThat(AlertPrecision.showsPhpError(body), is(false));
+    }
+
+    @Test
+    void shouldBoundTheFileAndMessageOfAPhpError() {
+        String start = "Warning: ";
+        String end = " on line 4";
+        assertThat(
+                AlertPrecision.showsPhpError(
+                        start + "m".repeat(690) + " in /" + "f".repeat(299) + end),
+                is(true));
+        assertThat(
+                AlertPrecision.showsPhpError(start + "m".repeat(701) + " in /a.php" + end),
+                is(false));
+        assertThat(
+                AlertPrecision.showsPhpError(start + "m in /" + "f".repeat(300) + end), is(false));
+    }
+
+    private static void assertChecksQuickly(String what, String body) {
+        boolean[] detail = new boolean[1];
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                java.time.Duration.ofSeconds(4),
+                () -> detail[0] = AlertPrecision.showsErrorDetail(body),
+                what);
+        assertThat(what, detail[0], is(false));
+    }
+
+    @Test
+    void shouldReadAHostileBodyInLinearTime() {
+        // Each took from seconds to a stack overflow with one megabyte, before the patterns
+        // were made linear: a site decides what a status 500 carries.
+        int mb = 1 << 20;
+        assertChecksQuickly(
+                "PHP words and \" in \" without a line",
+                "Warning: in in in in in in in in in in ".repeat(mb / 39));
+        assertChecksQuickly(
+                "PHP errors that end in markup",
+                "Warning: x in y in <z on line 1 ".repeat(mb / 32));
+        assertChecksQuickly("\" on line \" without a file", " on line 1".repeat(mb / 10));
+        assertChecksQuickly("a long dotted name after at", "at " + "a.".repeat(mb / 2));
+        assertChecksQuickly("a chain of java.", "java.".repeat(mb / 5));
+        assertChecksQuickly("a long path", "a/".repeat(3 * mb / 2));
+        assertChecksQuickly("a long word", "a".repeat(mb));
+        assertChecksQuickly("System. and a long name", "System." + "a.".repeat(mb / 2));
+        assertChecksQuickly("at and spaces", "at a b c /x:1 ".repeat(mb / 14));
+    }
+
+    @Test
+    void shouldKeepAnAlertWhenACheckOverflowsTheStack() throws Exception {
+        // A check that fails, by an exception or by a stack overflow, keeps the alert.
+        Alert alert =
+                new Alert(AlertPrecision.APPLICATION_ERROR) {
+                    @Override
+                    public String getEvidence() {
+                        throw new StackOverflowError();
+                    }
+                };
+        alert.setMessage(
+                message(
+                        "http://shop.example/cart",
+                        STATUS_500,
+                        "Content-Type: text/html\r\n",
+                        "x"));
+        assertThat(AlertPrecision.drop(alert), is(false));
+    }
+
     // SQL injection on an XPath error
 
     private static Alert sqlInjection(String status, String evidence, String body)

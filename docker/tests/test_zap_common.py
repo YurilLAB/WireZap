@@ -37,7 +37,10 @@ class TestZapCommon(unittest.TestCase):
         self.assertEqual({'10010': 'FAIL', '10011': 'IGNORE'}, config)
         self.assertEqual({'10010': 'Fix by Friday', '10011': ''}, messages)
         self.assertEqual(['10020', '10021'], sorted(scope))
-        for line in ('10010\tWARN', '10010\tSEVERE\t(x)', '10010\tWARN\t(x)\ty\tz', 'x\tOUTOFSCOPE\t('):
+        # A rule level names one rule: a list or a name matched nothing and was ignored without a word.
+        for line in ('10010\tWARN', '10010\tSEVERE\t(x)', '10010\tWARN\t(x)\ty\tz', 'x\tOUTOFSCOPE\t(',
+                     '10010,10011\tIGNORE\t(two rules)', 'cookies\tWARN\t(x)', ' 10010\tWARN\t(x)',
+                     '-1\tWARN\t(x)', '\tWARN\t(x)'):
             with self.subTest(line=line), self.assertRaises(zap_common.RuleConfigError):
                 zap_common.load_config([line], {}, {}, {})
 

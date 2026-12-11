@@ -5,6 +5,7 @@ import errno
 import io
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import struct
@@ -253,6 +254,28 @@ class RecipientExportTest(unittest.TestCase):
         self.assertEqual(result.stdout, b"")
         self.assertNotIn(CANARY.encode(), result.stderr)
         self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_every_reason_a_comparison_can_give_may_be_shared(self):
+        from tools.wirezap import comparison as comparison_module
+        from tools.wirezap.comparison import compare_assessments
+        from tools.wirezap.sharing import _PUBLIC_LIMITS, comparison_document
+
+        # The reasons the comparison's source names, with its two sides filled in.
+        source = Path(comparison_module.__file__).read_text(encoding="utf-8")
+        suffixes = "changed|unknown|missing|reused|incomplete|inconclusive|coverage_from_copies"
+        named = set()
+        for literal in re.findall(r'"((?:\{side\}|[a-z])[a-z_]*_(?:' + suffixes + r'))"', source):
+            for side in ("before", "after") if "{side}" in literal else ("",):
+                named.add(literal.replace("{side}", side))
+        self.assertIn("before_coverage_from_copies", named)
+        self.assertGreater(len(named), 15)
+        self.assertEqual(set(), named - _PUBLIC_LIMITS)
+
+        comparison = compare_assessments(private_record(), private_record(run="next"))
+        comparison["comparison_limits"] += ["before_coverage_from_copies", "after_coverage_from_copies"]
+        shared = comparison_document(comparison)["comparison_limits"]
+        self.assertIn("before_coverage_from_copies", shared)
+        self.assertIn("after_coverage_from_copies", shared)
 
     def test_future_comparison_reason_cannot_be_copied_into_a_recipient_document(self):
         from tools.wirezap.comparison import compare_assessments

@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -169,14 +170,32 @@ public final class FormFiller {
     private static final Pattern CONFIRM_PREFIX =
             Pattern.compile("(?i)^(confirm|repeat|verify|retype)[-_.]*(.+)$");
 
+    /** Field types whose value the user does not type: they have no confirm field. */
+    private static final Set<String> NOT_TYPED =
+            Set.of(
+                    "hidden",
+                    "checkbox",
+                    "radio",
+                    "select",
+                    "file",
+                    "submit",
+                    "button",
+                    "image",
+                    "reset");
+
     /**
      * A confirm field (email_confirm, confirmEmail, password2, repeat_email ...) of the same type
-     * as an earlier field it names gets that field's value: forms refuse differing pairs.
+     * as an earlier field it names gets that field's value: forms refuse differing pairs. Only
+     * fields a user types into are paired.
      */
     static void confirmFields(FormModel form, List<CanonicalUrl.Param> params) {
         List<FormModel.Field> fields = form.getFields();
         for (int i = 1; i < fields.size(); i++) {
             FormModel.Field f = fields.get(i);
+            if (NOT_TYPED.contains(f.type())) {
+                // __VIEWSTATE2, id2, agree2: served values and choices, not a repeated entry.
+                continue;
+            }
             String stem = confirmStem(f.name());
             if (stem == null || stem.isEmpty()) {
                 continue;
@@ -278,28 +297,32 @@ public final class FormFiller {
                 (f.name() + " " + attr(f, "id") + " " + attr(f, "placeholder"))
                         .toLowerCase(Locale.ROOT);
         int n = 1000 + random.nextInt(9000);
+        // The value a field was served with is sent back on the first attempt, as a user who
+        // changes nothing sends it: a profile form must not replace the account's address.
+        boolean served = attempt == 0 && !f.value().isEmpty();
         switch (type) {
             case "email":
-                return constrain(f, "wz" + n + "@example.com");
+                return constrain(f, served ? f.value() : "wz" + n + "@example.com");
             case "url":
-                return constrain(f, "https://example.com/");
+                return constrain(f, served ? f.value() : "https://example.com/");
             case "tel":
-                return constrain(f, "555" + (1000000 + random.nextInt(8999999)));
+                String generated = "555" + (1000000 + random.nextInt(8999999));
+                return constrain(f, served ? f.value() : generated);
             case "number":
             case "range":
-                return number(f, attempt);
+                return served && inRange(f, f.value()) ? f.value() : number(f, attempt);
             case "date":
-                return bounded(f, "2026-01-15");
+                return served(f, served, SERVED_DATE, "2026-01-15");
             case "datetime-local":
-                return bounded(f, "2026-01-15T12:00");
+                return served(f, served, SERVED_DATE_TIME, "2026-01-15T12:00");
             case "time":
-                return bounded(f, "12:00");
+                return served(f, served, SERVED_TIME, "12:00");
             case "month":
-                return bounded(f, "2026-01");
+                return served(f, served, SERVED_MONTH, "2026-01");
             case "week":
-                return bounded(f, "2026-W03");
+                return served(f, served, SERVED_WEEK, "2026-W03");
             case "color":
-                return "#336699";
+                return served && SERVED_COLOR.matcher(f.value()).matches() ? f.value() : "#336699";
             default:
                 break;
         }
@@ -335,6 +358,43 @@ public final class FormFiller {
             candidate = (attempt == 0 ? "wirezap" : "zap") + n;
         }
         return constrain(f, candidate);
+    }
+
+    private static final Pattern SERVED_DATE = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
+    private static final Pattern SERVED_TIME =
+            Pattern.compile("\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,3})?)?");
+    private static final Pattern SERVED_DATE_TIME =
+            Pattern.compile("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,3})?)?");
+    private static final Pattern SERVED_MONTH = Pattern.compile("\\d{4}-\\d{2}");
+    private static final Pattern SERVED_WEEK = Pattern.compile("\\d{4}-W\\d{2}");
+    private static final Pattern SERVED_COLOR = Pattern.compile("#[0-9a-fA-F]{6}");
+
+    /**
+     * The value the field was served with, if it has the field type's format and lies within its
+     * {@code min} and {@code max} (a browser sends no other); else the preferred value, bounded.
+     */
+    private static String served(
+            FormModel.Field f, boolean served, Pattern format, String preferred) {
+        if (served && format.matcher(f.value()).matches()) {
+            String min = attr(f, "min");
+            String max = attr(f, "max");
+            if ((min.isEmpty() || f.value().compareTo(min) >= 0)
+                    && (max.isEmpty() || f.value().compareTo(max) <= 0)) {
+                return f.value();
+            }
+        }
+        return bounded(f, preferred);
+    }
+
+    /** Whether the value is a number within the field's {@code min} and {@code max}. */
+    private static boolean inRange(FormModel.Field f, String value) {
+        BigDecimal d = decimal(value);
+        if (d == null) {
+            return false;
+        }
+        BigDecimal min = decimal(attr(f, "min"));
+        BigDecimal max = decimal(attr(f, "max"));
+        return (min == null || d.compareTo(min) >= 0) && (max == null || d.compareTo(max) <= 0);
     }
 
     private static String number(FormModel.Field f, int attempt) {

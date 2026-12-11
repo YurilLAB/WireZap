@@ -66,7 +66,13 @@ final class ReportSensitiveText {
 
     // A name starts a word, or follows a JSON-escaped line break inside an HTTP message.
     private static final String AFTER_ESCAPE = "(?<=\\\\[rnt])";
-    private static final String ASSIGN = "[\"']?[ \\t]{0,4}+[:=][ \\t]{0,4}+[\"']?";
+    // A quote may be JSON-escaped, as in a request body a JSON report holds: {\"password\":\"x\"}.
+    private static final String ASSIGN =
+            "(?:\\\\?[\"'])?[ \\t]{0,4}+[:=][ \\t]{0,4}+(?:\\\\?[\"'])?";
+
+    // The start of a word, or of a camelCase word inside a name: newPassword, dbPassword.
+    private static final String NAME_START =
+            "(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z]))|" + AFTER_ESCAPE + ")";
 
     // Each pattern starts with a literal keyword, so a search runs in linear time.
     private static final Pattern HEADER =
@@ -79,9 +85,10 @@ final class ReportSensitiveText {
             Pattern.compile("(?i)(?:\\b|" + AFTER_ESCAPE + ")(?:bearer|basic)[ \\t]{1,4}+");
     private static final Pattern SECRET =
             Pattern.compile(
-                    "(?i)(?:(?<![A-Za-z0-9])|"
-                            + AFTER_ESCAPE
-                            + ")(?:password|passwd|pwd|passphrase|secret|client[_-]?secret"
+                    "(?i)"
+                            + NAME_START
+                            + "(?:password|passwd|pwd|passphrase|secret|client[_-]?secret"
+                            + "|secret[_-]?key(?:[_-]?base)?"
                             + "|api[_-]?key|apikey|access[_-]?key|access[_-]?token|refresh[_-]?token"
                             + "|auth[_-]?token|id[_-]?token|token|session[_-]?id|sessionid"
                             + "|jsessionid|phpsessid|private[_-]?key)"
@@ -153,6 +160,15 @@ final class ReportSensitiveText {
                     start++;
                 }
             }
+            if (start < finding.end()
+                    && finding.kind() == Kind.COOKIE
+                    && containsMarker(markers, start, finding.end())) {
+                // One cookie of the header was redacted: the others are still to review.
+                if (cookiesAroundMarkers(text, markers, start, finding.end(), result)) {
+                    coveredEnd = finding.end();
+                }
+                continue;
+            }
             if (start >= finding.end()
                     || containsMarker(markers, start, finding.end())
                     || (start > finding.start() && !hasLetterOrDigit(text, start, finding.end()))) {
@@ -186,6 +202,57 @@ final class ReportSensitiveText {
         return next < markers.length && markers[next] + MARKER.length() <= end;
     }
 
+    /**
+     * Adds what a Cookie header's value holds besides its redaction markers: each run between them,
+     * without the separators around it and without the name of a redacted value ({@code sid=}
+     * before a marker).
+     *
+     * @return whether a finding was added.
+     */
+    private static boolean cookiesAroundMarkers(
+            String text, int[] markers, int start, int end, List<Finding> result) {
+        boolean added = false;
+        int from = start;
+        int index = Arrays.binarySearch(markers, start);
+        for (int i = index >= 0 ? index : -index - 1; i < markers.length; i++) {
+            if (markers[i] + MARKER.length() > end) {
+                break;
+            }
+            added |= cookiesBetween(text, from, markers[i], result);
+            from = markers[i] + MARKER.length();
+        }
+        return cookiesBetween(text, from, end, result) || added;
+    }
+
+    private static boolean cookiesBetween(String text, int start, int end, List<Finding> result) {
+        int s = start;
+        while (s < end && isCookieSeparator(text.charAt(s))) {
+            s++;
+        }
+        int e = end;
+        while (e > s && isCookieSeparator(text.charAt(e - 1))) {
+            e--;
+        }
+        if (e > s && text.charAt(e - 1) == '=') {
+            // The name of the cookie whose value was redacted.
+            while (e > s && text.charAt(e - 1) != ';') {
+                e--;
+            }
+            while (e > s && isCookieSeparator(text.charAt(e - 1))) {
+                e--;
+            }
+        }
+        if (e <= s || !hasLetterOrDigit(text, s, e)) {
+            return false;
+        }
+        result.add(new Finding(s, e, Kind.COOKIE));
+        return true;
+    }
+
+    private static boolean isCookieSeparator(char c) {
+        return c == ';' || c == ',' || Character.isWhitespace(c);
+    }
+
     private static boolean hasLetterOrDigit(String text, int start, int end) {
         for (int i = start; i < end; ) {
             int point = text.codePointAt(i);
@@ -210,14 +277,97 @@ final class ReportSensitiveText {
                 footer = text.indexOf("-----END ", footer + 1);
             }
             int end = headerEnd;
-            if (footer >= 0
-                    && label.endsWith("PRIVATE KEY")
-                    && text.startsWith(label + "-----", footer + 9)) {
+            // "RSA PRIVATE KEY", "PRIVATE KEY", and OpenPGP's "PGP PRIVATE KEY BLOCK".
+            boolean privateKey = label.length() <= MAX_KEY_LABEL && label.contains("PRIVATE KEY");
+            if (footer >= 0 && privateKey && text.startsWith(label + "-----", footer + 9)) {
                 end = footer + 9 + label.length() + 5;
                 found.add(new Finding(start, end, Kind.PRIVATE_KEY));
+            } else if (privateKey) {
+                // No footer: evidence cut short still shows the start of the key.
+                int cut = keyMaterialEnd(text, headerEnd + 5);
+                if (cut > headerEnd + 5) {
+                    end = cut;
+                    found.add(new Finding(start, end, Kind.PRIVATE_KEY));
+                }
             }
             start = text.indexOf("-----BEGIN ", end);
         }
+    }
+
+    private static final int MAX_KEY_LABEL = 64;
+    private static final int MAX_KEY_WITHOUT_FOOTER = 16384;
+    private static final int MIN_KEY_MATERIAL = 16;
+
+    /**
+     * The end of the key material that follows a private key's header when its footer is missing:
+     * the lines of Base64 (and the armor headers before them, such as {@code Proc-Type:}), up to
+     * the first line that is neither, of which a Base64 start still counts (a line cut short). Line
+     * breaks may be JSON-escaped.
+     *
+     * @return the end, or {@code from} if fewer than {@value #MIN_KEY_MATERIAL} characters of
+     *     Base64 follow.
+     */
+    private static int keyMaterialEnd(String text, int from) {
+        int limit = Math.min(text.length(), from + MAX_KEY_WITHOUT_FOOTER);
+        int end = from;
+        int material = 0;
+        int i = from;
+        while (i < limit) {
+            // The line break before the line.
+            int line = i;
+            while (line < limit && (text.charAt(line) == '\n' || text.charAt(line) == '\r')) {
+                line++;
+            }
+            while (line + 1 < limit
+                    && text.charAt(line) == '\\'
+                    && (text.charAt(line + 1) == 'n' || text.charAt(line + 1) == 'r')) {
+                line += 2;
+            }
+            if (line == i && i > from) {
+                break;
+            }
+            int lineEnd = line;
+            while (lineEnd < limit && !isLineEnd(text, lineEnd)) {
+                lineEnd++;
+            }
+            int base64 = line;
+            while (base64 < lineEnd && isBase64Char(text.charAt(base64))) {
+                base64++;
+            }
+            if (base64 == lineEnd && lineEnd > line) {
+                material += lineEnd - line;
+                end = lineEnd;
+            } else if (material == 0 && isArmorHeader(text, line, lineEnd)) {
+                end = lineEnd;
+            } else if (lineEnd == line && lineEnd < limit) {
+                // A blank line, as after the armor headers.
+            } else {
+                // Not key material: its Base64 start, if any, is a line cut short.
+                if (base64 - line >= 8) {
+                    material += base64 - line;
+                    end = base64;
+                }
+                break;
+            }
+            if (lineEnd <= i) {
+                break;
+            }
+            i = lineEnd;
+        }
+        return material >= MIN_KEY_MATERIAL ? end : from;
+    }
+
+    private static boolean isBase64Char(char c) {
+        return isAsciiLetterOrDigit(c) || c == '+' || c == '/' || c == '=';
+    }
+
+    /** "Proc-Type: 4,ENCRYPTED", "Version: GnuPG v2": a name, a colon and a blank. */
+    private static boolean isArmorHeader(String text, int start, int end) {
+        int i = start;
+        while (i < end && (isAsciiLetterOrDigit(text.charAt(i)) || text.charAt(i) == '-')) {
+            i++;
+        }
+        return i > start && i + 1 < end && text.charAt(i) == ':' && text.charAt(i + 1) == ' ';
     }
 
     /** The rest of an Authorization or Cookie header line, or of its JSON-escaped form. */
@@ -232,6 +382,10 @@ final class ReportSensitiveText {
                     && !isLineEnd(text, end)
                     && text.charAt(end) != '"') {
                 end++;
+            }
+            if (end > start && end < text.length() && text.charAt(end - 1) == '\\') {
+                // The backslash of the JSON-escaped quote that ends the value.
+                end--;
             }
             end = trimEnd(text, start, end);
             if (end > start) {
@@ -270,6 +424,10 @@ final class ReportSensitiveText {
                 lower += Character.isLowerCase(c) ? 1 : 0;
                 end++;
             }
+            if (kind == Kind.SECRET) {
+                // A quoted secret may have spaces: all of it, to its closing quote.
+                end = Math.max(end, quotedValueEnd(text, start));
+            }
             end = trimEnd(text, start, end);
             if (text.startsWith(MARKER, start)) {
                 from = Math.max(start + MARKER.length(), matcher.end());
@@ -286,6 +444,34 @@ final class ReportSensitiveText {
             }
             from = Math.max(end, matcher.end());
         }
+    }
+
+    /**
+     * The end of a value that starts right after a quote: the matching quote on the same line (the
+     * backslash of a JSON-escaped one is left out), or {@code start} when the value is not quoted
+     * or its quote does not close.
+     */
+    private static int quotedValueEnd(String text, int start) {
+        if (start == 0 || start >= text.length()) {
+            return start;
+        }
+        char quote = text.charAt(start - 1);
+        if (quote != '"' && quote != '\'') {
+            return start;
+        }
+        boolean escaped = start >= 2 && text.charAt(start - 2) == '\\';
+        for (int end = start; end < text.length() && end - start < MAX_VALUE; end++) {
+            if (text.charAt(end) == quote) {
+                if (escaped && end > start && text.charAt(end - 1) == '\\') {
+                    return end - 1;
+                }
+                return escaped ? start : end;
+            }
+            if (isLineEnd(text, end)) {
+                return start;
+            }
+        }
+        return start;
     }
 
     private static boolean credentialChar(char c) {

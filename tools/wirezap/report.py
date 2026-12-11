@@ -65,7 +65,8 @@ def coverage_counts(coverage):
 
 
 def validate_rule_id(value):
-    return _number(value, "rule_id", minimum=1)
+    # ZAP's rule IDs start at 0 (Directory Browsing).
+    return _number(value, "rule_id", minimum=0)
 
 
 def validate_severity(value):

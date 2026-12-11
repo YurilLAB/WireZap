@@ -2,10 +2,24 @@
 
 import os
 from pathlib import Path
+import pwd
 import re
 import stat
 import sys
 from zipfile import ZipFile
+
+
+def java_user_home():
+    """The home directory Java gives ZAP: the account's own, whatever HOME says.
+
+    The images set HOME=/home/zap/ for every user, so as root (docker run --user root) HOME names the
+    zap user's home while ZAP keeps its profile under /root.
+    """
+    try:
+        home = pwd.getpwuid(os.geteuid()).pw_dir
+    except KeyError:
+        home = ''
+    return Path(home) if home and home != '/' else Path.home()
 
 
 def protect_profile_config(args, install=Path('/zap')):
@@ -13,7 +27,7 @@ def protect_profile_config(args, install=Path('/zap')):
     if directories:
         profile = install / directories[-1]
     else:
-        home = Path.home()
+        home = java_user_home()
         # Match Constant.getDefaultHomeDirectory(true) for packaged Linux ZAP.
         daily = '-dev' in args
         if not daily:
@@ -36,7 +50,8 @@ def protect_profile_config(args, install=Path('/zap')):
     try:
         owner = os.geteuid()
         info = os.fstat(directory)
-        if info.st_uid != owner or info.st_mode & 0o022:
+        # Root may use a profile the image created for another account: it can change it anyway.
+        if (owner != 0 and info.st_uid != owner) or info.st_mode & 0o022:
             raise OSError('The ZAP profile must be owned by this user and writable only by its owner.')
         try:
             descriptor = os.open('config.xml', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
@@ -44,7 +59,7 @@ def protect_profile_config(args, install=Path('/zap')):
             return
         try:
             info = os.fstat(descriptor)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_nlink != 1:
+            if not stat.S_ISREG(info.st_mode) or (owner != 0 and info.st_uid != owner) or info.st_nlink != 1:
                 raise OSError('The ZAP profile config must be an owned, regular, singly linked file.')
             if info.st_mode & 0o077:
                 os.fchmod(descriptor, stat.S_IMODE(info.st_mode) & ~0o077)

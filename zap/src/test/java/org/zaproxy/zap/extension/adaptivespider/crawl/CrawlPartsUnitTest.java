@@ -164,7 +164,22 @@ class CrawlPartsUnitTest {
         "/blog/installation-guide, Installation guide, READ",
         "/news/1?nonce=abc, Story 1, READ",
         "/x?action=view, '', READ",
-        "/banner?do=bannerads, '', READ"
+        "/banner?do=bannerads, '', READ",
+        // Percent-encoded separators and letters: the server decodes them before it acts.
+        "/app/Sign%20Out.aspx, '', END_SESSION",
+        "/index.php?cmd=Log%20Off, '', END_SESSION",
+        "/x?action=log%20out, '', END_SESSION",
+        "/x?action=close%20account, '', DESTRUCTIVE",
+        "/artikel/l%C3%B6schen/5, '', DESTRUCTIVE",
+        "/app/Sign%2520Out.aspx, '', END_SESSION",
+        "/docs/100%25-cotton, Care guide, READ",
+        "/files/report%20final.pdf, Report, READ",
+        // A word that only starts with "cart" is not a cart: deleting it is not a cart change.
+        "/cartoons/42/delete, Delete, DESTRUCTIVE",
+        "/cartridges/7/remove, Remove, DESTRUCTIVE",
+        "/cart-items/3/remove, Remove, CHANGE",
+        "/cartitem/3/remove, Remove, CHANGE",
+        "/minicart/remove/3, Remove, CHANGE"
     })
     void classifiesLinks(String path, String text, String expected) throws Exception {
         CanonicalUrl u = canon.canonicalize("http://e.test" + path);
@@ -325,6 +340,52 @@ class CrawlPartsUnitTest {
     }
 
     @Test
+    void aNewsletterBoxOrAnAddFieldDoesNotMakeACheckoutAnOrdinaryChange() throws Exception {
+        // A checkout step with a newsletter opt-in still commits the order.
+        assertThat(
+                formClass(
+                        "/checkout",
+                        new FormModel.Submit("", "", "Confirm", ""),
+                        input("checkbox", "newsletter", "1"),
+                        input("text", "qty", "")),
+                is(RiskClass.PAYMENT));
+        assertThat(
+                formClass(
+                        "/payment/process",
+                        new FormModel.Submit("", "", "Continue", ""),
+                        input("hidden", "newsletter", "0")),
+                is(RiskClass.PAYMENT));
+        // Subscribing on a page that also pays is a payment.
+        assertThat(
+                formClass(
+                        "/checkout/subscribe",
+                        new FormModel.Submit("", "", "Subscribe", ""),
+                        input("hidden", "newsletter", "1")),
+                is(RiskClass.PAYMENT));
+        // "add" as the name of some field, with a cart id carried along, is not adding to a cart.
+        assertThat(
+                formClass(
+                        "/checkout/confirm",
+                        new FormModel.Submit("", "", "Continue", ""),
+                        input("hidden", "add", "1"),
+                        input("hidden", "cart_id", "77")),
+                is(RiskClass.PAYMENT));
+        // Controls: the newsletter form and the add-to-cart form stay ordinary changes.
+        assertThat(
+                formClass(
+                        "/newsletter/subscribe",
+                        new FormModel.Submit("", "", "Subscribe", ""),
+                        input("email", "email", "")),
+                is(RiskClass.CHANGE));
+        assertThat(
+                formClass(
+                        "/checkout/cart/add",
+                        new FormModel.Submit("", "", "Add to cart", ""),
+                        input("hidden", "product", "5")),
+                is(RiskClass.CHANGE));
+    }
+
+    @Test
     void aReadOnlyCrawlRefusesGetsThatCarryAnAntiCsrfToken() throws Exception {
         RiskClassifier readOnly =
                 new RiskClassifier(ActionPolicy.of(ActionPolicy.Mode.READ_ONLY, List.of()));
@@ -427,7 +488,259 @@ class CrawlPartsUnitTest {
         assertThat(retry, not(equalTo(v)));
     }
 
+    private static Map<String, String> filled(FormModel form, int attempt) {
+        return new FormFiller()
+                .fill(form, null, 1L, attempt).stream()
+                        .collect(
+                                Collectors.toMap(
+                                        CanonicalUrl.Param::name, CanonicalUrl.Param::value));
+    }
+
+    @Test
+    void keepsTheValuesAFormWasServedWithInTypedFields() {
+        // A profile form: sending it back must not replace the account's address and number.
+        FormModel form =
+                new FormModel(
+                        "post",
+                        "/settings/profile",
+                        "",
+                        "",
+                        "",
+                        List.of(
+                                input("email", "email", "me@real.example"),
+                                input("tel", "phone", "+61 7 4000 0000"),
+                                input("url", "site", "https://real.example/me"),
+                                input("number", "seats", "4"),
+                                input("date", "born", "1990-05-17"),
+                                input("time", "at", "09:30"),
+                                input("color", "tint", "#aabbcc"),
+                                input("email", "backup", "")),
+                        List.of());
+        Map<String, String> v = filled(form, 0);
+        assertThat(v.get("email"), is("me@real.example"));
+        assertThat(v.get("phone"), is("+61 7 4000 0000"));
+        assertThat(v.get("site"), is("https://real.example/me"));
+        assertThat(v.get("seats"), is("4"));
+        assertThat(v.get("born"), is("1990-05-17"));
+        assertThat(v.get("at"), is("09:30"));
+        assertThat(v.get("tint"), is("#aabbcc"));
+        // An empty field is still filled, and a retry still tries other values.
+        assertThat(v.get("backup").endsWith("@example.com"), is(true));
+        assertThat(filled(form, 1).get("email").endsWith("@example.com"), is(true));
+    }
+
+    @Test
+    void keepsAServedNumberOnlyInsideItsRange() {
+        Map<String, String> range = new java.util.HashMap<>();
+        range.put("min", "10");
+        range.put("max", "20");
+        FormModel form =
+                new FormModel(
+                        "post",
+                        "/f",
+                        "",
+                        "",
+                        "",
+                        List.of(
+                                new FormModel.Field(
+                                        "input", "number", "in", "15", false, false, range,
+                                        List.of()),
+                                new FormModel.Field(
+                                        "input", "number", "out", "99", false, false, range,
+                                        List.of()),
+                                new FormModel.Field(
+                                        "input", "number", "junk", "abc", false, false, range,
+                                        List.of())),
+                        List.of());
+        Map<String, String> v = filled(form, 0);
+        assertThat(v.get("in"), is("15"));
+        assertThat(v.get("out"), is("10"));
+        assertThat(v.get("junk"), is("10"));
+    }
+
+    @Test
+    void confirmFieldsPairOnlyFieldsAUserTypes() {
+        // __VIEWSTATE2, id2, page_check: served values that only look like confirm fields.
+        FormModel form =
+                new FormModel(
+                        "post",
+                        "/f",
+                        "",
+                        "",
+                        "",
+                        List.of(
+                                input("hidden", "__VIEWSTATE", "first"),
+                                input("hidden", "__VIEWSTATE2", "second"),
+                                input("hidden", "id", "7"),
+                                input("hidden", "id2", "9"),
+                                new FormModel.Field(
+                                        "input",
+                                        "checkbox",
+                                        "agree",
+                                        "yes",
+                                        false,
+                                        true,
+                                        Map.of(),
+                                        List.of()),
+                                new FormModel.Field(
+                                        "input",
+                                        "checkbox",
+                                        "agree2",
+                                        "also",
+                                        false,
+                                        true,
+                                        Map.of(),
+                                        List.of()),
+                                input("email", "email", ""),
+                                input("email", "email_confirm", "")),
+                        List.of());
+        Map<String, String> v = filled(form, 0);
+        assertThat(v.get("__VIEWSTATE"), is("first"));
+        assertThat(v.get("__VIEWSTATE2"), is("second"));
+        assertThat(v.get("id"), is("7"));
+        assertThat(v.get("id2"), is("9"));
+        assertThat(v.get("agree2"), is("also"));
+        // Control: a typed confirm field still repeats its partner.
+        assertThat(v.get("email_confirm"), is(v.get("email")));
+    }
+
     // ---------------------------------------------------------------- JavaScript and others
+
+    private List<String> endpoints(String js) throws Exception {
+        List<String> found = new ArrayList<>();
+        JsExtractor.extract(
+                canon.canonicalize("http://e.test/app.js"),
+                js,
+                new DiscoverySource.Sink() {
+                    @Override
+                    public void link(
+                            CanonicalUrl base,
+                            String reference,
+                            String source,
+                            String text,
+                            String labels) {
+                        found.add("GET " + reference);
+                    }
+
+                    @Override
+                    public void form(CanonicalUrl base, FormModel form, String source) {}
+
+                    @Override
+                    public void note(
+                            CanonicalUrl base,
+                            String reference,
+                            String method,
+                            String source,
+                            String reason) {
+                        found.add("NOTE " + method + " " + reference);
+                    }
+                });
+        return found;
+    }
+
+    @Test
+    void readsTheMethodACallNamesAfterItsAddress() throws Exception {
+        assertThat(
+                endpoints(
+                        "fetch('/api/a', {method: 'DELETE'});"
+                                + " fetch(\"/api/b\", {\n  headers: h,\n  method: \"post\", body: b});"
+                                + " $.ajax('/api/c', {type: 'POST', data: d});"
+                                + " $.ajax('/api/d', {method: 'PUT'});"
+                                + " axios('/api/e', {method: 'patch'});"
+                                + " axios.request('/api/f', {method: 'delete'});"
+                                + " fetch('/api/g', {method: `POST`});"),
+                contains(
+                        "NOTE DELETE /api/a",
+                        "NOTE POST /api/b",
+                        "NOTE POST /api/c",
+                        "NOTE PUT /api/d",
+                        "NOTE PATCH /api/e",
+                        "NOTE DELETE /api/f",
+                        "NOTE POST /api/g"));
+    }
+
+    @Test
+    void readsTheMethodOfASettingsObjectThatHoldsTheAddress() throws Exception {
+        assertThat(
+                endpoints(
+                        "$.ajax({url: '/api/a', type: 'POST', data: d});"
+                                + " $.ajax({type: \"DELETE\", url: \"/api/b\"});"
+                                + " axios({method: 'put', url: '/api/c'});"
+                                + " $.ajax({url: '/api/d', dataType: 'json'});"
+                                + " $.ajax({url: '/api/e', type: verb});"
+                                + " var cfg = {url: '/api/f', type: 'rss'};"
+                                + " load({url: '/api/g', success: function (r) { go({method: 'POST'}); }});"
+                                + " var imageUrl = '/api/h'; var o = {baseurl: '/api/i', method: 'POST'};"),
+                contains(
+                        "NOTE POST /api/a",
+                        "NOTE DELETE /api/b",
+                        "NOTE PUT /api/c",
+                        "GET /api/d",
+                        "NOTE UNKNOWN /api/e",
+                        "GET /api/f",
+                        "GET /api/g",
+                        "GET /api/h",
+                        "GET /api/i"));
+    }
+
+    @Test
+    void doesNotCallAnAddressItCannotTellTheMethodOf() throws Exception {
+        // The options are a variable, or the method is: the request may change something.
+        assertThat(
+                endpoints(
+                        "fetch('/api/a', opts); fetch('/api/b', {method: verb});"
+                                + " $.ajax('/api/c', settings); axios('/api/d', {method});"
+                                + " fetch('/api/e', {...defaults, body: b});"),
+                contains(
+                        "NOTE UNKNOWN /api/a",
+                        "NOTE UNKNOWN /api/b",
+                        "NOTE UNKNOWN /api/c",
+                        "NOTE UNKNOWN /api/d",
+                        "NOTE UNKNOWN /api/e"));
+    }
+
+    @Test
+    void stillReadsCallsThatOnlyRead() throws Exception {
+        // No options, options without a method, an explicit GET, and a method named elsewhere.
+        assertThat(
+                endpoints(
+                        "fetch('/api/a'); fetch('/api/b', {credentials: 'same-origin'});"
+                                + " fetch('/api/c', {method: 'GET', headers: {'X-A': '1'}});"
+                                + " $.ajax('/api/d', {dataType: 'json'});"
+                                + " $.ajax('/api/e', {type: 'get'});"
+                                + " fetch('/api/f').then(r => save({method: 'POST'}));"
+                                + " axios('/api/g', {params: {method: 'x'}, timeout: 5});"
+                                + " fetch('/api/h', {\n});"
+                                // A method named deeper in the options, or by a key that is not
+                                // this call's, is not the call's method.
+                                + " axios('/api/j', {params: {method: 'POST'}, timeout: 5});"
+                                + " fetch('/api/k', {headers: {'method': 'DELETE'}});"
+                                + " fetch('/api/l', {type: 'POST'});"
+                                + " fetch('/api/m', {headers: {a: 1, method: 'DELETE'}});"),
+                contains(
+                        "GET /api/a",
+                        "GET /api/b",
+                        "GET /api/c",
+                        "GET /api/d",
+                        "GET /api/e",
+                        "GET /api/f",
+                        "GET /api/g",
+                        "GET /api/h",
+                        "GET /api/j",
+                        "GET /api/k",
+                        "GET /api/l",
+                        "GET /api/m"));
+    }
+
+    @Test
+    void boundsTheLookAheadOnAHugeOptionsObject() throws Exception {
+        // An options object that never closes within the window: the method cannot be told.
+        String js =
+                "fetch('/api/a', {headers: {"
+                        + "'X-A': '1', ".repeat(5000)
+                        + "}, method: 'POST'});";
+        assertThat(endpoints(js).get(0), is("NOTE UNKNOWN /api/a"));
+    }
 
     @Test
     void findsEndpointsWhereTheyAreUsed() throws Exception {

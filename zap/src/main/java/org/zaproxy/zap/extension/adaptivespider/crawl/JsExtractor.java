@@ -28,7 +28,9 @@ import java.util.regex.Pattern;
 /**
  * Finds endpoints in JavaScript where they are used (fetch, axios, jQuery, XMLHttpRequest.open,
  * location assignments, window.open) and path-like string literals. Template literals with
- * substitutions are skipped. Source maps are fetched (if in scope). Non-GET calls are listed.
+ * substitutions are skipped. Source maps are fetched (if in scope). Non-GET calls are listed, and
+ * so are calls whose method cannot be told: {@code fetch(url, {method: 'DELETE'})}, {@code
+ * $.ajax({url: ..., type: 'POST'})} and {@code fetch(url, options)} are not links to follow.
  *
  * <p>String literals are found by a linear hand scanner (no regex over the whole script, so a long
  * or hostile literal cannot overflow the stack); the patterns only ever see a short context window
@@ -43,6 +45,26 @@ final class JsExtractor {
                     "(?:\\bfetch|\\baxios(?:\\.(get|head|options|delete|post|put|patch|request))?"
                             + "|\\$\\.(get|getJSON|post|ajax)|\\bwindow\\.open"
                             + "|\\blocation\\.(?:assign|replace))\\s*+\\(\\s*+$");
+
+    /** Calls that name their method in the options after the address, if they name one. */
+    private static final Pattern OPTIONS_CALL =
+            Pattern.compile("(?:\\bfetch|\\baxios(?:\\.request)?|\\$\\.ajax)\\s*+\\(\\s*+$");
+
+    private static final Pattern AJAX_CALL = Pattern.compile("\\$\\.ajax\\s*+\\(\\s*+$");
+
+    /** The address as a property of a settings object: {@code {url: '/x', type: 'POST'}}. */
+    private static final Pattern URL_KEY =
+            Pattern.compile("(?:^|[{,\\s])['\"]?url['\"]?\\s*+:\\s*+$");
+
+    /** How far an options or settings object is read for its method. */
+    static final int OPTIONS_WINDOW = 600;
+
+    /** The method of a call that names one where the script cannot be read. */
+    static final String UNKNOWN = "UNKNOWN";
+
+    private static final Set<String> METHODS =
+            Set.of("GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE");
+
     private static final Pattern XHR_CONTEXT =
             Pattern.compile("\\.open\\s*+\\(\\s*+['\"]([A-Za-z]++)['\"]\\s*+,\\s*+$");
     private static final Pattern ASSIGN_CONTEXT =
@@ -132,7 +154,7 @@ final class JsExtractor {
                 }
                 // '/api/v1/exhibits/' + id: only the start of an address the script completes.
                 boolean prefix = k < n && js.charAt(k) == '+';
-                literal(base, value, context, c == '`', prefix, sink, seen);
+                literal(base, value, context, c == '`', prefix, js, i, k, sink, seen);
             }
             i = Math.min(n, endOfContent + 1);
         }
@@ -145,6 +167,9 @@ final class JsExtractor {
             String context,
             boolean template,
             boolean prefix,
+            String js,
+            int start,
+            int after,
             DiscoverySource.Sink sink,
             Set<String> seen) {
         if (template && value.contains("${")) {
@@ -160,14 +185,12 @@ final class JsExtractor {
         if (m.find()) {
             String method = m.group(1) != null ? m.group(1) : m.group(2);
             String up = method == null ? "GET" : method.toUpperCase(Locale.ROOT);
-            boolean read =
-                    "GET".equals(up)
-                            || "GETJSON".equals(up)
-                            || "HEAD".equals(up)
-                            || "OPTIONS".equals(up)
-                            || "AJAX".equals(up)
-                            || "REQUEST".equals(up);
-            report(base, value, read ? "GET" : up, sink, seen);
+            if (OPTIONS_CALL.matcher(context).find()) {
+                // fetch, axios and $.ajax read unless the options after the address say otherwise.
+                String named = argumentMethod(js, after, AJAX_CALL.matcher(context).find());
+                up = named == null ? "GET" : named;
+            }
+            report(base, value, reads(up) ? "GET" : up, sink, seen);
             return;
         }
         m = XHR_CONTEXT.matcher(context);
@@ -187,8 +210,228 @@ final class JsExtractor {
             return;
         }
         if (PATHLIKE.matcher(value).matches() && !value.startsWith("//")) {
-            report(base, value, "GET", sink, seen);
+            String method = "GET";
+            if (URL_KEY.matcher(context).find()) {
+                // $.ajax({url: '/x', type: 'POST'}), axios({url: '/x', method: 'delete'}).
+                int brace = enclosingBrace(js, start - 1);
+                String named =
+                        brace < 0
+                                ? UNKNOWN
+                                : objectMethod(
+                                        js,
+                                        brace,
+                                        Math.min(js.length(), start + OPTIONS_WINDOW),
+                                        true);
+                method = named == null || reads(named) ? "GET" : named;
+            }
+            report(base, value, method, sink, seen);
         }
+    }
+
+    private static boolean reads(String method) {
+        return "GET".equals(method)
+                || "GETJSON".equals(method)
+                || "HEAD".equals(method)
+                || "OPTIONS".equals(method);
+    }
+
+    /**
+     * The method the options after a call's address name: {@code null} when there are none or they
+     * name no method (the call reads), {@link #UNKNOWN} when they are not an object the script
+     * shows here or its method is not a literal.
+     *
+     * @param after the first position after the address and the blanks that follow it.
+     */
+    private static String argumentMethod(String js, int after, boolean ajax) {
+        int n = js.length();
+        if (after >= n || js.charAt(after) != ',') {
+            return null;
+        }
+        int p = skipBlanks(js, after + 1, Math.min(n, after + 1 + CONTEXT));
+        if (p >= n || js.charAt(p) == ')') {
+            return null;
+        }
+        if (js.charAt(p) != '{') {
+            return UNKNOWN;
+        }
+        return objectMethod(js, p, Math.min(n, p + OPTIONS_WINDOW), ajax);
+    }
+
+    /** The opening brace of the object literal that holds the position, or -1. */
+    private static int enclosingBrace(String js, int from) {
+        int depth = 0;
+        int stop = Math.max(0, from - OPTIONS_WINDOW);
+        for (int i = from; i >= stop; i--) {
+            char c = js.charAt(i);
+            if (c == '}' || c == ']' || c == ')') {
+                depth++;
+            } else if (c == '{' || c == '[' || c == '(') {
+                if (depth == 0) {
+                    return c == '{' ? i : -1;
+                }
+                depth--;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * The method an object literal names in its own {@code method} property (or {@code type}, as
+     * jQuery calls it): {@code null} when it names none, {@link #UNKNOWN} when the value is not a
+     * string literal, when the object spreads another one in and names none itself, or when it does
+     * not end before {@code end}. One linear pass; nested objects, calls and strings are stepped
+     * over.
+     */
+    private static String objectMethod(String js, int brace, int end, boolean typeKey) {
+        int depth = 0;
+        boolean key = false;
+        boolean spread = false;
+        String found = null;
+        int i = brace;
+        while (i < end) {
+            char c = js.charAt(i);
+            if (c == '\'' || c == '"' || c == '`') {
+                int close = closing(js, i, end);
+                if (close < 0) {
+                    return UNKNOWN;
+                }
+                if (depth == 1 && key && isMethodKey(js.substring(i + 1, close), typeKey)) {
+                    int colon = skipBlanks(js, close + 1, end);
+                    if (colon < end && js.charAt(colon) == ':') {
+                        String v = methodValue(js, colon + 1, end);
+                        if (UNKNOWN.equals(v)) {
+                            return UNKNOWN;
+                        }
+                        found = v != null ? v : found;
+                    }
+                }
+                key = false;
+                i = close + 1;
+                continue;
+            }
+            if (c == '/' && i + 1 < end && js.charAt(i + 1) == '/') {
+                int line = js.indexOf('\n', i);
+                i = line < 0 ? end : line + 1;
+                continue;
+            }
+            if (c == '/' && i + 1 < end && js.charAt(i + 1) == '*') {
+                int close = js.indexOf("*/", i + 2);
+                i = close < 0 ? end : close + 2;
+                continue;
+            }
+            if (c == '{' || c == '[' || c == '(') {
+                depth++;
+                key = depth == 1;
+                i++;
+                continue;
+            }
+            if (c == '}' || c == ']' || c == ')') {
+                depth--;
+                if (depth <= 0) {
+                    return spread && found == null ? UNKNOWN : found;
+                }
+                key = false;
+                i++;
+                continue;
+            }
+            if (depth == 1) {
+                if (c == ',') {
+                    key = true;
+                    i++;
+                    continue;
+                }
+                if (key && js.startsWith("...", i)) {
+                    spread = true;
+                    key = false;
+                    i += 3;
+                    continue;
+                }
+                if (key && Character.isJavaIdentifierStart(c)) {
+                    int j = i;
+                    while (j < end && Character.isJavaIdentifierPart(js.charAt(j))) {
+                        j++;
+                    }
+                    if (isMethodKey(js.substring(i, j), typeKey)) {
+                        int colon = skipBlanks(js, j, end);
+                        if (colon >= end || js.charAt(colon) != ':') {
+                            // {method}, or method() {...}: set where this pass does not read.
+                            return UNKNOWN;
+                        }
+                        String v = methodValue(js, colon + 1, end);
+                        if (UNKNOWN.equals(v)) {
+                            return UNKNOWN;
+                        }
+                        found = v != null ? v : found;
+                    }
+                    key = false;
+                    i = j;
+                    continue;
+                }
+                if (!Character.isWhitespace(c)) {
+                    key = false;
+                }
+            }
+            i++;
+        }
+        return UNKNOWN;
+    }
+
+    private static boolean isMethodKey(String name, boolean typeKey) {
+        return "method".equals(name) || (typeKey && "type".equals(name));
+    }
+
+    /**
+     * The HTTP method a property's value names; {@code null} for a string that is no method (a
+     * {@code type: 'json'} of something else), {@link #UNKNOWN} for anything but a string literal.
+     */
+    private static String methodValue(String js, int from, int end) {
+        int p = skipBlanks(js, from, end);
+        if (p >= end) {
+            return UNKNOWN;
+        }
+        char q = js.charAt(p);
+        if (q != '\'' && q != '"' && q != '`') {
+            return UNKNOWN;
+        }
+        int close = closing(js, p, end);
+        if (close < 0) {
+            return UNKNOWN;
+        }
+        String value = js.substring(p + 1, close);
+        if (q == '`' && value.contains("${")) {
+            return UNKNOWN;
+        }
+        String up = value.trim().toUpperCase(Locale.ROOT);
+        return METHODS.contains(up) ? up : null;
+    }
+
+    /** The index of the quote that closes the string starting at {@code open}, or -1. */
+    private static int closing(String js, int open, int end) {
+        char q = js.charAt(open);
+        int j = open + 1;
+        while (j < end) {
+            char d = js.charAt(j);
+            if (d == '\\') {
+                j += 2;
+                continue;
+            }
+            if (d == q) {
+                return j;
+            }
+            if ((d == '\n' || d == '\r') && q != '`') {
+                return -1;
+            }
+            j++;
+        }
+        return -1;
+    }
+
+    private static int skipBlanks(String js, int from, int end) {
+        int p = from;
+        while (p < end && Character.isWhitespace(js.charAt(p))) {
+            p++;
+        }
+        return p;
     }
 
     private static void report(
@@ -209,6 +452,13 @@ final class JsExtractor {
         }
         if ("GET".equals(method)) {
             sink.link(base, url, Lead.SOURCE_JS, "", "");
+        } else if (UNKNOWN.equals(method)) {
+            sink.note(
+                    base,
+                    url,
+                    method,
+                    Lead.SOURCE_JS,
+                    "api call not made (its method is set where the script was not read)");
         } else {
             sink.note(base, url, method, Lead.SOURCE_JS, "api call not made (" + method + ")");
         }

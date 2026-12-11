@@ -688,7 +688,9 @@ public class HttpSender {
 
         List<HttpSenderListener> listeners = notify ? currentListeners() : List.of();
         notifyRequestListeners(listeners, message);
-        if (copy.answers(message) && copy.applyTo(message)) {
+        // A listener can make the request a user's (Forced User mode does): the copy was fetched
+        // without one, and the user's cookies are only added when the request is sent.
+        if (getUser(message) == null && copy.answers(message) && copy.applyTo(message)) {
             notifyResponseListeners(listeners, message);
             return;
         }
@@ -727,7 +729,11 @@ public class HttpSender {
             SessionHttpState.finishWriteBack();
             restoreInSend(outer);
         }
-        CrawlResponseReuse.getInstance().afterSend(crawlRequest, message, pending.received());
+        // A request a listener made a user's while it was sent is not kept for requests without
+        // one: its response is that user's.
+        CrawlResponseReuse.Request kept =
+                crawlRequest != null && getUser(message) != null ? null : crawlRequest;
+        CrawlResponseReuse.getInstance().afterSend(kept, message, pending.received());
         if (initiator == SPIDER_INITIATOR && getUser(message) == null) {
             // A Spider that crawls as a user is signed in by ZAP and needs no warning.
             SpiderSignInWatch.getInstance().observe(message);

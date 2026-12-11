@@ -480,6 +480,7 @@ def _run(argv, resources, deadlines, api_key):
             af_supported, no_af_reason = add_af_unsupported(af_supported, no_af_reason, af_unsupported_opts, '-l', 'level')
         elif opt == '-z':
             zap_options = arg
+            split_zap_options(zap_options)
         elif opt == '-s':
             detailed_output = False
         elif opt == '-T':
@@ -519,6 +520,7 @@ def _run(argv, resources, deadlines, api_key):
         log_error(zap_errors.USAGE, 'Target must start with \'http://\' or \'https://\'')
         usage()
         fail(zap_errors.USAGE)
+    require_target_host(target)
 
     if "-silent" in zap_options and zap_alpha:
         fail(zap_errors.USAGE, 'You cannot use the \'-a\' option with the ZAP \'-silent\' option')
@@ -709,9 +711,9 @@ def _run(argv, resources, deadlines, api_key):
 
         if (delay):
             start_scan = datetime.now()
-            while ((datetime.now() - start_scan).seconds < delay):
+            while (datetime.now() - start_scan).total_seconds() < delay:
                 time.sleep(5)
-                logging.debug('Delay passive scan check ' + str(delay - (datetime.now() - start_scan).seconds) + ' seconds')
+                logging.debug('Delay passive scan check ' + str(delay - int((datetime.now() - start_scan).total_seconds())) + ' seconds')
 
         zap_wait_for_passive_scan(zap, timeout * 60)
 

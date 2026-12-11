@@ -253,8 +253,20 @@ class TestErrorCodes(unittest.TestCase):
             missing = str(Path(directory) / 'missing.conf')
             broken = Path(directory) / 'progress.json'
             broken.write_text('{"issues": [{"state": "inprogress"}]}')
+            two_rules = Path(directory) / 'two-rules.conf'
+            two_rules.write_text('10010,10011\tIGNORE\t(two rules)\n')
             cases = (
                 ('zap-baseline', [], zap_errors.USAGE),
+                # Mistakes in what the user supplied are not faults in WireZap (WZ-INTERNAL with a traceback).
+                ('zap-baseline', ['-t', 'http:///x'], zap_errors.USAGE),
+                ('zap-full-scan', ['-t', 'https://'], zap_errors.USAGE),
+                ('zap-full-scan', ['-t', 'https://:8443/app'], zap_errors.USAGE),
+                ('zap-api-scan', ['-t', 'http:///openapi.json', '-f', 'openapi'], zap_errors.USAGE),
+                ('zap-baseline', ['-t', 'http://fixture.invalid/', '-z', '-config a="b'], zap_errors.USAGE),
+                ('zap-full-scan', ['-t', 'http://fixture.invalid/', '-z', "-config a='b"], zap_errors.USAGE),
+                ('zap-api-scan', ['-t', 'http://fixture.invalid/', '-f', 'openapi', '-z', '"'], zap_errors.USAGE),
+                ('zap-baseline', ['-t', 'http://fixture.invalid/', '-c', str(two_rules)], zap_errors.CONFIG),
+                ('zap-full-scan', ['-t', 'http://fixture.invalid/', '-c', str(two_rules)], zap_errors.CONFIG),
                 ('zap-baseline', ['-t', 'http://fixture.invalid/', '-m', 'abc'], zap_errors.USAGE),
                 ('zap-baseline', ['-t', 'ftp://fixture.invalid/'], zap_errors.USAGE),
                 ('zap-baseline', ['--unknown'], zap_errors.USAGE),

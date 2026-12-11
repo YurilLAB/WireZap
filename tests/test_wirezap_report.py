@@ -145,6 +145,11 @@ class ReportTest(unittest.TestCase):
         second = finding(rule_id=10022)
         self.assertEqual(json.dumps(report(first, second)), json.dumps(report(second, first)))
 
+    def test_rule_zero_is_a_rule(self):
+        # ZAP's Directory Browsing rule has ID 0.
+        built = report(finding(rule_id=0), finding(rule_id=10021))
+        self.assertEqual([0, 10021], sorted(row["rule_id"] for row in built["findings"]))
+
     def test_duplicate_identity_rejected_without_silently_merging_verdicts(self):
         conflicting = finding(
             verification={"result": "did_not_reproduce", "reasons": []}
@@ -167,7 +172,7 @@ class ReportTest(unittest.TestCase):
             {"variant": "x" * 129},
             {"method": "CANARY request"},
             {"rule_id": True},
-            {"rule_id": 0},
+            {"rule_id": -1},
             {"rule_id": 2**31},
             {"rule_id": 10021.0},
             {"severity": "CANARY"},

@@ -17,6 +17,7 @@ _FILE_TIME = 315532800
 # An unrecognised future reason must be reviewed before it can be shared externally.
 _PUBLIC_LIMITS = frozenset({
     "before_coverage_incomplete", "after_coverage_incomplete",
+    "before_coverage_from_copies", "after_coverage_from_copies",
     "before_findings_inconclusive", "after_findings_inconclusive",
     "route_inventory_changed", "authentication_requirement_unknown",
     "authentication_requirement_changed", "evidence_source_changed",

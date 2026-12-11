@@ -468,6 +468,35 @@ Two faults inherited from ZAP affected every authenticated crawl and scan, the A
 - **Session cookies lost between threads.** The network add-on replaces a user's cookies after every answer, and a request that copied them mid-replacement went without the session cookie. Its write-back then removed the cookie for everyone. A request sent while ZAP signed the user in again lost it too. In a two-minute authenticated scan of about 9,700 rule requests, 12 to 29 went without the cookie before, and none with both fixes, even with 199 forced re-authentications. The details and the benchmark are in [Requests sent without the session cookie](browser-evidence-plan.md#requests-sent-without-the-session-cookie).
 - **A host added to the Sites tree twice.** Without a desktop two threads could each create the same host node, and a context scan then ran the whole scan twice. The tree now adds paths under its lock, and the scanner starts one host process per host whatever the tree holds.
 
+### Code review, 12 December 2026
+
+A review of the spider's code for requests it could send against its own rules found six faults, each fixed with tests that fail on the earlier code:
+
+- **Escaped words.** The classifier read a path or query as written, so `/app/Sign%20Out.aspx`, `?cmd=Log%20Off` and `/artikel/l%C3%B6schen/5` were plain reads: a server decodes them before it acts. Words are now read with their percent escapes undone (twice, for `%2520`).
+- **Calls that name their method after the address.** `fetch('/api/x', {method: 'DELETE'})`, `axios('/x', {method: 'post'})` and `$.ajax('/x', {type: 'POST'})` were taken for links and requested with `GET`, as was the address in a settings object (`$.ajax({url: '/x', type: 'POST'})`). The script reader now reads the method from the options or the settings object (one bounded pass over 600 characters) and records the call as an API call it does not make. When the method cannot be told (the options are a variable, `{method: verb}`, `{...defaults}`), the call is recorded with the method `UNKNOWN`, not requested. A call without options, or with options that name no method, is still a read.
+- **Addresses a script holds.** An address found in a script comes without link text, a button or a `confirm()`, as a session URL does. It is now judged like one: a path whose last segment is an action verb (`/items/7/archive`) is that action.
+- **Words that start with "cart".** Removing something whose URL had any word starting with `cart` (`/cartoons/42/delete`, `/cartridges/7/remove`) counted as a change to one's own cart, which a crawl that may change things sends. Only `cart`, a word that ends in it (`minicart`) or `cart` with a known ending (`cartitem`, `cartid`) is a cart now.
+- **Checkout steps.** A form that names a payment (`/checkout`, `/payment/process`) became an ordinary change when any of its fields was called `newsletter`, or when a field was called `add` and the request named a cart. The newsletter exemption now needs "subscribe" to be the form's only payment word, and the add-to-cart exemption needs "add" in the form's action, name or button.
+- **The address a `GET` form builds.** The scope and the exclusions were checked on the form's action, not on the address built from its fields, so an exclusion that names the query (`.*/search\?.*`) did not stop the form. The built address is checked now.
+
+Three more make the crawl act as a browser would:
+
+- **Cookies.** For a ZAP user the spider adds the session's cookies itself. It sent a `Secure` cookie over plain HTTP, sent a cookie set without a `Domain` to subdomains too, matched paths by prefix (`/app` for `/application`), and kept a cookie a response set for a domain the host is not part of, or for a bare top-level name. It now follows RFC 6265 on each.
+- **Values a form was served with.** `email`, `tel`, `url`, `number`, date and colour fields were always filled with generated values, so sending a profile form replaced the account's address with `wz1234@example.com`. A served value that fits the field's type and limits is now sent back on the first attempt, as text fields already were.
+- **Confirm fields.** A field named like a confirmation (`email_confirm`, `password2`) gets its partner's value. Hidden fields, checkboxes and selects were paired too (`__VIEWSTATE2` got the value of `__VIEWSTATE`, `id2` that of `id`); only fields a user types into are paired now.
+
+The 317 unit tests of the spider that run without a browser pass with the fixes (15 more need one and were skipped), including the 345 recorded forms and links of the action corpus. Undoing each part, 39 deliberate faults, fails a test; six of them first passed unnoticed, and the tests were tightened until each failed.
+
+Found by the same review and still open:
+
+- A response that is not a 2xx page (404, 403, a redirect, a soft 404) is not counted by the template learner, so a page that links to thousands of dead instance URLs without a query (`/archive/2001` ... `/archive/4000`) has each of them requested, ahead of pages of templates already sampled.
+- Two refused forms that post to one URL are recorded as one, so only one can be sent later with `sendObserved`.
+- While a host is paced after a 429, each batch polls and re-queues the whole frontier.
+- Refused actions and out-of-scope links are recorded without a cap, and ZAP's own re-sign-ins are neither counted in the request budget nor capped.
+- A stop during the browser's catch-up of deferred pages is reported as `finished`.
+- In the browser source: a page's timers keep running after the page was read, so a late navigation of an earlier page can be answered as the next page's document; WebRTC is not turned off (STUN packets do not pass the request interception); the browser and its profile outlive a ZAP that is killed; and requests of one shape with different values that get the same answer three times are taken for polling.
+- A sitemap sent gzipped (`sitemap.xml.gz`) is not read, a parameter named `session`, `sid`, `token`, `ts`, `random` or `cb` is left out of the dedup key whatever its value, and slugs with a digit and at most two separators (`privacy-policy-2024`) are classed as random identifiers.
+
 ## Known limits
 
 - **Browser discovery is opt-in and sampled.** Without it the spider reads HTML, scripts and known API documents but runs no JavaScript, so actions sent only by script (`data-post`, `data-method`, `hx-get`, client-side routers) are not reached: 18 of the 103 reads and changes in the second holdout. With it, two pages per template and 200 per identity run in the browser, for at most half of the identity's time, and what a script would send other than a `GET` is recorded, never sent. It clicks within one page load (three rounds at most) and reports where a click would go as a link, but it does not replay click sequences across page loads as the Client Spider does: keep the Client Spider for screens that appear only after several steps.

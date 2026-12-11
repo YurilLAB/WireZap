@@ -195,6 +195,129 @@ class HostProcessScanLastUnitTest {
         assertThat(scans(), contains("11:3", "11:1", "11:4", "12:3", "11:2"));
     }
 
+    /**
+     * As the real factory does: a rule counts as completed once it has scanned the last of the
+     * other requests (the guestbook page, 4), before it scans the requests left until last.
+     */
+    private List<Plugin> completeRulesAfterTheirFirstPass(RecordingHostProcess hostProcess) {
+        List<Plugin> completed = new java.util.concurrent.CopyOnWriteArrayList<>();
+        given(pluginFactory.getCompleted()).willReturn(completed);
+        hostProcess.onScan =
+                (rule, id) -> {
+                    if (id == 4) {
+                        completed.add(rule);
+                    }
+                };
+        return completed;
+    }
+
+    @Test
+    void shouldSkipARuleThatStillHasTheRequestsLeftUntilLastToScan() throws Exception {
+        // Given: rule 12 has completed its first pass when it is skipped, by the user or by its
+        // alert limit, while rule 11 scans the request left until last.
+        RecordingHostProcess hostProcess = hostProcess();
+        AbstractAppPlugin second = appRule(12);
+        completeRulesAfterTheirFirstPass(hostProcess);
+        BiConsumer<Plugin, Integer> complete = hostProcess.onScan;
+        hostProcess.onScan =
+                (rule, id) -> {
+                    complete.accept(rule, id);
+                    if (rule.getId() == 11 && id == 2) {
+                        hostProcess.pluginSkipped(second, "skipped by the user");
+                    }
+                };
+        hostProcess.addStartNode(guestbook());
+        setupPluginFactoryWith(appRule(11), second);
+        // When
+        hostProcess.run();
+        // Then: rule 12 does not scan the request left until last.
+        assertThat(scans(), contains("11:3", "11:1", "11:4", "12:3", "12:1", "12:4", "11:2"));
+        assertThat(hostProcess.isSkipped(second), is(true));
+        assertThat(hostProcess.getSkippedReason(second), is(equalTo("skipped by the user")));
+    }
+
+    @Test
+    void shouldStopARuleSkippedWhileItScansTheRequestsLeftUntilLast() throws Exception {
+        // Given: two requests left until last, and rule 11 skipped while it scans the first.
+        RecordingHostProcess hostProcess = hostProcess();
+        AbstractAppPlugin first = appRule(11);
+        completeRulesAfterTheirFirstPass(hostProcess);
+        BiConsumer<Plugin, Integer> complete = hostProcess.onScan;
+        hostProcess.onScan =
+                (rule, id) -> {
+                    complete.accept(rule, id);
+                    if (rule.getId() == 11 && id == 2) {
+                        hostProcess.pluginSkipped(first, "too many alerts");
+                    }
+                };
+        hostProcess.addStartNode(guestbookWithDelete());
+        setupPluginFactoryWith(first, appRule(12));
+        // When
+        hostProcess.run();
+        // Then: rule 11 stops there; rule 12 scans both.
+        assertThat(
+                scans(),
+                contains("11:3", "11:1", "11:4", "12:3", "12:1", "12:4", "11:2", "12:2", "12:5"));
+    }
+
+    @Test
+    void shouldNotSkipACompletedRuleWithNothingLeftToScan() throws Exception {
+        // Given: no request destroys state, so a completed rule has nothing left to skip.
+        RecordingHostProcess hostProcess = hostProcess();
+        AbstractAppPlugin first = appRule(11);
+        completeRulesAfterTheirFirstPass(hostProcess);
+        BiConsumer<Plugin, Integer> complete = hostProcess.onScan;
+        hostProcess.onScan =
+                (rule, id) -> {
+                    complete.accept(rule, id);
+                    if (rule.getId() == 12 && id == 4) {
+                        hostProcess.pluginSkipped(first, "skipped by the user");
+                    }
+                };
+        StructuralNode parent = guestbook();
+        given(parent.getChildIterator()).willReturn(asList(signNode, pageNode).iterator());
+        hostProcess.addStartNode(parent);
+        setupPluginFactoryWith(first, appRule(12));
+        // When
+        hostProcess.run();
+        // Then
+        assertThat(hostProcess.getMessagesIdsToScanLast(), is(empty()));
+        assertThat(hostProcess.isSkipped(first), is(false));
+    }
+
+    @Test
+    void shouldCountTheTimeOnTheRequestsLeftUntilLastTowardsTheRulesTimeLimit() throws Exception {
+        // Given: a one-minute limit; rule 11's first pass took just under it.
+        given(scannerParam.getMaxRuleDurationInMins()).willReturn(1);
+        RecordingHostProcess hostProcess = hostProcess();
+        AbstractAppPlugin first = appRule(11);
+        long now = System.currentTimeMillis();
+        given(first.getTimeStarted()).willReturn(new java.util.Date(now - 59_900));
+        given(first.getTimeFinished()).willReturn(new java.util.Date(now));
+        completeRulesAfterTheirFirstPass(hostProcess);
+        BiConsumer<Plugin, Integer> complete = hostProcess.onScan;
+        hostProcess.onScan =
+                (rule, id) -> {
+                    complete.accept(rule, id);
+                    if (rule.getId() == 11 && id == 2) {
+                        try {
+                            Thread.sleep(400);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                };
+        hostProcess.addStartNode(guestbookWithDelete());
+        setupPluginFactoryWith(first, appRule(12));
+        // When
+        hostProcess.run();
+        // Then: the limit ends rule 11 after the first request left until last.
+        assertThat(
+                scans(),
+                contains("11:3", "11:1", "11:4", "12:3", "12:1", "12:4", "11:2", "12:2", "12:5"));
+        assertThat(hostProcess.isSkipped(first), is(true));
+    }
+
     @Test
     void shouldStopScanningTheRequestsLeftUntilLastWhenTheScanStops() throws Exception {
         // Given
@@ -360,6 +483,24 @@ class HostProcessScanLastUnitTest {
                         4);
         given(parent.getChildIterator())
                 .willReturn(asList(clearNode, signNode, pageNode).iterator());
+        return parent;
+    }
+
+    /** The guestbook with a second request that destroys state: an entry's Delete button (5). */
+    private StructuralNode guestbookWithDelete() throws Exception {
+        StructuralNode parent = guestbook();
+        StructuralNode deleteNode =
+                withHistoryId(
+                        withForm(
+                                createLeafNode(
+                                        parent,
+                                        "POST:entry(btnDelete,id)",
+                                        "POST",
+                                        "http://localhost/guestbook/entry"),
+                                "id=7&btnDelete=Delete+Entry"),
+                        5);
+        given(parent.getChildIterator())
+                .willReturn(asList(clearNode, signNode, pageNode, deleteNode).iterator());
         return parent;
     }
 

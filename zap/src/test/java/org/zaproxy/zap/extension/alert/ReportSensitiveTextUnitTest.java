@@ -74,6 +74,98 @@ class ReportSensitiveTextUnitTest {
     }
 
     @Test
+    void findsSecretsInJsonEscapedBodies() {
+        // A JSON report holds request and response bodies as strings, with their quotes escaped.
+        assertEquals(
+                List.of("SECRET: hunter22"),
+                found("{\"requestBody\":\"{\\\"password\\\":\\\"hunter22\\\"}\"}"));
+        assertEquals(
+                List.of("SECRET: s3cr3t value"),
+                found("{\"requestBody\":\"{\\\"client_secret\\\": \\\"s3cr3t value\\\"}\"}"));
+        assertEquals(
+                List.of("AUTHORIZATION: Bearer t0k3n", "COOKIE: sid=abc123"),
+                found(
+                        "{\"body\":\"{\\\"Authorization\\\":\\\"Bearer t0k3n\\\","
+                                + "\\\"Cookie\\\":\\\"sid=abc123\\\"}\"}"));
+    }
+
+    @Test
+    void findsSecretsUnderCamelCaseAndKeyNames() {
+        assertEquals(
+                List.of("SECRET: Sup3rSecret", "SECRET: Db-Pass-1", "SECRET: c0nf1rm"),
+                found(
+                        "{\"newPassword\":\"Sup3rSecret\",\"dbPassword\":\"Db-Pass-1\","
+                                + "\"confirmPassword\":\"c0nf1rm\"}"));
+        assertEquals(
+                List.of("SECRET: abc123xyz", "SECRET: 0f9e8d7c", "SECRET: k3y-b4se"),
+                found("SECRET_KEY=abc123xyz\nsecretKey: 0f9e8d7c\nsecret_key_base=k3y-b4se"));
+        // A lower-case word that only contains a name is not one: no camelCase boundary.
+        assertEquals(List.of(), found("broken=abc123 mistoken=abc123 compassword=abc123"));
+    }
+
+    @Test
+    void findsAllOfAQuotedSecretWithSpaces() {
+        assertEquals(
+                List.of("SECRET: correct horse battery staple"),
+                found("password=\"correct horse battery staple\" user=\"x\""));
+        assertEquals(
+                List.of("SECRET: my pass phrase"), found("{\"passphrase\": \"my pass phrase\"}"));
+        assertEquals(List.of("SECRET: it is me"), found("pwd='it is me' next"));
+        // An unquoted value still ends at the first blank, and a quote that never closes on the
+        // line does not take the rest of it.
+        assertEquals(List.of("SECRET: hunter22"), found("password=hunter22 and more text"));
+        assertEquals(List.of("SECRET: half"), found("password=\"half open\nnext line\""));
+        assertEquals(List.of(), found("password=\"[REDACTED]\" user=x"));
+    }
+
+    @Test
+    void findsTheCookiesNextToARedactedOne() {
+        assertEquals(
+                List.of("COOKIE: csrf=xyz789; theme=dark"),
+                found("Cookie: sid=[REDACTED]; csrf=xyz789; theme=dark"));
+        assertEquals(
+                List.of("COOKIE: sid=abc123", "COOKIE: theme=dark"),
+                found("Cookie: sid=abc123; csrf=[REDACTED]; theme=dark"));
+        assertEquals(
+                List.of("COOKIE: session=t0ken"), found("Set-Cookie: a=[REDACTED]; session=t0ken"));
+        // Nothing but markers, names and separators is left.
+        assertEquals(List.of(), found("Cookie: sid=[REDACTED]; csrf=[REDACTED]"));
+        assertEquals(List.of(), found("Cookie: [REDACTED]"));
+    }
+
+    @Test
+    void findsOpenPgpAndCutOffPrivateKeys() {
+        String pgp =
+                "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\nlQOYBGJxAbCdEfGh\n=aBcD\n"
+                        + "-----END PGP PRIVATE KEY BLOCK-----";
+        assertEquals(List.of("PRIVATE_KEY: " + pgp), found("x\n" + pgp + "\ny"));
+        // Evidence cut short: the header and the key material that follows it.
+        String cut =
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n"
+                        + "AgEAAoIBAQC7VJTUt9Us8cKj";
+        assertEquals(List.of("PRIVATE_KEY: " + cut), found("key: " + cut + "... (truncated)"));
+        String encrypted =
+                "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B\n\n"
+                        + "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj";
+        assertEquals(
+                List.of("PRIVATE_KEY: " + encrypted),
+                found(encrypted + "\nThe key above was found in the backup."));
+        // JSON-escaped line breaks.
+        String escaped =
+                "-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\\nAgEAAoIBAQC7";
+        assertEquals(List.of("PRIVATE_KEY: " + escaped), found("{\"k\":\"" + escaped + "\"}"));
+        // A header with nothing like a key after it, and other blocks, are not keys.
+        assertEquals(
+                List.of(), found("-----BEGIN RSA PRIVATE KEY-----\nsee the file on the server"));
+        assertEquals(List.of(), found("-----BEGIN RSA PRIVATE KEY----- MIIB"));
+        assertEquals(
+                List.of(), found("-----BEGIN RSA PRIVATE KEY-----\nMIIB\nthe rest was removed"));
+        assertEquals(
+                List.of(),
+                found("-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQENBGJxAbCdEfGhIjKl\n=aBcD\n"));
+    }
+
+    @Test
     void findsKnownTokenFormatsAsWholeWords() {
         String jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl";
         assertEquals(

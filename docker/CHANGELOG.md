@@ -1,6 +1,13 @@
 # Changelog
 All notable changes to the docker containers will be documented in this file.
 
+### 2026-12-12
+
+- Scans run as root (`docker run --user root`) start again. The check of the profile in which a daemon can keep its API key looked under `HOME`, which the images set to `/home/zap/` for every user, and refused that profile because another account owns it; Java keeps root's profile under `/root`. The check now uses the account's own home directory, as Java does, and root may use a profile the image created for another account. A profile that others can write to is still refused.
+- A `-c` or `-u` rule line with a level (`IGNORE`, `INFO`, `WARN`, `FAIL`) must name one rule by its number. A list (`10010,10011`) or a name matched no rule: the legacy scans ignored the line without a word, and the default baseline ended with `WZ-INTERNAL` and a traceback. Such a line now exits with code 3 (`WZ-CONFIG`) and its line number before a daemon starts. `OUTOFSCOPE` lines still take a list or `*`.
+- A `-z` value with a quote that is not closed, and a target without a host (`http:///x`), exit with code 3 (`WZ-USAGE`) before a daemon starts. Both used to end with `WZ-INTERNAL` and a traceback.
+- `-D` waits the whole delay for values of a day or more. The legacy scans counted only the seconds within the current day, so a delay of 86400 seconds or more never ended and the job ran into its lifetime.
+
 ### 2026-12-09
 
 - Scans that crawl with a browser (`-j` and `--ajax-spider`) answer the browser's own read of a page it loaded less than a second before, such as PTK's extension reading the page's source, with the response the browser received, unless the site forbade storing it. Each of those reads used to reach the site a second time. On the museum test site this cuts the Client Spider's page requests by a third, with the same pages reached (40 paired one-minute runs and 6 three-minute pairs) and the same findings. Pass `-z "-config wirezap.crawl.reuse.browserReads=false"` to send the reads to the site. [The browser's read of a page it has just loaded](../docs/browser-evidence-plan.md#the-browsers-read-of-a-page-it-has-just-loaded)

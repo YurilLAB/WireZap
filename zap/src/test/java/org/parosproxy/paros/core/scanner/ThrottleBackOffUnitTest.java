@@ -1047,8 +1047,8 @@ class ThrottleBackOffUnitTest {
     void shouldNotSendAgainOnceTheScanStops() throws Exception {
         ThrottleBackOff backOff = backOff(30);
         AbstractPlugin plugin = plugin(backOff);
-        // Stopped while the request was on its way.
-        given(parent.isStop()).willReturn(false, true);
+        // Stopped while the request was on its way: not at the start, nor right before the send.
+        given(parent.isStop()).willReturn(false, false, true);
         answers.add("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\n\r\n");
         // When
         assertThrows(
@@ -1083,6 +1083,54 @@ class ThrottleBackOffUnitTest {
         org.mockito.InOrder order = org.mockito.Mockito.inOrder(parent, sender);
         order.verify(parent).waitWhilePaused();
         order.verify(sender)
+                .sendAndReceive(any(HttpMessage.class), nullable(HttpRequestConfig.class));
+    }
+
+    @Test
+    void shouldHoldARequestThatWaitedForTheSiteWhenThePauseBeganMeanwhile() throws Exception {
+        // Given: the site asks for 3 s; the scan is paused during that wait.
+        ThrottleBackOff backOff = backOff(30);
+        AbstractPlugin plugin = plugin(backOff);
+        throttleSite(backOff, "3");
+        answers.add("HTTP/1.1 200 OK\r\n\r\n");
+        List<Long> pauseChecks = new ArrayList<>();
+        org.mockito.Mockito.doAnswer(
+                        invocation -> {
+                            pauseChecks.add(now);
+                            return null;
+                        })
+                .when(parent)
+                .waitWhilePaused();
+        // When
+        plugin.sendAndReceive(request("/?q=1"), true, true);
+        // Then: the pause is waited out before the wait and again after it, right before the send.
+        assertThat(pauseChecks, is(equalTo(List.of(0L, 3000L))));
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(parent, sender);
+        order.verify(parent, org.mockito.Mockito.times(2)).waitWhilePaused();
+        order.verify(sender)
+                .sendAndReceive(any(HttpMessage.class), nullable(HttpRequestConfig.class));
+    }
+
+    @Test
+    void shouldNotSendARequestThatWaitedOnceTheScanStops() throws Exception {
+        // Given: the scan stops while the request waits out a pause that began during its delay.
+        AbstractPlugin plugin = plugin(null);
+        java.util.concurrent.atomic.AtomicInteger pauseChecks =
+                new java.util.concurrent.atomic.AtomicInteger();
+        org.mockito.Mockito.doAnswer(
+                        invocation -> {
+                            if (pauseChecks.incrementAndGet() == 2) {
+                                given(parent.isStop()).willReturn(true);
+                            }
+                            return null;
+                        })
+                .when(parent)
+                .waitWhilePaused();
+        // When / Then
+        assertThrows(
+                java.io.InterruptedIOException.class,
+                () -> plugin.sendAndReceive(request("/?q=1"), true, true));
+        verify(sender, never())
                 .sendAndReceive(any(HttpMessage.class), nullable(HttpRequestConfig.class));
     }
 

@@ -45,10 +45,65 @@ class TestPackagedApiAuth(unittest.TestCase):
                 config.chmod(0o644)
             with ZipFile(root / 'zap-weekly.jar', 'w') as jar:
                 jar.writestr('META-INF/MANIFEST.MF', 'Implementation-Version: D-2026-12-03\r\n')
-            with patch.object(Path, 'home', return_value=root):
+            with patch('zap_control_profile.java_user_home', return_value=root):
                 protect_profile_config([], install=root)
             self.assertEqual(0o644, stat.S_IMODE(release.stat().st_mode))
             self.assertEqual(0o600, stat.S_IMODE(weekly.stat().st_mode))
+
+    def test_the_profile_is_under_the_accounts_home_as_java_has_it_not_under_HOME(self):
+        # The images set HOME=/home/zap/ for every user; as root, Java keeps ZAP's profile under /root.
+        import pwd
+        import zap_control_profile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            account, elsewhere = root / 'account', root / 'env-home'
+            configs = []
+            for home in (account, elsewhere):
+                config = home / '.ZAP_D' / 'config.xml'
+                config.parent.mkdir(mode=0o700, parents=True)
+                config.write_text('<config/>')
+                config.chmod(0o644)
+                configs.append(config)
+            with ZipFile(root / 'zap-weekly.jar', 'w') as jar:
+                jar.writestr('META-INF/MANIFEST.MF', 'Implementation-Version: D-2026-12-03\r\n')
+            entry = pwd.getpwuid(os.geteuid())
+            entry = pwd.struct_passwd((entry.pw_name, entry.pw_passwd, entry.pw_uid, entry.pw_gid, entry.pw_gecos,
+                                       str(account), entry.pw_shell))
+            with patch.dict(os.environ, {'HOME': str(elsewhere)}), \
+                    patch.object(zap_control_profile.pwd, 'getpwuid', return_value=entry):
+                self.assertEqual(account, zap_control_profile.java_user_home())
+                protect_profile_config([], install=root)
+            self.assertEqual(0o600, stat.S_IMODE(configs[0].stat().st_mode))
+            self.assertEqual(0o644, stat.S_IMODE(configs[1].stat().st_mode))
+            # An account without a passwd entry (docker run --user 1234) has only HOME to go by.
+            with patch.dict(os.environ, {'HOME': str(elsewhere)}), \
+                    patch.object(zap_control_profile.pwd, 'getpwuid', side_effect=KeyError('uid')):
+                self.assertEqual(elsewhere, zap_control_profile.java_user_home())
+
+    def test_root_may_use_a_profile_the_image_created_for_another_account(self):
+        import zap_control_profile
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory, 'selected')
+            profile.mkdir(mode=0o700)
+            config = profile / 'config.xml'
+            config.write_text('<config/>')
+            config.chmod(0o644)
+            # Another account owns the profile: refused for an ordinary user, accepted for root.
+            other = os.geteuid() + 1
+            with patch.object(zap_control_profile.os, 'geteuid', return_value=other):
+                with self.assertRaises(OSError):
+                    protect_profile_config(['-dir', str(profile)])
+            self.assertEqual(0o644, stat.S_IMODE(config.stat().st_mode))
+            with patch.object(zap_control_profile.os, 'geteuid', return_value=0):
+                protect_profile_config(['-dir', str(profile)])
+            self.assertEqual(0o600, stat.S_IMODE(config.stat().st_mode))
+            # Root too refuses a profile that others can write to.
+            profile.chmod(0o777)
+            config.chmod(0o644)
+            with patch.object(zap_control_profile.os, 'geteuid', return_value=0):
+                with self.assertRaises(OSError):
+                    protect_profile_config(['-dir', str(profile)])
+            self.assertEqual(0o644, stat.S_IMODE(config.stat().st_mode))
 
     def test_local_daemon_uses_a_private_key_for_each_cli_invocation(self):
         with zap_common.packaged_api_session() as key:

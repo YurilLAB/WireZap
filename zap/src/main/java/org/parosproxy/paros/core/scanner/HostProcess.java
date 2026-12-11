@@ -121,6 +121,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import org.apache.commons.httpclient.URI;
 import org.apache.logging.log4j.LogManager;
@@ -234,6 +235,18 @@ public class HostProcess implements Runnable {
      * below 100 until they are scanned, so that no one takes the scan for finished.
      */
     private volatile boolean scanLastPending;
+
+    /**
+     * WireZap: the rules that finished their first pass and still have the messages left until last
+     * to scan (or are scanning them). Such a rule can still be skipped, by the user, by its alert
+     * limit or by its time limit.
+     */
+    private final Set<Integer> scanLastRules = ConcurrentHashMap.newKeySet();
+
+    /** WireZap: the rule scanning the messages left until last, or -1, and when it started. */
+    private volatile int scanLastRule = -1;
+
+    private volatile long scanLastRuleStarted;
 
     /**
      * The HTTP request configuration, uses a {@link HttpRedirectionValidator} that ensures the
@@ -571,15 +584,24 @@ public class HostProcess implements Runnable {
                     hostAndPort);
         }
         // The pending flag is cleared where the run ends, whatever ends it.
-        for (Plugin plugin : appPluginsRun) {
-            for (int messageId : messagesIdsToScanLast) {
-                checkPause();
-                if (isStop() || isSkipped(plugin)) {
-                    break;
+        try {
+            for (Plugin plugin : appPluginsRun) {
+                scanLastRuleStarted = System.currentTimeMillis();
+                scanLastRule = plugin.getId();
+                for (int messageId : messagesIdsToScanLast) {
+                    checkPause();
+                    if (isStop() || isSkipped(plugin)) {
+                        break;
+                    }
+                    scanMessage(plugin, messageId);
                 }
-                scanMessage(plugin, messageId);
+                threadPool.waitAllThreadComplete(600000);
+                scanLastRule = -1;
+                scanLastRules.remove(plugin.getId());
             }
-            threadPool.waitAllThreadComplete(600000);
+        } finally {
+            scanLastRule = -1;
+            scanLastRules.clear();
         }
         if (isStop()) {
             Stats.incCounter(StateDestroyingRequests.STATS_NOT_SCANNED, count);
@@ -699,6 +721,9 @@ public class HostProcess implements Runnable {
 
         } else if (plugin instanceof AbstractAppPlugin) {
             appPluginsRun.add(plugin);
+            if (!messagesIdsToScanLast.isEmpty()) {
+                scanLastRules.add(plugin.getId());
+            }
             try {
                 for (int messageId : messagesIdsToAppScan) {
                     checkPause();
@@ -1273,14 +1298,21 @@ public class HostProcess implements Runnable {
     }
 
     /**
+     * WireZap: whether the rule completed and has no messages left until last to scan. A rule that
+     * completed its first pass and still has those messages to scan can be skipped.
+     */
+    private boolean hasNothingLeftToScan(Plugin plugin) {
+        return pluginFactory.getCompleted().contains(plugin)
+                && !scanLastRules.contains(plugin.getId());
+    }
+
+    /**
      * Skips the given plugin, also once the scan stopped: a rule cut short by the scan's own stop,
      * such as its time limit, keeps that reason.
      */
     private void skip(Plugin plugin, String reason) {
         PluginStats pluginStats = mapPluginStats.get(plugin.getId());
-        if (pluginStats == null
-                || pluginStats.isSkipped()
-                || pluginFactory.getCompleted().contains(plugin)) {
+        if (pluginStats == null || pluginStats.isSkipped() || hasNothingLeftToScan(plugin)) {
             return;
         }
 
@@ -1291,7 +1323,7 @@ public class HostProcess implements Runnable {
             pluginStats = mapPluginStats.get(dependent.getId());
             if (pluginStats != null
                     && !pluginStats.isSkipped()
-                    && !pluginFactory.getCompleted().contains(dependent)) {
+                    && !hasNothingLeftToScan(dependent)) {
                 pluginStats.skip();
                 pluginStats.setSkippedReason(
                         Constant.messages.getString(
@@ -1322,12 +1354,17 @@ public class HostProcess implements Runnable {
 
         } else if (this.scannerParam.getMaxRuleDurationInMins() > 0
                 && plugin.getTimeStarted() != null) {
-            long endtime = System.currentTimeMillis();
+            long now = System.currentTimeMillis();
+            long endtime = now;
             if (plugin.getTimeFinished() != null) {
                 endtime = plugin.getTimeFinished().getTime();
             }
-            if (endtime - plugin.getTimeStarted().getTime()
-                    > TimeUnit.MINUTES.toMillis(this.scannerParam.getMaxRuleDurationInMins())) {
+            long elapsed = endtime - plugin.getTimeStarted().getTime();
+            if (scanLastRule == plugin.getId()) {
+                // WireZap: the time the rule has spent on the messages left until last counts too.
+                elapsed += now - scanLastRuleStarted;
+            }
+            if (elapsed > TimeUnit.MINUTES.toMillis(this.scannerParam.getMaxRuleDurationInMins())) {
                 this.pluginSkipped(
                         plugin,
                         Constant.messages.getString("ascan.progress.label.skipped.reason.maxRule"));

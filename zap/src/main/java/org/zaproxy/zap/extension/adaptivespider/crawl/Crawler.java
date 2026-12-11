@@ -3861,6 +3861,10 @@ public final class Crawler {
                                         "refused before: " + refused.reason(),
                                         false)
                                 : classifier.classifySessionUrl(u);
+            } else if (Lead.SOURCE_JS.equals(source) && (text == null || text.isEmpty())) {
+                // An address a script holds comes without the link text, the button or the
+                // confirm() around it, as a session URL does: /items/7/archive names its action.
+                v = classifier.classifySessionUrl(u);
             } else {
                 v = classifier.classifyLink("GET", u, text, labels);
             }
@@ -3975,6 +3979,16 @@ public final class Crawler {
                     try {
                         u = canonicalizer.canonicalize(ref);
                     } catch (Canonicalizer.RejectedUrlException e) {
+                        continue;
+                    }
+                    // The URL the GET form builds is checked against the scope as a link to it
+                    // would be: an exclusion can name its query (.*/search\\?.*), which the
+                    // form's action does not have.
+                    String builtReason = scope.outOfScopeReason(u);
+                    if (builtReason != null) {
+                        if (ic.seen.add("SCOPE " + u.getDedupKey())) {
+                            outOfScope(ic, u, builtReason, parentId);
+                        }
                         continue;
                     }
                     // The URL the GET form builds is classified too (?do=logout, ?op=delete).

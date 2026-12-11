@@ -175,6 +175,106 @@ class ScannerUnitTest extends WithConfigsTest {
         assertThat(added.size(), is(1));
     }
 
+    /** A scanner with one host thread whose host processes run until they are stopped. */
+    private static Scanner blockingScanner(Map<String, HostProcess> created, List<String> started) {
+        ScannerParam scannerParam = mock(ScannerParam.class);
+        given(scannerParam.getHostPerScan()).willReturn(1);
+        return new Scanner(scannerParam, mock(ScanPolicy.class), null) {
+            @Override
+            HostProcess createHostProcess(String hostAndPort, StructuralNode node) {
+                HostProcess hostProcess = mock(HostProcess.class);
+                CountDownLatch stopped = new CountDownLatch(1);
+                doAnswer(
+                                invocation -> {
+                                    stopped.countDown();
+                                    return null;
+                                })
+                        .when(hostProcess)
+                        .stop();
+                org.mockito.Mockito.lenient()
+                        .doAnswer(
+                                invocation -> {
+                                    started.add(hostAndPort);
+                                    stopped.await(30, TimeUnit.SECONDS);
+                                    return null;
+                                })
+                        .when(hostProcess)
+                        .run();
+                created.put(hostAndPort, hostProcess);
+                return hostProcess;
+            }
+        };
+    }
+
+    private static void waitFor(java.util.function.BooleanSupplier condition) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!condition.getAsBoolean()) {
+            assertThat("condition met in time", System.nanoTime() < deadline, is(true));
+            Thread.sleep(10);
+        }
+    }
+
+    @Test
+    void shouldNotStartAHostOnceTheScanHasStopped() throws Exception {
+        // Given: one host thread and three hosts. The first runs; the second waits for the thread.
+        Map<String, HostProcess> created = new ConcurrentHashMap<>();
+        List<String> started = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Scanner scanner = blockingScanner(created, started);
+        Target target =
+                new Target(
+                        List.of(
+                                createNode("http://a.example/page"),
+                                createNode("http://b.example/page"),
+                                createNode("http://c.example/page")));
+        Thread scan = new Thread(() -> scanner.scan(target));
+        scan.start();
+        waitFor(() -> scanner.getHostProcesses().size() == 2 && started.size() == 1);
+        // When: the scan stops. The first host ends, so the host thread is free again.
+        scanner.stop();
+        scan.join(10_000);
+        // Then: no other host was started, and every host process was told to stop.
+        assertThat(scan.isAlive(), is(false));
+        assertThat(created.size(), is(3));
+        assertThat(started.size(), is(1));
+        for (HostProcess hostProcess : created.values()) {
+            org.mockito.Mockito.verify(hostProcess, org.mockito.Mockito.atLeastOnce()).stop();
+        }
+        assertThat(scanner.getHostProcesses().size(), is(3));
+    }
+
+    @Test
+    void shouldLetOthersReadTheHostProcessesWhileHostsAreAdded() throws Exception {
+        // Given: a reader (the API, the progress dialog, a host reporting progress) part way
+        // through the host processes when the scanner thread adds the next host.
+        Map<String, HostProcess> created = new ConcurrentHashMap<>();
+        List<String> started = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Scanner scanner = blockingScanner(created, started);
+        Target target =
+                new Target(
+                        List.of(
+                                createNode("http://a.example/page"),
+                                createNode("http://b.example/page"),
+                                createNode("http://c.example/page")));
+        Thread scan = new Thread(() -> scanner.scan(target));
+        scan.start();
+        waitFor(() -> scanner.getHostProcesses().size() == 2 && started.size() == 1);
+        java.util.Iterator<HostProcess> reader = scanner.getHostProcesses().iterator();
+        reader.next();
+        // When: the first host ends, the second takes the thread and the third is added.
+        created.get(started.get(0)).stop();
+        waitFor(() -> scanner.getHostProcesses().size() == 3);
+        // Then: the reader finishes what it was reading.
+        int read = 1;
+        while (reader.hasNext()) {
+            reader.next();
+            read++;
+        }
+        assertThat(read, is(2));
+        scanner.stop();
+        scan.join(10_000);
+        assertThat(scan.isAlive(), is(false));
+    }
+
     private static Scanner recordingScanner(
             Map<String, HostProcess> created, java.util.List<StructuralNode> added) {
         ScannerParam scannerParam = mock(ScannerParam.class);

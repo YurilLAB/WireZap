@@ -1183,6 +1183,73 @@ class AdaptiveSpiderCrawlUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void theAddressAGetFormBuildsIsCheckedAgainstTheScope() {
+        // An exclusion that names the query: the form's action alone is in scope.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<form action=\"/search\"><input name=\"q\">"
+                                                        + "<button>Search</button></form>"
+                                                        + "<form action=\"/find\"><input name=\"q\">"
+                                                        + "<button>Find</button></form>"))
+                        .prefix("site.test/search", r -> page("Search", "<p>results</p>"))
+                        .prefix("site.test/find", r -> page("Find", "<p>results</p>"));
+        ScopePolicy scope =
+                ScopePolicy.excluding(
+                        ScopePolicy.origin(url(HOST + "/")), List.of(".*/search\\?.*"));
+        Crawler c = crawl(site, HOST + "/", config(), scope, 1L, Identity.guest());
+        assertThat(site.arrivals().stream().filter(a -> a.contains("/search")).count(), is(0L));
+        // Control: the form the exclusion does not name is sent.
+        assertThat(site.arrivals().stream().filter(a -> a.contains("/find?q=")).count(), is(1L));
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .filter(g -> g.kind().equals("scope"))
+                        .map(g -> g.target() + " " + g.reason())
+                        .collect(Collectors.toList()),
+                hasItem("http://site.test excluded"));
+    }
+
+    @Test
+    void addressesAScriptHoldsAreJudgedWithoutAPageAroundThem() {
+        // A script's calls: the method it names, and an address whose last segment is an action.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r -> page("Home", "<script src=\"/static/app.js\"></script>"))
+                        .route(
+                                "site.test/static/app.js",
+                                r ->
+                                        typed(
+                                                "application/javascript",
+                                                "fetch('/api/cart_clear.php', {method: 'POST'});\n"
+                                                        + "$.ajax({url: '/api/items/purge-all', type: 'DELETE'});\n"
+                                                        + "var a = '/items/7/archive';\n"
+                                                        + "fetch('/api/list');\n"))
+                        .route("site.test/api/list", r -> typed("application/json", "{\"n\":1}"));
+        Crawler c = crawl(site, HOST + "/", config());
+        assertThat(site.count("GET http://site.test/api/list"), is(1L));
+        for (String never :
+                List.of("/api/cart_clear.php", "/api/items/purge-all", "/items/7/archive")) {
+            assertThat(never, site.count("GET http://site.test" + never), is(0L));
+            assertThat(never, site.count("POST http://site.test" + never), is(0L));
+            assertThat(never, site.count("DELETE http://site.test" + never), is(0L));
+        }
+        Map<String, String> skipped =
+                c.getEvidence().getSkippedActions().stream()
+                        .collect(
+                                Collectors.toMap(
+                                        s -> s.method() + " " + s.url(),
+                                        Evidence.SkippedAction::riskClass,
+                                        (a, b) -> a));
+        assertThat(skipped.get("GET http://site.test/items/7/archive"), is("DESTRUCTIVE"));
+    }
+
+    @Test
     void everySourceIsRecordedWithAReplayablePathAndHistoryIds() {
         // Rule 14 and the version 1 discovery sources.
         FixtureSite site = discoverySite();

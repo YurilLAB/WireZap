@@ -590,6 +590,78 @@ class HttpSenderUnitTest {
         assertThat(fake.sent.get(), is(3));
     }
 
+    /** Makes every request a user's while it is sent, as Forced User mode does. */
+    private static HttpSenderListener forcedUser(User user) {
+        return new HttpSenderListener() {
+            @Override
+            public int getListenerOrder() {
+                return 9998;
+            }
+
+            @Override
+            public void onHttpRequestSend(HttpMessage msg, int initiator, HttpSender sender) {
+                msg.setRequestingUser(user);
+            }
+
+            @Override
+            public void onHttpResponseReceive(HttpMessage msg, int initiator, HttpSender sender) {}
+        };
+    }
+
+    @Test
+    void shouldNotAnswerARequestAListenerMadeAUsersWithAPageFetchedWithoutOne() throws Exception {
+        // Given: a page fetched without a user, which a repeat would be answered with.
+        FakeImpl fake = useFake();
+        fake.explicitLifetime = true;
+        String url = url();
+        HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
+        crawler.sendAndReceive(navigation(url));
+        HttpMessage repeat = navigation(url);
+        crawler.sendAndReceive(repeat);
+        assertThat(fake.sent.get(), is(1));
+        assertThat(repeat.isResponseFromTargetHost(), is(false));
+        HttpSenderListener forced = forcedUser(mock(User.class));
+        try {
+            // When: Forced User mode is switched on and the page is asked for again.
+            HttpSender.addListener(forced);
+            fake.body = "the user's page";
+            HttpMessage asUser = navigation(url);
+            crawler.sendAndReceive(asUser);
+            // Then: the site is asked, as the user.
+            assertThat(fake.sent.get(), is(2));
+            assertThat(asUser.getResponseBody().toString(), is("the user's page"));
+            assertThat(asUser.isResponseFromTargetHost(), is(true));
+        } finally {
+            HttpSender.removeListener(forced);
+        }
+    }
+
+    @Test
+    void shouldNotKeepAUsersPageForRequestsWithoutAUser() throws Exception {
+        // Given: Forced User mode is on while the page is first fetched.
+        FakeImpl fake = useFake();
+        fake.explicitLifetime = true;
+        fake.body = "the user's page";
+        String url = url();
+        HttpSender crawler = new HttpSender(HttpSender.CLIENT_SPIDER_INITIATOR);
+        HttpSenderListener forced = forcedUser(mock(User.class));
+        try {
+            HttpSender.addListener(forced);
+            crawler.sendAndReceive(navigation(url));
+            crawler.sendAndReceive(navigation(url));
+        } finally {
+            HttpSender.removeListener(forced);
+        }
+        assertThat(fake.sent.get(), is(2));
+        // When: the mode is off and the page is asked for without a user.
+        fake.body = "page";
+        HttpMessage anonymous = navigation(url);
+        crawler.sendAndReceive(anonymous);
+        // Then: the site is asked; the user's page was not kept.
+        assertThat(fake.sent.get(), is(3));
+        assertThat(anonymous.getResponseBody().toString(), is("page"));
+    }
+
     @Test
     void shouldSendACrawlRequestThatUsesTheGlobalHttpState() throws Exception {
         // Given
@@ -1101,7 +1173,8 @@ class HttpSenderUnitTest {
 
         @Override
         public User getUser(HttpMessage msg) {
-            return impl.user;
+            // As the implementations: the sender's user, else the one the message asks for.
+            return impl.user != null || msg == null ? impl.user : msg.getRequestingUser();
         }
     }
 }

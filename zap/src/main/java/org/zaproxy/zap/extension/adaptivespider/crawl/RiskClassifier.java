@@ -19,6 +19,7 @@
  */
 package org.zaproxy.zap.extension.adaptivespider.crawl;
 
+import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.List;
@@ -557,8 +558,57 @@ public final class RiskClassifier {
                 || DESTRUCTIVE_WORDS.contains(w);
     }
 
+    /**
+     * What may follow "cart" in one run-together word that still names a cart ({@code cartitem},
+     * {@code cartid}). Any other word that starts with it (cartoons, cartridges, cartons) is not a
+     * cart, and removing one of those is not an ordinary change of one's own cart.
+     */
+    private static final Set<String> CART_ENDINGS =
+            Set.of(
+                    "s",
+                    "item",
+                    "items",
+                    "line",
+                    "lines",
+                    "entry",
+                    "entries",
+                    "row",
+                    "rows",
+                    "product",
+                    "products",
+                    "content",
+                    "contents",
+                    "id",
+                    "ids",
+                    "key",
+                    "token",
+                    "hash",
+                    "uuid",
+                    "guid",
+                    "ref",
+                    "code",
+                    "page",
+                    "form",
+                    "view",
+                    "list",
+                    "data",
+                    "detail",
+                    "details",
+                    "summary",
+                    "total",
+                    "totals",
+                    "qty",
+                    "quantity",
+                    "update",
+                    "action",
+                    "widget",
+                    "session",
+                    "controller");
+
     private static boolean isCartWord(String w) {
-        return CART_WORDS.contains(w) || w.startsWith("cart") || w.endsWith("cart");
+        return CART_WORDS.contains(w)
+                || w.endsWith("cart")
+                || (w.startsWith("cart") && CART_ENDINGS.contains(w.substring(4)));
     }
 
     /** The words of a URL's path and query. */
@@ -603,6 +653,38 @@ public final class RiskClassifier {
         String reason = v.reason();
         String matched = reason.substring(reason.indexOf(':') + 1).trim();
         return isCartVerb(matched) && words.stream().anyMatch(RiskClassifier::isCartWord);
+    }
+
+    /**
+     * Whether the form adds to a cart: its action, its own name or its submit says "add" and the
+     * request names a cart. A field that merely happens to be called {@code add} on a checkout step
+     * does not make that step an addition.
+     */
+    private static boolean addsToCart(
+            FormModel form, CanonicalUrl action, FormModel.Submit submit, List<String> words) {
+        List<String> named = urlWords(action);
+        named.addAll(words(form.getId()));
+        named.addAll(words(form.getName()));
+        if (submit != null) {
+            named.addAll(words(submit.name()));
+            named.addAll(words(submit.value()));
+            named.addAll(words(submit.label()));
+            named.addAll(words(submit.id()));
+        }
+        return named.contains("add") && words.stream().anyMatch(RiskClassifier::isCartWord);
+    }
+
+    /**
+     * Whether "subscribe" is the form's only payment word and it is about a newsletter. A
+     * newsletter box on a checkout or payment step leaves that step a payment.
+     */
+    private static boolean onlySubscribesToANewsletter(List<String> words) {
+        if (words.stream().noneMatch(NEWSLETTER_WORDS::contains)) {
+            return false;
+        }
+        List<String> rest = new ArrayList<>(words);
+        rest.removeIf("subscribe"::equals);
+        return payment(rest) == null;
     }
 
     /** "Sign in with GitHub", /login/oauth2/..., /broker/github/login: a federated sign-in. */
@@ -952,8 +1034,7 @@ public final class RiskClassifier {
         Verdict v = dangerous(words);
         if (v != null && v.riskClass() == RiskClass.PAYMENT && !commits(words)) {
             // Adding to a cart under /checkout/, subscribing to a newsletter: no money moves.
-            if (words.contains("add") && words.stream().anyMatch(RiskClassifier::isCartWord)
-                    || words.stream().anyMatch(NEWSLETTER_WORDS::contains)) {
+            if (addsToCart(form, action, submit, words) || onlySubscribesToANewsletter(words)) {
                 v = null;
             }
         }
@@ -1115,6 +1196,11 @@ public final class RiskClassifier {
                 }
             }
         }
+        return payment(words);
+    }
+
+    /** The payment verdict of the words (whole words and pairs, then run-together words). */
+    private static Verdict payment(List<String> words) {
         Verdict v = paymentWords(words);
         if (v != null) {
             return v;
@@ -1267,7 +1353,54 @@ public final class RiskClassifier {
         return false;
     }
 
-    /** Splits camelCase and every non-alphanumeric character; drops accents; lower case. */
+    /**
+     * The text with its percent escapes undone, as the server undoes them before it acts on a path
+     * or a parameter: {@code Sign%20Out} names "sign out" and {@code l%C3%B6schen} "löschen". Done
+     * twice, for an address escaped again on its way ({@code %2520}). An escape that is not two hex
+     * digits stays as written, and bytes that are not UTF-8 become a character no word holds.
+     */
+    static String percentDecoded(String s) {
+        String out = s;
+        for (int pass = 0; pass < 2 && out.indexOf('%') >= 0; pass++) {
+            String decoded = percentDecodedOnce(out);
+            if (decoded.equals(out)) {
+                break;
+            }
+            out = decoded;
+        }
+        return out;
+    }
+
+    private static String percentDecodedOnce(String s) {
+        int n = s.length();
+        StringBuilder out = new StringBuilder(n);
+        byte[] run = new byte[n / 3 + 1];
+        int i = 0;
+        while (i < n) {
+            int length = 0;
+            while (i + 2 < n
+                    && s.charAt(i) == '%'
+                    && Character.digit(s.charAt(i + 1), 16) >= 0
+                    && Character.digit(s.charAt(i + 2), 16) >= 0) {
+                run[length++] =
+                        (byte)
+                                (Character.digit(s.charAt(i + 1), 16) * 16
+                                        + Character.digit(s.charAt(i + 2), 16));
+                i += 3;
+            }
+            if (length > 0) {
+                out.append(new String(run, 0, length, StandardCharsets.UTF_8));
+            } else {
+                out.append(s.charAt(i++));
+            }
+        }
+        return out.toString();
+    }
+
+    /**
+     * Splits camelCase and every non-alphanumeric character; undoes percent escapes; drops accents;
+     * lower case.
+     */
     static List<String> words(String s) {
         List<String> out = new ArrayList<>();
         if (s == null || s.isEmpty()) {
@@ -1275,7 +1408,9 @@ public final class RiskClassifier {
         }
         // Löschen, Déconnexion, Cerrar sesión: letters without their accents, so the word lists
         // need no accented forms and a split never cuts a word at an accented letter.
-        String plain = Normalizer.normalize(s, Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
+        String plain =
+                Normalizer.normalize(percentDecoded(s), Normalizer.Form.NFD)
+                        .replaceAll("\\p{M}+", "");
         String split =
                 plain.replaceAll("([a-z0-9])([A-Z])", "$1 $2")
                         .replaceAll("([A-Z])([A-Z][a-z])", "$1 $2");

@@ -121,6 +121,30 @@ class StateDestroyingRequestsUnitTest {
     }
 
     @Test
+    void shouldJudgeABodyOfThousandsOfShortValuesInBoundedTime() {
+        // A recorded bulk edit: thousands of short values, and the button that sent it.
+        StringBuilder grid = new StringBuilder();
+        for (int i = 0; i < 8000; i++) {
+            grid.append("row").append(i).append("=on&");
+        }
+        // "Clear" names an action only as the button that sent the form.
+        String delete = grid + "btnClear=Clear+Guestbook";
+        String save = grid + "btnSave=Save+changes";
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                java.time.Duration.ofSeconds(20),
+                () -> {
+                    assertThat(
+                            StateDestroyingRequests.judge(
+                                    "POST", "http://localhost/rows", FORM, delete),
+                            is(notNullValue()));
+                    assertThat(
+                            StateDestroyingRequests.judge(
+                                    "POST", "http://localhost/rows", FORM, save),
+                            is(nullValue()));
+                });
+    }
+
+    @Test
     void shouldCopeWithAMalformedBody() {
         assertThat(
                 StateDestroyingRequests.judge("POST", GUESTBOOK, FORM, "a=%zz&&=&b"),

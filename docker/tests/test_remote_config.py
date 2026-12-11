@@ -164,13 +164,15 @@ class TestRemoteConfig(unittest.TestCase):
 
     def test_malformed_rules_only_expose_line_number(self):
         for line in (self.PRIVATE, '42\t' + self.PRIVATE + '\trule',
-                     '42\tOUTOFSCOPE\t(?P<' + self.PRIVATE + '>'):
+                     '42\tOUTOFSCOPE\t(?P<' + self.PRIVATE + '>',
+                     # A rule ID that is not a number names no rule.
+                     self.PRIVATE + '\tIGNORE\tdescription'):
             with self.subTest(line=line), self.assertRaises(ValueError) as failure:
                 zap_common.load_config(['# comment', line], {}, {}, {})
             self.assertIn('line 2', str(failure.exception))
             self.assertNotIn(self.PRIVATE, str(failure.exception))
         with self.assertLogs(level='DEBUG') as logs:
-            zap_common.load_config([self.PRIVATE + '\tIGNORE\tdescription'], {}, {}, {})
+            zap_common.load_config(['42\tIGNORE\t' + self.PRIVATE], {}, {}, {})
         self.assertNotIn(self.PRIVATE, ''.join(logs.output))
 
     def test_all_commands_fail_before_start_and_redact_remote_errors(self):

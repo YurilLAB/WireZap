@@ -223,6 +223,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
                 fail(zap_errors.USAGE)
         elif opt == '-z':
             zap_options = arg
+            split_zap_options(zap_options)
         elif opt == '-s':
             detailed_output = False
         elif opt == '-T':
@@ -250,6 +251,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
         log_error(zap_errors.USAGE, 'Target must start with \'http://\' or \'https://\'')
         usage()
         fail(zap_errors.USAGE)
+    require_target_host(target)
 
     if "-silent" in zap_options and zap_alpha:
         fail(zap_errors.USAGE, 'You cannot use the \'-a\' option with the ZAP \'-silent\' option')
@@ -363,9 +365,9 @@ def _run_authenticated(argv, resources, deadlines, api_key):
 
         if (delay):
             start_scan = datetime.now()
-            while ((datetime.now() - start_scan).seconds < delay):
+            while (datetime.now() - start_scan).total_seconds() < delay:
                 time.sleep(5)
-                logging.debug('Delay active scan ' + str(delay -(datetime.now() - start_scan).seconds) + ' seconds')
+                logging.debug('Delay active scan ' + str(delay - int((datetime.now() - start_scan).total_seconds())) + ' seconds')
 
         # Set up the scan policy
         scan_policy = 'Default Policy'

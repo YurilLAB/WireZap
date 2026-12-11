@@ -60,6 +60,8 @@
 // ZAP: 2023/05/30 Stop HostProcess to stop the Analyser.
 // ZAP: 2024/11/20 Include ID of the scan in relevant log messages.
 // ZAP: 2025/11/03 Record stats for built-in policies.
+// WireZap: 2026/12/12 Do not start a host once the scan has stopped, and let other threads read
+// the host processes while the scanner thread adds to them.
 // ZAP: 2025/11/21 From now on we will not be recording changes here as the files have changed so
 // much.
 package org.parosproxy.paros.core.scanner;
@@ -68,7 +70,6 @@ import java.security.InvalidParameterException;
 import java.text.DecimalFormat;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -77,6 +78,7 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Set;
 import java.util.Vector;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Pattern;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -123,7 +125,8 @@ public class Scanner implements Runnable {
     private ScannerParam scannerParam = null;
     private ScanPolicy scanPolicy;
     private RuleConfigParam ruleConfigParam;
-    private boolean isStop = false;
+    // WireZap: written by the thread that stops the scan, read by the scanner and host threads.
+    private volatile boolean isStop = false;
     private ThreadPool pool = null;
     private Target target = null;
     private long startTimeMillis = 0;
@@ -140,7 +143,9 @@ public class Scanner implements Runnable {
     // ZAP: Added scanner pause option
     private boolean pause = false;
 
-    private List<HostProcess> hostProcesses = new ArrayList<>();
+    // WireZap: the scanner thread adds host processes while the API, the progress dialog and
+    // stop() read the list, so its readers get a snapshot.
+    private List<HostProcess> hostProcesses = new CopyOnWriteArrayList<>();
 
     /**
      * Constructs a {@code Scanner}, with no rules' configurations.
@@ -276,8 +281,6 @@ public class Scanner implements Runnable {
 
     public void scan(Target target) {
 
-        Thread thread = null;
-
         this.setScanChildren(target.isRecurse());
         this.setJustScanInScope(target.isInScopeOnly());
 
@@ -293,7 +296,8 @@ public class Scanner implements Runnable {
                                 child -> children.add(Map.entry(getHostAndPort(child), child)));
                 startHostProcesses(children);
             } else {
-                Map<String, HostProcess> processMap = new HashMap<>();
+                // WireZap: in the order of the start nodes, as for the hosts of the root.
+                Map<String, HostProcess> processMap = new LinkedHashMap<>();
                 for (StructuralNode node : nodes) {
                     // Loop through the nodes creating new HostProcesss's as required
                     String hostAndPort = getHostAndPort(node);
@@ -309,13 +313,7 @@ public class Scanner implements Runnable {
                 // Now start them all off, each as soon as one of the host threads is free. Hosts
                 // beyond the number of host threads were never started before.
                 for (Entry<String, HostProcess> pmSet : processMap.entrySet()) {
-                    this.hostProcesses.add(pmSet.getValue());
-                    do {
-                        thread = pool.getFreeThreadAndRun(pmSet.getValue(), 500);
-                    } while (thread == null && !isStop());
-                    if (thread != null) {
-                        notifyHostNewScan(pmSet.getKey(), pmSet.getValue());
-                    }
+                    startWhenAHostThreadIsFree(pmSet.getKey(), pmSet.getValue());
                 }
             }
         } else if (target.getContext() != null || target.isInScopeOnly()) {
@@ -363,15 +361,28 @@ public class Scanner implements Runnable {
             }
         }
         for (Entry<String, HostProcess> entry : processMap.entrySet()) {
-            HostProcess hostProcess = entry.getValue();
-            this.hostProcesses.add(hostProcess);
-            Thread thread;
-            do {
-                thread = pool.getFreeThreadAndRun(hostProcess, 500);
-            } while (thread == null && !isStop());
-            if (thread != null) {
-                notifyHostNewScan(entry.getKey(), hostProcess);
-            }
+            startWhenAHostThreadIsFree(entry.getKey(), entry.getValue());
+        }
+    }
+
+    /**
+     * WireZap: lists the host process and starts it as soon as a host thread is free, unless the
+     * scan stops first. A host is never started once the scan has stopped: {@link #stop()} only
+     * reaches the host processes listed when it runs, so one started after it would still send its
+     * first requests (the checks of what the site answers for missing pages). The host is listed
+     * before the stop flag is read, so either {@code stop()} finds it in the list or this method
+     * sees the flag.
+     */
+    private void startWhenAHostThreadIsFree(String hostAndPort, HostProcess hostProcess) {
+        this.hostProcesses.add(hostProcess);
+        Thread thread = null;
+        while (thread == null && !isStop()) {
+            thread = pool.getFreeThreadAndRun(hostProcess, 500);
+        }
+        if (thread != null) {
+            notifyHostNewScan(hostAndPort, hostProcess);
+        } else {
+            hostProcess.stop();
         }
     }
 

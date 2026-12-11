@@ -121,11 +121,14 @@ public final class AlertPrecision {
      */
     private static final List<Pattern> ERROR_DETAILS =
             List.of(
-                    // Java and other JVM languages: a stack frame or a qualified exception.
+                    // Java and other JVM languages: a stack frame or a qualified exception. The
+                    // dotted name is one run of characters, not a repeated group (which recurses
+                    // once a segment and overflows the stack on a long name), and the exception's
+                    // name is bounded (a chain of java.java.java. would be scanned from each).
                     Pattern.compile(
-                            "\\bat [\\w$]+(?:\\.[\\w$<>]+)+\\((?:[\\w$-]+\\.(?:java|kt|scala|groovy|clj):\\d+|Native Method|Unknown Source)\\)"),
+                            "\\bat [\\w$]+\\.[\\w$<>.]*[\\w$<>]\\((?:[\\w$-]+\\.(?:java|kt|scala|groovy|clj):\\d+|Native Method|Unknown Source)\\)"),
                     Pattern.compile(
-                            "\\b(?:java|javax|jakarta|org\\.springframework|org\\.hibernate|org\\.apache)\\.[\\w.$]*(?:Exception|Error)\\b"),
+                            "\\b(?:java|javax|jakarta|org\\.springframework|org\\.hibernate|org\\.apache)\\.[\\w.$]{0,200}(?:Exception|Error)\\b"),
                     // .NET: the error page, a qualified exception or a frame with its source line.
                     Pattern.compile("Server Error in '[^'\\n]{0,200}' Application"),
                     Pattern.compile("\\bSystem\\.[\\w.]{1,200}Exception\\b"),
@@ -135,15 +138,16 @@ public final class AlertPrecision {
                     Pattern.compile(
                             "Traceback\\s*(?:<[^>]{1,40}>\\s*)?\\(most recent call last\\)"),
                     Pattern.compile("File \"[^\"\\n]{1,300}\", line \\d+, in "),
-                    // PHP.
-                    Pattern.compile(
-                            "(?:Fatal error|Parse error|Warning|Notice|Deprecated)(?:</b>)?:\\s[^\\n]{0,400}? in (?:<b>)?[^<\\n]{1,300}?(?:</b>)? on line (?:<b>)?\\d+"),
+                    // PHP: its stack trace. Its "Warning: ... in FILE on line N" is found by
+                    // showsPhpError, in linear time.
                     Pattern.compile("Stack trace:\\s*(?:<br\\s*/?>\\s*)?#0 "),
                     // Node.js and other JavaScript: a frame with a file, line and column.
                     Pattern.compile(
                             "\\bat (?:[^\\n()]{1,200} )?\\(?(?:/|[A-Za-z]:\\\\|file://|node:)[^\\s()]{1,300}:\\d+:\\d+\\)?"),
                     // Ruby, Go, Perl and classic ASP.
-                    Pattern.compile("[\\w/.-]{1,300}\\.rb:\\d+:in [`']"),
+                    // One character of the file's name is enough: a run of up to 300 before ".rb"
+                    // would be tried from every character of a long name.
+                    Pattern.compile("[\\w/.-]\\.rb:\\d+:in [`']"),
                     Pattern.compile("goroutine \\d+ \\[[a-z ]{1,40}\\]:"),
                     Pattern.compile(" at [\\w/.-]{1,300}\\.p[lm] line \\d+"),
                     Pattern.compile("Microsoft VBScript (?:runtime|compilation) error"));
@@ -317,6 +321,11 @@ public final class AlertPrecision {
         } catch (RuntimeException e) {
             LOGGER.warn("Could not check alert {}, keeping it.", alert.getAlertRef(), e);
             return null;
+        } catch (StackOverflowError e) {
+            // A pattern that recursed too deep on what the site sent: the alert is kept.
+            LOGGER.warn(
+                    "Could not check alert {} (stack overflow), keeping it.", alert.getAlertRef());
+            return null;
         }
     }
 
@@ -352,9 +361,94 @@ public final class AlertPrecision {
                 return true;
             }
         }
+        if (showsPhpError(text)) {
+            return true;
+        }
         ContentMatcher matcher = applicationErrors();
         return matcher != null
                 && (matcher.findInContent(body) != null || matcher.findInContent(text) != null);
+    }
+
+    private static final Pattern PHP_ERROR_START =
+            Pattern.compile("(?:Fatal error|Parse error|Warning|Notice|Deprecated)(?:</b>)?:\\s");
+
+    private static final String PHP_ON_LINE = " on line ";
+
+    /** The longest file name and message read around a PHP error's " in ". */
+    private static final int PHP_FILE = 300;
+
+    private static final int PHP_MESSAGE = 700;
+
+    /**
+     * Tells whether the text shows a PHP error: {@code Warning: message in /path/file.php on line
+     * 12}, with the markup of PHP's {@code html_errors} ({@code <b>Warning</b>:}, {@code in
+     * <b>file</b> on line <b>12</b>}) or without.
+     *
+     * <p>Each {@code " on line N"} is read backwards: the file after the last {@code " in "} before
+     * it, then one of PHP's error words before that, on the same line. The work for one {@code " on
+     * line "} is bounded, so the time is linear in the text, whatever a site puts in a response; a
+     * single pattern with a message and a file of any length between the three parts tries every
+     * split of them and takes seconds on a megabyte written to make it fail.
+     */
+    static boolean showsPhpError(String text) {
+        int at = text.indexOf(PHP_ON_LINE);
+        while (at >= 0) {
+            if (phpErrorEndsAt(text, at)) {
+                return true;
+            }
+            at = text.indexOf(PHP_ON_LINE, at + 1);
+        }
+        return false;
+    }
+
+    private static boolean phpErrorEndsAt(String text, int onLine) {
+        int number = onLine + PHP_ON_LINE.length();
+        if (text.startsWith("<b>", number)) {
+            number += 3;
+        }
+        if (number >= text.length() || text.charAt(number) < '0' || text.charAt(number) > '9') {
+            return false;
+        }
+        // The file: what follows the last " in " before " on line", bare or in <b></b>.
+        int fileEnd = onLine;
+        if (fileEnd >= 4 && text.startsWith("</b>", fileEnd - 4)) {
+            fileEnd -= 4;
+        }
+        int nearest = Math.max(0, fileEnd - PHP_FILE - 7);
+        int in = text.substring(nearest, fileEnd).lastIndexOf(" in ");
+        if (in < 0) {
+            return false;
+        }
+        in += nearest;
+        int fileStart = in + 4;
+        if (text.startsWith("<b>", fileStart)) {
+            fileStart += 3;
+        }
+        if (fileStart >= fileEnd || fileEnd - fileStart > PHP_FILE) {
+            return false;
+        }
+        for (int i = fileStart; i < fileEnd; i++) {
+            char c = text.charAt(i);
+            if (c == '<' || c == '\n') {
+                return false;
+            }
+        }
+        // The message: after "Warning: " (or another of PHP's words) on the same line.
+        int lineStart = Math.max(0, in - PHP_MESSAGE);
+        for (int i = in - 1; i >= lineStart; i--) {
+            if (text.charAt(i) == '\n') {
+                lineStart = i + 1;
+                break;
+            }
+        }
+        // "Fatal error</b>:" and the blank after it, which may be the end of the line before.
+        Matcher start = PHP_ERROR_START.matcher(text).region(Math.max(0, lineStart - 20), in);
+        while (start.find()) {
+            if (start.end() >= lineStart) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Undoes the escapes an error detail commonly has in HTML and JSON bodies. */

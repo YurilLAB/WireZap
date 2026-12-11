@@ -248,6 +248,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
                 fail(zap_errors.USAGE)
         elif opt == '-z':
             zap_options = arg
+            split_zap_options(zap_options)
         elif opt == '-s':
             detailed_output = False
         elif opt == '-S':
@@ -298,6 +299,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
 
     target_file = ''
     if target.startswith('http://') or target.startswith('https://'):
+        require_target_host(target)
         target_url = target
     elif format == 'graphql':
         log_error(zap_errors.USAGE, 'Target must start with \'http://\' or \'https://\' and be a valid GraphQL endpoint.')
@@ -492,9 +494,9 @@ def _run_authenticated(argv, resources, deadlines, api_key):
         # Wait for a delay if specified with -D option
         if (delay):
             start_scan = datetime.now()
-            while((datetime.now() - start_scan).seconds < delay ):
+            while (datetime.now() - start_scan).total_seconds() < delay:
                 time.sleep(5)
-                logging.debug('Delay active scan ' + str(delay -(datetime.now() - start_scan).seconds) + ' seconds')
+                logging.debug('Delay active scan ' + str(delay - int((datetime.now() - start_scan).total_seconds())) + ' seconds')
 
         # Set up the scan policy
         scan_policy = 'API-Minimal'

@@ -92,13 +92,22 @@ final class ZapUserIdentity implements Identity {
         for (HttpCookie c : cookies) {
             names.add(c.getName());
         }
+        boolean secure = msg.getRequestHeader().isSecure();
         state.purgeExpiredCookies();
         for (Cookie c : state.getCookies()) {
-            if (names.contains(c.getName()) || !domainMatches(host, c.getDomain())) {
+            if (names.contains(c.getName())) {
+                continue;
+            }
+            // As a browser sends them (RFC 6265, 5.4): a Secure cookie only over HTTPS, a cookie
+            // set without a Domain only to the host that set it, and a path by whole segments.
+            if (c.getSecure() && !secure) {
+                continue;
+            }
+            if (!domainMatches(host, c.getDomain(), sharedWithSubdomains(c))) {
                 continue;
             }
             String cp = c.getPath() == null || c.getPath().isEmpty() ? "/" : c.getPath();
-            if (!path.startsWith(cp)) {
+            if (!pathMatches(path, cp)) {
                 continue;
             }
             cookies.add(new HttpCookie(c.getName(), c.getValue()));
@@ -107,7 +116,13 @@ final class ZapUserIdentity implements Identity {
         msg.setCookies(cookies);
     }
 
-    static boolean domainMatches(String host, String domain) {
+    /** A cookie set with a Domain attribute (or a domain written with a leading dot). */
+    private static boolean sharedWithSubdomains(Cookie c) {
+        return c.isDomainAttributeSpecified()
+                || (c.getDomain() != null && c.getDomain().startsWith("."));
+    }
+
+    static boolean domainMatches(String host, String domain, boolean subdomains) {
         if (domain == null || domain.isEmpty()) {
             return true;
         }
@@ -115,7 +130,29 @@ final class ZapUserIdentity implements Identity {
         if (d.startsWith(".")) {
             d = d.substring(1);
         }
-        return host.equals(d) || host.endsWith("." + d);
+        return host.equals(d) || (subdomains && host.endsWith("." + d));
+    }
+
+    /**
+     * Whether a host may set a cookie for the domain: the host itself or a domain it is part of,
+     * and not a bare top-level name ({@code Domain=com}), which every site under it would get. A
+     * browser refuses the others.
+     */
+    static boolean mayBeSetBy(String host, String domain) {
+        String d = domain.toLowerCase(Locale.ROOT);
+        if (d.startsWith(".")) {
+            d = d.substring(1);
+        }
+        return domainMatches(host, d, true) && (d.indexOf('.') >= 0 || d.equals(host));
+    }
+
+    /** RFC 6265, 5.1.4: the cookie's path is the request's path or a whole-segment prefix of it. */
+    static boolean pathMatches(String path, String cookiePath) {
+        if (path.equals(cookiePath)) {
+            return true;
+        }
+        return path.startsWith(cookiePath)
+                && (cookiePath.endsWith("/") || path.charAt(cookiePath.length()) == '/');
     }
 
     /** Cookies the response sets go into the user's session, as ZAP's sender would do. */
@@ -127,16 +164,23 @@ final class ZapUserIdentity implements Identity {
         }
         String host = msg.getRequestHeader().getHostName();
         long now = System.currentTimeMillis();
-        for (HttpCookie c : msg.getResponseHeader().getHttpCookies(host)) {
+        for (HttpCookie c : msg.getResponseHeader().getHttpCookies(null)) {
+            boolean domainSet = c.getDomain() != null && !c.getDomain().isEmpty();
+            if (domainSet && !mayBeSetBy(host.toLowerCase(Locale.ROOT), c.getDomain())) {
+                continue;
+            }
             Date expiry = c.getMaxAge() >= 0 ? new Date(now + c.getMaxAge() * 1000L) : null;
-            state.addCookie(
+            Cookie cookie =
                     new Cookie(
-                            c.getDomain() == null ? host : c.getDomain(),
+                            domainSet ? c.getDomain() : host,
                             c.getName(),
                             c.getValue(),
                             c.getPath() == null ? "/" : c.getPath(),
                             expiry,
-                            c.getSecure()));
+                            c.getSecure());
+            // Without a Domain attribute the cookie is for this host only, not its subdomains.
+            cookie.setDomainAttributeSpecified(domainSet);
+            state.addCookie(cookie);
         }
     }
 
