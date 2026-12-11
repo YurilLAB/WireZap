@@ -5,7 +5,9 @@ import org.zaproxy.zap.japicmp.AcceptMethodAbstractNowDefaultRule
 import org.zaproxy.zap.tasks.GradleBuildWithGitRepos
 import org.zaproxy.zap.tasks.UpdateLegalNotice
 import org.zaproxy.zap.tasks.internal.JapicmpExcludedData
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
 import java.util.stream.Collectors
 
 plugins {
@@ -29,7 +31,15 @@ group = "org.zaproxy"
 val versionBC = project.property("zap.japicmp.baseversion") as String
 
 val versionLangFile = "1"
-val creationDate by extra { project.findProperty("creationDate") ?: LocalDate.now().toString() }
+// SOURCE_DATE_EPOCH (https://reproducible-builds.org/specs/source-date-epoch/) fixes the date a build
+// writes into the JAR manifest, so a rebuild on another day gives the same bytes.
+val creationDate by extra {
+    project.findProperty("creationDate")
+        ?: System.getenv("SOURCE_DATE_EPOCH")?.takeIf { it.isNotBlank() }?.let {
+            Instant.ofEpochSecond(it.trim().toLong()).atZone(ZoneOffset.UTC).toLocalDate().toString()
+        }
+        ?: LocalDate.now().toString()
+}
 val distDir = file("src/main/dist/")
 
 fun isZapRelease() = System.getenv("ZAP_RELEASE") != null

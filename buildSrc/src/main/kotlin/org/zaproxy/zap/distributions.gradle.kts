@@ -2,6 +2,7 @@ package org.zaproxy.zap
 
 import org.apache.tools.ant.filters.ReplaceTokens
 import org.cyclonedx.gradle.CycloneDxTask
+import org.zaproxy.zap.tasks.internal.ReproducibleBom
 import org.zaproxy.zap.tasks.internal.Utils
 import org.zaproxy.zap.tasks.DownloadMainAddOns
 import org.zaproxy.zap.tasks.GradleBuildWithGitRepos
@@ -34,6 +35,26 @@ val jarWithBom by tasks.registering(Jar::class) {
 
 tasks.named<CycloneDxTask>("cyclonedxBom") {
     setDestination(layout.buildDirectory.dir("reports/bom-all").get().asFile)
+}
+
+// The plugin writes a random serial number and the time into every BOM, and the core JAR carries
+// its BOM: rewrite both the way the CycloneDX Maven plugin's reproducible mode does, so that two
+// builds of the same sources give the same bytes.
+val bomCoordinates = provider { "${project.group}:${project.name}:${project.version}" }
+tasks.withType<CycloneDxTask>().configureEach {
+    val bomDir = destination
+    val bomName = outputName
+    val coordinates = bomCoordinates
+    doLast {
+        val dir = bomDir.get()
+        val name = bomName.get()
+        File(dir, "$name.json").takeIf { it.isFile }?.let {
+            ReproducibleBom.json(it.toPath(), coordinates.get())
+        }
+        File(dir, "$name.xml").takeIf { it.isFile }?.let {
+            ReproducibleBom.xml(it.toPath(), coordinates.get())
+        }
+    }
 }
 
 val mainAddOnsFile = file("src/main/main-add-ons.yml")
@@ -246,6 +267,19 @@ val distLinux by tasks.registering(Tar::class) {
     compression = Compression.GZIP
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
+    // The modes come from the checkout, which follows the umask of whoever cloned it: fix them, so a
+    // rebuild by someone else gives the same archive. Only the start script is executable.
+    dirPermissions {
+        unix("0755")
+    }
+    filePermissions {
+        unix("0644")
+    }
+    filesMatching("**/zap.sh") {
+        permissions {
+            unix("0755")
+        }
+    }
 
     from(distFiles) {
         into(linuxDistributionRoot)

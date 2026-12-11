@@ -414,6 +414,47 @@ jobs:
           path: ${{ runner.temp }}/wirezap-clinic.jsonl
           if-no-files-found: warn
 
+  reproducible-build:
+    name: Reproducible core JAR and Linux package
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: first
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: second
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Build in one checkout
+        working-directory: first
+        run: |
+          TZ=UTC LC_ALL=C.UTF-8 SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            ./gradlew --no-build-cache :zap:jarWithBom :zap:distLinux
+      - name: Build again in another, with another time zone, locale and umask
+        working-directory: second
+        run: |
+          # Group-writable files and directories, as a checkout made with umask 0002 has.
+          chmod -R g+w .
+          umask 0002
+          TZ=Pacific/Auckland LC_ALL=en_US.UTF-8 SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            ./gradlew --no-daemon --no-build-cache :zap:jarWithBom :zap:distLinux
+      - name: Compare the two builds byte for byte
+        run: python3 first/tests/check_wirezap_reproducible_build.py first second --json "$RUNNER_TEMP/reproducible.json"
+      - name: Upload the comparison
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wirezap-reproducible-build
+          path: ${{ runner.temp }}/reproducible.json
+          if-no-files-found: ignore
+
   upgrade-rollback:
     name: Upgrade from ZAP 2.17.1 and roll back
     runs-on: ubuntu-latest

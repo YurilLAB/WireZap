@@ -43,7 +43,16 @@ WireZap’s reproducible package checks cover the Linux preview. Signing, public
 
    Stock ZAP starts on a fresh home, records history through its proxy, creates a context with a user, changes an option and saves a session. WireZap then starts on that home, keeps the option, opens the session with the same history, sites, alerts, context and user, runs an Adaptive Spider scan (read-only by default) and saves a session of its own; its add-ons are the versions it ships. ZAP loads the newest version of an add-on it finds, in the home or the installation, so a home holding newer add-ons than WireZap pins would use those; on 11 December 2026 all 53 pins were the newest releases, so no such home could be built to test. Stock ZAP then starts on the home WireZap used, keeps the option and opens both sessions, each in a fresh start. The check prints one JSON report and exits 1 if anything differs.
 
-5. Check the Java CI results for that commit. Download `wirezap-linux-inventory` and `wirezap-embedded-sboms` from the run’s **Artifacts** section. The Linux job checks installed add-ons, exported HTTP evidence and both packaged spiders. Record the archive filename, SHA-256 and workflow run alongside the preview. [Java CI](.github/workflows/ci.yml)
-6. Before publishing, confirm the WireZap destination, signing arrangements and supported platforms. The inherited upstream publishing workflows are repository-guarded.
+5. Check that the build is reproducible: two builds of the same commit must give the same core JAR and Linux archive, byte for byte. Java CI's `reproducible-build` job builds twice for every push, in two checkouts, the second with another time zone, locale and umask and group-writable files, and compares them. To check a published archive yourself, build the commit with the same `SOURCE_DATE_EPOCH` (the commit time) and the build cache off, and compare:
+
+   ```sh
+   SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" ./gradlew --no-build-cache :zap:jarWithBom :zap:distLinux
+   python3 tests/check_wirezap_reproducible_build.py <this checkout> <the other checkout>
+   ```
+
+   `SOURCE_DATE_EPOCH` sets the `Create-Date` in the JAR manifest; without it a build on another day differs there. The core JAR's `bom.json` is written in the CycloneDX reproducible mode: no build timestamp, the property `cdx:reproducible=enabled`, and a serial number derived from the BOM's own contents (a name-based UUID of `org.zaproxy:zap:<version>` and the SHA-256 of the BOM), so the same contents always get the same serial number and any change gets a new one. The checker works the serial number out again on its own, and names every member that differs when two archives do. The same JDK (Java CI uses Temurin 17) gives the same class files; another JDK may not.
+
+6. Check the Java CI results for that commit. Download `wirezap-linux-inventory` and `wirezap-embedded-sboms` from the run’s **Artifacts** section. The Linux job checks installed add-ons, exported HTTP evidence and both packaged spiders. Record the archive filename, SHA-256 and workflow run alongside the preview. [Java CI](.github/workflows/ci.yml)
+7. Before publishing, confirm the WireZap destination, signing arrangements and supported platforms. The inherited upstream publishing workflows are repository-guarded.
 
 For other package formats and their platform requirements, see [Building WireZap](BUILDING.md).
