@@ -89,6 +89,18 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
     /** Page failures in a row after which the browser is no longer used. */
     static final int MAX_FAILURES = 3;
 
+    /**
+     * Polling: once requests of one shape (method, origin, path and parameter names) got the same
+     * answer this many times in a row, the page's further requests of that shape are refused
+     * without a request. A feed whose pages differ ({@code ?page=N}) is not polling.
+     */
+    static final int POLL_SAME_ANSWERS = 3;
+
+    /** The last path segments of SockJS's polling and streaming transports. */
+    private static final java.util.regex.Pattern SOCKJS_TRANSPORT =
+            java.util.regex.Pattern.compile(
+                    ".*/(?:xhr|xhr_send|xhr_streaming|eventsource|htmlfile|jsonp|jsonp_send)$");
+
     /** What a page loads that does not change what it links to: refused without a request. */
     static final Set<String> REFUSED_TYPES =
             Set.of(
@@ -354,6 +366,9 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
     private boolean capNoted;
     private final Map<String, Integer> perTemplate = new HashMap<>();
     private final Set<String> routesSeen = new HashSet<>();
+
+    /** Gaps recorded once: push channels and polling, per origin and path. */
+    private final Set<String> notedOnce = new HashSet<>();
 
     private Load load;
 
@@ -917,7 +932,33 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
             fail(sessionId, requestId, "BlockedByClient");
             return;
         }
-        if (l.asked.size() < 10_000 && l.asked.add(method + " " + url)) {
+        if (!"Document".equals(type) && isPushChannel(url, request, type)) {
+            // Held open or asked again for as long as the page is open, and no page or form of
+            // its own: fetching it would spend the page's time and share on waiting.
+            blocked++;
+            noteOnce(
+                    l,
+                    "push " + path(url),
+                    "the page opened a push channel (long polling or an"
+                            + " event stream): refused in the browser");
+            fail(sessionId, requestId, "BlockedByClient");
+            return;
+        }
+        String shape = shape(method, url);
+        if (!"Document".equals(type) && l.polled.contains(shape)) {
+            // Polling: refused, and not activity, so the page still falls quiet.
+            blocked++;
+            noteOnce(
+                    l,
+                    "poll " + path(url),
+                    "the page asked again for what it got "
+                            + POLL_SAME_ANSWERS
+                            + " times in a row (polling): refused in the browser");
+            fail(sessionId, requestId, "BlockedByClient");
+            return;
+        }
+        boolean fresh = l.asked.size() < 10_000 && l.asked.add(method + " " + url);
+        if (fresh) {
             // Only a new request is activity: a page that polls the same URL has settled.
             l.lastActivity = System.currentTimeMillis();
         }
@@ -982,7 +1023,85 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
             return;
         }
         answered++;
+        if (fresh && !"Document".equals(type)) {
+            // A URL asked again is answered from what was fetched: only new URLs can be polling.
+            noteAnswer(l, shape, a);
+        }
         fulfil(sessionId, requestId, a.status(), a.headers(), a.body());
+    }
+
+    /** Counts a shape's answers that repeat the one before; marks the shape polled at the cap. */
+    private static void noteAnswer(Load l, String shape, DiscoverySource.Answer a) {
+        if (l.lastAnswer.size() >= 10_000 && !l.lastAnswer.containsKey(shape)) {
+            return;
+        }
+        String digest =
+                a.status() + ":" + a.body().length + ":" + java.util.Arrays.hashCode(a.body());
+        if (digest.equals(l.lastAnswer.put(shape, digest))) {
+            if (l.sameAnswers.merge(shape, 1, Integer::sum) + 1 >= POLL_SAME_ANSWERS) {
+                l.polled.add(shape);
+            }
+        } else {
+            l.sameAnswers.remove(shape);
+        }
+    }
+
+    /**
+     * Whether the request is a push channel: an {@code EventSource} (its type, or {@code Accept:
+     * text/event-stream}), engine.io's transport ({@code /socket.io/?EIO=4&transport=polling}), a
+     * SockJS session's ({@code /sockjs/.../xhr_streaming}) or SignalR's ({@code /signalr/poll},
+     * {@code ?negotiateVersion=1}).
+     */
+    static boolean isPushChannel(String url, Map<String, Object> request, String type) {
+        if ("EventSource".equals(type)) {
+            return true;
+        }
+        for (Map.Entry<String, Object> h : Json.object(request.get("headers")).entrySet()) {
+            String v = Json.string(h.getValue());
+            if ("accept".equalsIgnoreCase(h.getKey())
+                    && v != null
+                    && v.toLowerCase(Locale.ROOT).contains("text/event-stream")) {
+                return true;
+            }
+        }
+        String lower = url.toLowerCase(Locale.ROOT);
+        int q = lower.indexOf('?');
+        String path = path(lower);
+        String query = q < 0 ? "" : "&" + lower.substring(q + 1);
+        return path.contains("/socket.io/")
+                || path.contains("/engine.io/")
+                || (path.contains("/sockjs/") && SOCKJS_TRANSPORT.matcher(path).matches())
+                || path.contains("/signalr/")
+                || (query.contains("&eio=") && query.contains("&transport="))
+                || query.contains("&negotiateversion=");
+    }
+
+    /** The URL without its query and fragment. */
+    private static String path(String url) {
+        String u = withoutFragment(url);
+        int q = u.indexOf('?');
+        return q < 0 ? u : u.substring(0, q);
+    }
+
+    /** A request's shape: method, URL without query, and its parameter names, sorted. */
+    static String shape(String method, String url) {
+        String u = withoutFragment(url);
+        int q = u.indexOf('?');
+        List<String> names = new ArrayList<>();
+        if (q >= 0) {
+            for (String pair : u.substring(q + 1).split("&")) {
+                int eq = pair.indexOf('=');
+                names.add(eq < 0 ? pair : pair.substring(0, eq));
+            }
+        }
+        java.util.Collections.sort(names);
+        return method + " " + (q < 0 ? u : u.substring(0, q)) + "?" + String.join("&", names);
+    }
+
+    private void noteOnce(Load l, String key, String reason) {
+        if (notedOnce.size() < 1_000 && notedOnce.add(key)) {
+            l.sink.gap("unsupported", l.url.getRequestUrl(), "browser: " + reason);
+        }
     }
 
     private static boolean isFavicon(String lowerUrl) {
@@ -1192,6 +1311,15 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
 
         /** The requests the page made (method and URL). */
         final Set<String> asked = new HashSet<>();
+
+        /** Each request shape's last answer (status, length and a hash of the body). */
+        final Map<String, String> lastAnswer = new HashMap<>();
+
+        /** How many answers in a row repeated the one before, per shape. */
+        final Map<String, Integer> sameAnswers = new HashMap<>();
+
+        /** The shapes the page polls: refused from now on. */
+        final Set<String> polled = new HashSet<>();
 
         final Deque<String> routes = new ArrayDeque<>();
         int routesLeft;

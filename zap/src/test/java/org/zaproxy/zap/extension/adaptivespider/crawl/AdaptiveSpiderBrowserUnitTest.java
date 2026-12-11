@@ -275,7 +275,10 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
                                                         + " fetch('/api/feed?page=' + (n++))"
                                                         + ".then(() => setTimeout(more, 0));"
                                                         + " more();</script>"))
-                        .prefix("site.test/api/feed", r -> typed("application/json", "[]"));
+                        // Each page of the feed is new content, as a real feed's pages are.
+                        .prefix(
+                                "site.test/api/feed",
+                                r -> typed("application/json", "[" + r.param("page") + "]"));
         Crawler c = crawl(site, HOST + "/", withBrowser());
         long feed = site.arrivals().stream().filter(a -> a.contains("/api/feed")).count();
         assertThat(feed, greaterThan(10L));
@@ -740,5 +743,171 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
         } finally {
             Files.deleteIfExists(notABrowser);
         }
+    }
+
+    private static final String LIVE_JS =
+            """
+            document.addEventListener('DOMContentLoaded', () => {
+              // socket.io's long polling, as it falls back to when its WebSocket is refused.
+              (function poll(n) {
+                fetch('/socket' + '.io/?EIO=4&transport=polling&t=' + n)
+                  .then(r => r.text())
+                  .then(() => poll(n + 1), () => setTimeout(() => poll(n + 1), 200));
+              })(0);
+              new EventSource('/ev' + 'ents');
+              // A page that polls its own API with a new cache-buster each time.
+              let n = 0;
+              setInterval(() => fetch('/api/' + 'ping?t=' + (n++)), 20);
+              document.getElementById('more').addEventListener('click', () => {
+                fetch('/api/' + 'more').then(r => r.json()).then(d => {
+                  const a = document.createElement('a');
+                  a.href = d.link;
+                  a.textContent = 'More results';
+                  document.body.appendChild(a);
+                });
+              });
+            });
+            """;
+
+    private static FixtureSite live(long holdMillis) {
+        return new FixtureSite()
+                .route(
+                        "site.test/",
+                        r ->
+                                page(
+                                        "Live",
+                                        "<button id=\"more\">Show more</button>"
+                                                + "<script src=\"/static/live.js\"></script>"))
+                .route("site.test/static/live.js", r -> typed("application/javascript", LIVE_JS))
+                .prefix(
+                        "site.test/socket.io/",
+                        r -> {
+                            try {
+                                Thread.sleep(holdMillis);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                            return typed("text/plain", "6");
+                        })
+                .route("site.test/events", r -> typed("text/event-stream", "data: 1\n\n"))
+                .prefix("site.test/api/ping", r -> typed("application/json", "{}"))
+                .route(
+                        "site.test/api/more",
+                        r -> typed("application/json", "{\"link\":\"/more-results\"}"))
+                .route("site.test/more-results", r -> page("More", "<p>more</p>"));
+    }
+
+    private static List<String> gapReasons(Crawler c, String kind) {
+        return c.getEvidence().getGaps().stream()
+                .filter(g -> kind.equals(g.kind()))
+                .map(Evidence.Gap::reason)
+                .collect(Collectors.toList());
+    }
+
+    @Test
+    void pushChannelsAndPollingDoNotUseUpThePage() {
+        // Given: a page that holds a long poll open (as socket.io does), opens an event stream,
+        // and polls its API every 20 ms, with data behind a button.
+        FixtureSite site = live(2_000);
+        CrawlConfig.Builder config = withBrowser();
+        // When
+        long started = System.nanoTime();
+        Crawler c = crawl(site, HOST + "/", config);
+        long seconds = java.time.Duration.ofNanos(System.nanoTime() - started).toSeconds();
+        List<String> arrived = arrivals(site);
+        // Then: refused requests are not activity, so the page falls quiet at once instead of
+        // waiting out its load time (8 s) and each control's (1.5 s).
+        assertThat(seconds < 8, is(true));
+        // The push channels are never fetched for the page ...
+        assertThat(
+                arrived.stream()
+                        .filter(a -> a.contains("/socket.io/"))
+                        .collect(Collectors.toList()),
+                is(empty()));
+        assertThat(arrived, not(hasItem("GET http://site.test/events")));
+        // ... the polling stops once it got the same answer a few times ...
+        long pings = arrived.stream().filter(a -> a.contains("/api/ping")).count();
+        assertThat(pings, greaterThanOrEqualTo(1L));
+        assertThat(pings <= BrowserSource.POLL_SAME_ANSWERS, is(true));
+        // ... and the page still has the time and share for its button and what it shows.
+        assertThat(arrived, hasItem("GET http://site.test/api/more"));
+        assertThat(arrived, hasItem("GET http://site.test/more-results"));
+        assertThat(
+                gapReasons(c, "unsupported").stream().anyMatch(r -> r.contains("push channel")),
+                is(true));
+        assertThat(
+                gapReasons(c, "unsupported").stream().anyMatch(r -> r.contains("polling")),
+                is(true));
+    }
+
+    @Test
+    void aPageMayReadTheSameAddressAgainAndAgain() {
+        // Given: a page that reads its configuration six times, and builds a link from what the
+        // sixth said (the answer holds no address the crawl could read itself).
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Config",
+                                                "<script>(async () => { let d;"
+                                                        + " for (let i = 0; i < 6; i++) {"
+                                                        + " d = await (await fetch('/api/' + 'config')).json(); }"
+                                                        + " const a = document.createElement('a');"
+                                                        + " a.href = '/after-' + d.next; a.textContent = 'Next';"
+                                                        + " document.body.appendChild(a); })();</script>"))
+                        .route(
+                                "site.test/api/config",
+                                r -> typed("application/json", "{\"next\":\"config\"}"))
+                        .route("site.test/after-config", r -> page("After", "<p>after</p>"));
+        // When
+        crawl(site, HOST + "/", withBrowser());
+        // Then: the same address asked again is answered from what was fetched, not refused as
+        // polling, so the page gets to its link.
+        assertThat(arrivals(site), hasItem("GET http://site.test/after-config"));
+    }
+
+    @Test
+    void pushChannelsAndRequestShapesAreToldApart() {
+        Map<String, Object> plain = Map.of("headers", Map.of("Accept", "*/*"));
+        Map<String, Object> stream = Map.of("headers", Map.of("accept", "text/event-stream"));
+        assertThat(
+                BrowserSource.isPushChannel(
+                        "http://a.test/socket.io/?EIO=4&transport=polling&t=x", plain, "XHR"),
+                is(true));
+        assertThat(
+                BrowserSource.isPushChannel(
+                        "http://a.test/ws/?EIO=3&transport=polling", plain, "Fetch"),
+                is(true));
+        assertThat(BrowserSource.isPushChannel("http://a.test/feed", stream, "Fetch"), is(true));
+        assertThat(
+                BrowserSource.isPushChannel("http://a.test/feed", plain, "EventSource"), is(true));
+        assertThat(
+                BrowserSource.isPushChannel(
+                        "http://a.test/sockjs/123/abc/xhr_streaming", plain, "XHR"),
+                is(true));
+        assertThat(
+                BrowserSource.isPushChannel(
+                        "http://a.test/chatHub/negotiate?negotiateVersion=1", plain, "Fetch"),
+                is(true));
+        // Data that merely looks alike is data.
+        assertThat(
+                BrowserSource.isPushChannel(
+                        "http://a.test/api/transport?mode=polling", plain, "Fetch"),
+                is(false));
+        assertThat(
+                BrowserSource.isPushChannel("http://a.test/docs/sockjs-guide", plain, "Fetch"),
+                is(false));
+        // A shape ignores parameter values and order, not names or the path.
+        assertThat(
+                BrowserSource.shape("GET", "http://a.test/api/ping?t=1&x=2"),
+                is(BrowserSource.shape("GET", "http://a.test/api/ping?x=9&t=7#f")));
+        assertThat(
+                BrowserSource.shape("GET", "http://a.test/api/ping?t=1"),
+                is(not(BrowserSource.shape("GET", "http://a.test/api/ping?u=1"))));
+        assertThat(
+                BrowserSource.shape("GET", "http://a.test/api/a?t=1"),
+                is(not(BrowserSource.shape("GET", "http://a.test/api/b?t=1"))));
     }
 }

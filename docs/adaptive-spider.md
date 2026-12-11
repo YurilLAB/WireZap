@@ -116,6 +116,8 @@ The browser sends nothing itself. Each page is loaded from the answer the crawl 
 | submitting a form | cancels it and leaves the form to the HTML reader, which reads the rendered page and judges the form as a form (its password fields, hidden actions and submit controls), not its URL as a link |
 | anything, after a control of a form the crawl would not submit (a change-password form, a sign-in form; in `readOnly`, any form that changes) | refuses it with that form's class: what a script does when such a form's button is clicked belongs to the form |
 | images, fonts, styles, media, beacons, prefetches, the favicon | refuses them without a request |
+| a push channel: an event stream (`EventSource`), or the long polling of socket.io, SockJS or SignalR | refuses it without a request, and records one `unsupported` gap. Fetching it would spend the page's time waiting on an answer that never ends the page |
+| a new URL of a request shape (method, path and parameter names) that got the same answer three times in a row: polling, such as `/api/ping?t=1`, `?t=2` ... | refuses it without a request, and records one `unsupported` gap. The same URL asked again is still answered from what was fetched, and a feed whose pages differ (`?page=2`) is not polling |
 
 A request goes with only the page's harmless headers: `Accept`, `Accept-Language` and its own `X-` headers (`X-Requested-With`, an anti-CSRF token). Cookies and `Authorization` never go: the identity's session does. Nor does a header that would make the server read the GET as another request: method override (`X-HTTP-Method-Override`), URL rewrite (`X-Original-URL`, `X-Rewrite-URL`), forwarding and client address headers. Whatever the source does not see, such as a WebSocket, a service worker or the browser's own background traffic, goes to a proxy the spider starts that closes every connection, loopback included. A test with a real listener on loopback checks that nothing reaches it.
 
@@ -126,7 +128,7 @@ What the spider does with a page:
 3. It uses up to 20 controls (`adaptiveSpider.browser.eventsPerPage`): elements with listeners or handler attributes, buttons, `role="button"` and similar, `javascript:` and `#` links, selects, htmx and `data-` action attributes, and elements styled with a pointer cursor (for clicks handled by a listener on a container). Before a click it fills the empty fields of the control's form, or of the page, with harmless values; passwords stay empty. It accepts `confirm()` and `prompt()` dialogs, but a request that follows a confirmation is classified as one the page asked "are you sure?" about. After each control it waits for the page to settle and reads it again if it changed. Up to three rounds take the controls that appeared.
 4. It opens the page's hash routes (`#/orders`, `#!/settings`) in turn, up to 30 (`adaptiveSpider.browser.routesPerPage`), and uses a third as many controls on each.
 
-Each identity runs in its own browser context, so cookies and storage are not shared. Pages without scripts are not run. Pages are sampled: two per template (`adaptiveSpider.browser.pagesPerTemplate`) and 200 per identity (`adaptiveSpider.browser.maxPages`), 20 seconds each (`adaptiveSpider.browser.pageSeconds`), and at most 100 requests fetched for one page. The browser gets at most half of an identity's time: while it has used more, the pages it would still run wait, with a copy of the answer the crawl fetched (up to 64 MiB per identity), and run when the identity's crawl over HTTP is done, if it has budget left. No page is fetched a second time for the browser. Pages left at the end are recorded in a gap, and the next identity starts. A page that hangs the browser is left (a gap) and the next one gets a fresh tab; after three failures in a row, or if the browser does not start, the crawl goes on without it. `adaptiveSpider/view/scanState` counts what the browser did: `browserPages`, `browserEvents`, `browserRoutes`, `browserAnswered`, `browserFetched`, `browserAnsweredAgain`, `browserRefused`, `browserOutOfScope`, `browserBlocked`, `browserNavigations`, `browserFormSubmissions` (forms a page submitted, left to the form reader), `browserMillis` (time in the browser), `browserDeferred` (pages that waited for it), `browserDeferredNotRun` (of those, pages it never ran) and `browserStopped`.
+Each identity runs in its own browser context, so cookies and storage are not shared. Pages without scripts are not run. Pages are sampled: two per template (`adaptiveSpider.browser.pagesPerTemplate`) and 200 per identity (`adaptiveSpider.browser.maxPages`), 20 seconds each (`adaptiveSpider.browser.pageSeconds`), and at most 100 requests fetched for one page. A refused request is not activity: a page that keeps polling still counts as settled, so it does not hold the browser for its whole time. The browser gets at most half of an identity's time: while it has used more, the pages it would still run wait, with a copy of the answer the crawl fetched (up to 64 MiB per identity), and run when the identity's crawl over HTTP is done, if it has budget left. No page is fetched a second time for the browser. Pages left at the end are recorded in a gap, and the next identity starts. A page that hangs the browser is left (a gap) and the next one gets a fresh tab; after three failures in a row, or if the browser does not start, the crawl goes on without it. `adaptiveSpider/view/scanState` counts what the browser did: `browserPages`, `browserEvents`, `browserRoutes`, `browserAnswered`, `browserFetched`, `browserAnsweredAgain`, `browserRefused`, `browserOutOfScope`, `browserBlocked`, `browserNavigations`, `browserFormSubmissions` (forms a page submitted, left to the form reader), `browserMillis` (time in the browser), `browserDeferred` (pages that waited for it), `browserDeferredNotRun` (of those, pages it never ran) and `browserStopped`.
 
 As root on Linux the browser starts without its sandbox, and elsewhere only if the sandbox cannot start (some containers); the log says so. The DevTools port listens on loopback only, for the length of the crawl.
 
@@ -392,6 +394,41 @@ On the real applications (read-only, seed 7, 5 minutes; records in `docs/benchma
 
 Neither setting sent a forbidden request or a change. The browser helps most on the single-page Juice Shop, where the paths come from the scripts: product search, the languages list, the administration's version and configuration endpoints. On the server-rendered applications it adds a few paths. On WordPress both settings reached 63 pages; each missed seven posts past the template cap (not the same seven) and the page the spider refuses.
 
+**Push channels and polling (fixed since).** Juice Shop's socket.io, its WebSocket refused, falls back to long polling: every poll is a new URL whose answer comes only after about 20 seconds. The browser source fetched each one through the crawl, so the poll held a page for most of its 20 seconds. And because each new URL counted as activity, the page never settled before its time ran out. Now push channels (event streams, and socket.io's, SockJS's and SignalR's long polling) are refused without a request. A shape of request that got the same answer three times in a row is refused as polling. Refused requests are not activity.
+
+`tests/benchmark_wirezap_browser_crawl.py` measures this on a loopback shop whose script builds every address at run time (`'/bu' + 'ilt'`), so only a crawl that runs it can find them. It grades the crawl by what arrives at the shop. The shop has nine such cases: a link the script writes, data fetched on load and a link built from it, a client-side route and the links it renders, data behind a *Show more* button and the link it adds, a window the page opens, and a script redirect. It also has requests that must never be sent: a *Delete everything* POST, a POST behind `confirm()`, a sign-out link the script adds, the style sheet and logo, the visit report the script posts in read-only mode, and an *Options* button that *Show more* relabels *Delete all records*. And it holds a socket.io-style long poll for 20 seconds, as Juice Shop does. Chrome for Testing 159, 2-minute runs, 11 December 2026:
+
+| Arm | Cases found | Never-sent requests sent | Long polls fetched | Time |
+| --- | --- | --- | --- | --- |
+| HTTP only, read-only | 0 of 9 | 0 | 0 | 11 s |
+| Browser, read-only, before the fix | 4 of 9 | 0 | 2 | 51 s |
+| Browser, read and change, before the fix | 4 of 9 | 0 | 4 | 71 s |
+| Browser, read-only, after the fix (three runs) | 9 of 9 | 0 | 0 | 13 s |
+| Browser, read and change, after the fix (three runs) | 9 of 9 | 0 | 0 | 12 to 13 s |
+
+Before the fix, the page ran no controls and opened no routes: the polls used its time. In a control run before the fix with the poll answering at once (not in the records), the page fetched 99 polls in 14 seconds and used up its share of 100 fetches, so the data behind the button and the route was refused (5 of 9). No message went to another host in any run.
+
+On Juice Shop (guest, read-only, seed 7, 5 minutes) the fix changed what the browser could do:
+
+| Crawl | Requests | Paths | API paths | Controls used | Routes opened | Time in the browser | Crawl time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| HTTP only | 52 | 37 | 7 | | | | 36 s |
+| Browser, before the fix | 192 | 134 | 12 | 4 | 0 | 89 s | 131 s |
+| Browser, after the fix | 165 | 141 | 17 | 66 | 7 | 27 s | 68 s |
+
+None of the three sent a forbidden request or a change, and each reached the reference's 7 pages.
+
+**What the active scan gets.** `tests/benchmark_wirezap_juiceshop_detection.py` crawls a fresh Juice Shop, read-only, and runs the default active scan over the context in the same daemon (4 threads, 15-minute cap). Only the crawl differs between the two arms:
+
+| Crawl | Crawl requests | API endpoints | Scan requests | Alerts | High alerts | SQL injection in `/rest/products/search` |
+| --- | --- | --- | --- | --- | --- | --- |
+| HTTP only | 52 | 7 | 5,199 | 295 | none | not found |
+| Browser (after the fix) | 165 | 17 | 20,716 | 1,078 | SQL Injection, External Redirect, Off-site Redirect | found |
+
+The product search is asked for only by the page's script, so after the HTTP-only crawl the scan never attacked it. Both scans finished within the cap; crawl and scan together took about 7 and 11 minutes. Neither crawl sent a forbidden request.
+
+The rows are in [`benchmarks/browser-polling-2026-12-11.jsonl`](benchmarks/browser-polling-2026-12-11.jsonl) (each labelled with its build) and [`benchmarks/juiceshop-detection-2026-12-11.jsonl`](benchmarks/juiceshop-detection-2026-12-11.jsonl).
+
 ### Starting from the session
 
 The runs below used a Linux package built from this code on 11 December 2026 (core JAR `c714b435…`; the commit differs only in the wording of one evidence reason, "refused before:" where these rows say "refused where the crawl found it:"), seed 7, the Adaptive Spider's 5-minute limit and, for the real applications, read-only mode. The earlier spider crawled first in the same daemon, as the guest, for up to 2 minutes on the pitfalls site and 3 on the applications; only the Adaptive Spider's requests are graded, split from the earlier spider's by when each reached the site. [Recorded runs](benchmarks/session-urls-2026-12-11.jsonl)
@@ -466,6 +503,14 @@ python3 tests/benchmark_wirezap_dvwa_detection.py <unpacked-package> --upstream 
 ```
 
 Add `--authorise CHANGE,SIGN_IN` to an Adaptive run to send the observed requests of those classes after the crawl and before the scan.
+
+The browser benchmarks need Chrome or Chromium. The shop needs only the package. The Juice Shop detection benchmark needs a fresh Juice Shop on loopback (the image above) for each run:
+
+```sh
+python3 tests/benchmark_wirezap_browser_crawl.py <unpacked-package> /path/to/chrome --repeats 3 --output rows.jsonl
+python3 tests/benchmark_wirezap_juiceshop_detection.py <unpacked-package> --upstream http://127.0.0.1:18083 \
+    --proxy-port 18093 --browser /path/to/chrome --output rows.jsonl
+```
 
 The session-cookie benchmark needs only the package:
 
