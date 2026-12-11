@@ -328,6 +328,31 @@ public final class RiskClassifier {
 
     private static final Set<String> FEDERATED_PAIRS =
             Set.of("in with", "login with", "continue with");
+
+    /**
+     * Identity providers a sign-in path hands over to ({@code /login/service/github}, {@code
+     * /accounts/login/social/google}, {@code /auth/gitlab}): the path names the provider, whatever
+     * language the button is in.
+     */
+    private static final Set<String> IDENTITY_PROVIDERS =
+            Set.of(
+                    "github",
+                    "gitlab",
+                    "bitbucket",
+                    "google",
+                    "facebook",
+                    "microsoft",
+                    "azuread",
+                    "apple",
+                    "twitter",
+                    "linkedin",
+                    "discord",
+                    "slack",
+                    "okta",
+                    "auth0",
+                    "keycloak",
+                    "oidc");
+
     private static final List<String> SIGN_IN_STEMS = List.of("login", "logon", "signin");
 
     /** Account recovery: sends a reset or a sign-in link to an address. */
@@ -561,6 +586,20 @@ public final class RiskClassifier {
                 return new Verdict(RiskClass.SIGN_IN, "federated sign-in: " + w);
             }
         }
+        boolean signInPath =
+                pathWords.stream()
+                        .anyMatch(
+                                w ->
+                                        "auth".equals(w)
+                                                || SIGN_IN_STEMS.contains(w)
+                                                || startsOrEnds(w, SIGN_IN_STEMS));
+        if (signInPath) {
+            for (String w : pathWords) {
+                if (IDENTITY_PROVIDERS.contains(w)) {
+                    return new Verdict(RiskClass.SIGN_IN, "federated sign-in: " + w);
+                }
+            }
+        }
         for (int i = 0; i + 1 < textWords.size(); i++) {
             String pair = textWords.get(i) + " " + textWords.get(i + 1);
             if (FEDERATED_PAIRS.contains(pair)
@@ -686,6 +725,22 @@ public final class RiskClassifier {
                     "clear",
                     "empty");
 
+    /**
+     * Names of one-time values that protect a GET action in many applications (Bugzilla's {@code
+     * token}, phpBB's {@code hash}). Alone they also make capability links (a share or download
+     * link), so a read-only crawl refuses them only next to other parameters.
+     */
+    private static final Set<String> ONE_TIME_PARAMS = Set.of("token", "nonce", "hash");
+
+    /** A value that looks like a one-time secret: 8 or more characters, letters and digits. */
+    private static boolean oneTimeValue(String value) {
+        if (value.length() < 8 || !value.matches("[A-Za-z0-9._~+/=-]+")) {
+            return false;
+        }
+        return value.chars().anyMatch(Character::isDigit)
+                && value.chars().anyMatch(Character::isLetter);
+    }
+
     /** Values that switch a setting on or off ({@code ?phpids=on}, {@code ?debug=false}). */
     private static final Set<String> SETTING_VALUES =
             Set.of(
@@ -713,7 +768,10 @@ public final class RiskClassifier {
      *   <li>an action parameter whose value is not a read ({@code do=toggle-hints}, but not {@code
      *       action=view});
      *   <li>a parameter named for a change ({@code add-to-cart=15}, {@code mark_read=1});
-     *   <li>a parameter that switches a setting ({@code phpids=on}, {@code debug=false}).
+     *   <li>a parameter that switches a setting ({@code phpids=on}, {@code debug=false});
+     *   <li>a one-time token next to other parameters ({@code
+     *       posting.php?mode=bump&t=12&hash=...});
+     *   <li>a path that names a toggle ({@code /Helpers/Toggle/TicketBookmark?id=12}).
      * </ul>
      */
     public static String readOnlyRefusal(CanonicalUrl url) {
@@ -731,7 +789,22 @@ public final class RiskClassifier {
         if (carriesCsrfToken(url)) {
             return "a GET with an anti-CSRF token is an action";
         }
-        for (CanonicalUrl.Param p : url.getParams()) {
+        for (String w : words(url.getPath())) {
+            if (namesVerb(w, "toggle")) {
+                return "a GET path that names a toggle: " + w;
+            }
+        }
+        List<CanonicalUrl.Param> params = url.getParams();
+        for (CanonicalUrl.Param p : params) {
+            String value = p.value() == null ? "" : p.value().trim();
+            if (params.size() > 1
+                    && ONE_TIME_PARAMS.contains(p.name().toLowerCase(Locale.ROOT))
+                    && !crawlInputs.contains(p.name())
+                    && oneTimeValue(value)) {
+                return "a GET with a one-time token and other parameters is an action: " + p.name();
+            }
+        }
+        for (CanonicalUrl.Param p : params) {
             String name = p.name().toLowerCase(Locale.ROOT);
             String value = p.value() == null ? "" : p.value().trim();
             if (ACTION_PARAMS.contains(name)) {

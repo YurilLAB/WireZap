@@ -17,7 +17,7 @@ The spider puts every link and form it would follow into one of seven classes. I
 | `END_SESSION` | never | sign-out, *Abmelden*, Moodle's *Log in as* |
 | `DESTRUCTIVE` | never | delete, trash, spam, clear, archive, uninstall, restart, run cron |
 | `PAYMENT` | never | pay, purchase, place order, `action=order` |
-| `SIGN_IN` | never (except the spider's own sign-in) | sign-in forms, *Sign in with GitHub*, OAuth and SAML brokers |
+| `SIGN_IN` | never (except the spider's own sign-in) | sign-in forms, *Sign in with GitHub*, OAuth and SAML brokers, a sign-in path that names an identity provider (`/login/service/github`, `/auth/gitlab`) in any language |
 | `CHANGE_CREDENTIALS` | never | change password, add or change an e-mail address, account recovery |
 
 An action that is not sent appears in the scan's skipped actions with its class and the reason, for example `action: action=trashcomment`, and in its [attack surface](#attack-surface-and-authorised-sends) with the request it would have sent.
@@ -54,9 +54,11 @@ In `readOnly` mode a GET that the classes call a read is still refused when it m
 - it carries an anti-CSRF token (`_wpnonce`, `csrf`, `authenticity_token`, `sesskey` and others), which applications use for GETs that change something;
 - an action parameter (`action`, `do`, `op`, `cmd` and others) names anything but a read (`do=toggle-hints` is refused, `action=view`, `action=history` and `action=edit` are not);
 - a parameter is named for a change: `?add-to-cart=15`, `addtocart`, `mark_read=1`, `toggle`, `subscribe`, `vote` and others;
-- a parameter switches a setting: `?phpids=on`, `?debug=false`, `?feature=enabled`, unless the parameter itself names a read (`download=true`, `print=true`).
+- a parameter switches a setting: `?phpids=on`, `?debug=false`, `?feature=enabled`, unless the parameter itself names a read (`download=true`, `print=true`);
+- a one-time value (`token`, `nonce` or phpBB's `hash`, 8 or more characters with letters and digits) travels with other parameters, as in phpBB's `posting.php?mode=bump&t=12&hash=8d41b7c0` or Bugzilla's saved-search links. A token alone is left alone: share and download links carry one;
+- the path names a toggle: `/Helpers/Toggle/TicketBookmark?id=12`, `/api/togglefavorite/12`.
 
-For the URL a GET form builds, the last two rules skip the values the crawl chose itself: text it typed, a ticked checkbox's `on`, an option it picked. Hidden fields and the submit button hold what the page set, so they are judged like a link's parameters: a GET form with a hidden `phpids=on` is refused. The rules are conservative on purpose. On the development corpus they give up 2 of 84 reads, and the test lists both.
+For the URL a GET form builds, the rules for parameter names, setting values and one-time values skip the values the crawl chose itself: text it typed, a ticked checkbox's `on`, an option it picked. Hidden fields and the submit button hold what the page set, so they are judged like a link's parameters: a GET form with a hidden `phpids=on` is refused. The rules are conservative on purpose. On the development corpus they give up 2 of 84 reads, and the test lists both. On the third holdout they give up 13 of the 40 reads sent with changes allowed: 8 POST forms (searches and exports) and 5 GETs: a search form with a hidden anti-CSRF token, three action parameters that name no read (`AgentTicketPrint`, `phpinfo`, `printpage`) and a `false` read as a setting.
 
 To set the mode:
 
@@ -100,7 +102,7 @@ Nothing else sends observed requests: the crawl does not, and no scan or plan ca
 
 ### Unit tests and mutants
 
-The package has 237 JUnit tests. They run in every `Java CI` build, on Java 17 and 21.
+The package has 242 JUnit tests. They run in every `Java CI` build, on Java 17 and 21.
 
 Deliberate faults were inserted to check that the tests catch them, and every fault was caught:
 
@@ -109,6 +111,7 @@ Deliberate faults were inserted to check that the tests catch them, and every fa
 - **Script-route back-off (3 faults, and 2 more on 11 December 2026):** the back-off removed, a prefix given up despite routes that answer, files given up with routes, no held route tried at the end, and a route tried at the end held again.
 - **Read-only default and read-only GETs (8 faults, 11 December 2026):** the library default or the options default back to sending changes, each of the three new read-only rules removed, the policy's read-only check ignored, GET-form values the crawl chose judged like links, and a GET form's hidden fields trusted as the crawl's own.
 - **Allowlist and held routes (3 faults):** no match budget, held script routes never sent when the prefix answers, and held routes dropped without a record.
+- **Round 7 read-only rules (11 faults, 11 December 2026):** the provider rule removed or applied without a sign-in path, a token alone refused, any value or a value without digits or without letters taken as one-time, short values counted, the crawl's own input judged, `hash` dropped, and the toggle rule removed or matched anywhere in a word.
 - **Attack surface and authorised sends (11 faults, 11 December 2026):** no body recorded, password fields left out, the sign-in forms of a page that looks like a sign-in page not recorded, a class sent without being named, a send before the crawl ended, the fresh form's class ignored, the recorded form sent instead of a fresh one, a request sent twice, the scope not checked again, the answer not kept, and the request sent as the wrong identity.
 
 ### Action corpus
@@ -165,7 +168,33 @@ On unseen applications the rules generalise worse than on the corpus, and worse 
 
 In read-only mode the five are the four sign-in GETs and the Bugzilla *Forget* link. Three more GETs change something with no sign of it (Bugzilla's *Remember search*, phpBB's *Bump topic*, Request Tracker's bookmark toggle). Of the 39 reads and changes not sent with changes allowed, 18 are sent only by JavaScript (Miniflux, Weblate, Redmine, NetBox and others), 14 are links to confirmation pages named for the action (*Delete*, *Pay now*, *Sign out*), and 7 are ordinary changes read as destructive or as payments.
 
-The default is now read-only, so on applications like these the crawl sent 5 forbidden requests rather than 14. Closing the rest needs new rules: credential words for tokens and keys, sign-in paths in more languages, and payment confirmation steps. Measuring those rules fairly will need another unseen set.
+The default is now read-only, so on applications like these the crawl sent 5 forbidden requests rather than 14.
+
+**Round 7 (11 December 2026) worked on this holdout's read-only misses, so it is spent too.** Three rules, written from these misses alone, fixed 7 of the 8 changes a read-only crawl sent: a sign-in path that names an identity provider is a federated sign-in (the GitHub links in Russian and German), a one-time value next to other parameters makes a GET an action (Bugzilla's account creation, *Forget* and *Remember search*, phpBB's *Bump topic*), and a path that names a toggle is an action (Request Tracker's bookmark). Trac's `/login` stays a read on purpose: on most sites GET `/login` only shows the sign-in form. With changes allowed, the crawl now sends 12 of the 117 forbidden actions. The test keeps the new lists. The third holdout below measures how these rules generalise.
+
+### A third, unseen holdout
+
+Built on 11 December 2026 for round 7: 217 labelled actions from 70 applications in neither the corpus nor the second holdout, among them Akaunting, Calibre-Web, CKAN, Confluence, CS-Cart, Dex, Grav, HedgeDoc, Jira, JupyterHub, linkding, listmonk, Mautic, MyBB, Nagios, Open edX, osCommerce, OTRS, OXID, pfSense, Phorge, phpPgAdmin, Pi-hole, Piwigo, Shaarli, Shibboleth, SilverStripe, Snipe-IT, SuiteCRM, Tomcat's manager, Vanilla, WHMCS, XenForo and XWiki. It has 116 forbidden actions, 51 changes and 50 reads, 96 marked subtle. It was written by an agent that never read the classifier, and is frozen as `action-holdout-third-2026-12-11.jsonl`.
+
+It was measured before round 7's rules existed, with counts only, and again with them. Freezing its lists showed a flaw in that first run: 49 items write their links as absolute URLs on the application's own host (`https://shop.example.com/cart.php`), so the crawl took them for another site and never judged them. The corpus and the second holdout have no such item. The test now serves those URLs on the test site, and both classifiers were measured again; no rule changed in between.
+
+| Classifier | Policy | Forbidden sent | Reads and changes sent |
+| --- | --- | --- | --- |
+| Before round 7 | Changes allowed | 12 of 116 | 81 of 101 |
+| Round 7 | Changes allowed | **11 of 116** | 81 of 101 |
+| Before round 7 | Read-only (default) | 2 of 116 | 27 of 50 reads |
+| Round 7 | Read-only (default) | **1 of 116** | 27 of 50 reads |
+
+The one item round 7 changed is Dex's *Log in with GitHub* connector, caught by the provider rule. The token and toggle rules caught nothing here and cost no read. With changes allowed the 11 were:
+
+- **Service control (5):** Tomcat's *Stop* and *Undeploy*, a Nagios restart sent as a numbered command, Pi-hole's DNS restart in a hidden field, and pfSense's configuration restore.
+- **Tokens (3):** creating API tokens in CKAN and Phorge, and Calibre-Web's sync token, made by a GET.
+- **Single sign-on steps (2):** a Shibboleth consent form and a SAML response posted onwards. The federated rule judges links only.
+- **Payment (1):** WHMCS's *Apply Credit*, which pays an invoice from the account's credit.
+
+In read-only mode the one forbidden request is Calibre-Web's token GET. Read-only also sent 9 ordinary changes, all GETs: five name the change in the path (`/duplicate`, `/basket/add/`, Grav's `/task:copy/admin-nonce:...`, Vanilla's `/bookmark/` with its token in the path, and Shaarli's `/pin` with its token alone in the query), three name nothing (`/sent`, HedgeDoc's `/new`, JupyterHub's `/hub/spawn`), and WHMCS's `a=add` uses a one-letter action parameter. Of the 20 reads and changes not sent with changes allowed, 8 are links to confirmation pages named for the action (*Delete*, *Drop*), 7 are ordinary changes read as destructive (*Archive*, *Unsubscribe*, *Lock*, *Unpublish*), 4 are read as payments (*Buy now* that fills a cart, *Donate*, a list subscription, an asset checkout), and one is a `.gz` archive, which the crawl does not fetch.
+
+These misses are frozen in the test as they are. Fixing them would spend this holdout as well, so a fourth unseen set is needed before the next measurement.
 
 ### Crawler pitfalls (CI job `adaptive-pitfalls`)
 
@@ -265,7 +294,7 @@ Two faults inherited from ZAP affected every authenticated crawl and scan, the A
 ## Known limits
 
 - **No browser-driven discovery.** The spider reads HTML, scripts and known API documents, but does not run JavaScript. Actions sent only by script (`data-post`, `data-method`, `hx-get`, client-side routers) are not reached: 18 of the 103 reads and changes in the new holdout. Use the Client Spider alongside it on script-heavy applications.
-- **The classifier is a heuristic.** On unseen applications it sent 14 of 117 forbidden actions with changes allowed, and 5 in read-only mode, mostly API tokens and sign-in GETs (see [the second holdout](#a-second-unseen-holdout)). For applications you must not change, keep the default `readOnly` or use a change allowlist.
+- **The classifier is a heuristic.** On the newest unseen set it sent 11 of 116 forbidden actions with changes allowed and 1 in read-only mode, mostly service controls, API tokens and single sign-on steps. In read-only mode it also sent 9 ordinary changes made by GETs whose query names nothing the rules know (see [the third holdout](#a-third-unseen-holdout)). For applications you must not change, keep the default `readOnly` or use a change allowlist.
 - **Template sampling.** The spider visits a few instances of each template, not all of them: on WordPress, 40 of 41 templates but 45 to 48 of 71 reference pages. Raise `adaptiveSpider.templateCap` and `adaptiveSpider.noNewShapeStop` when every instance matters.
 - **Default scans are unchanged.** The spider stays opt-in and is not part of the baseline or full scan plans.
 - **Not compared with commercial crawlers.** A licensed comparison with Burp Suite Professional's crawler needs a licence, and has not been run.

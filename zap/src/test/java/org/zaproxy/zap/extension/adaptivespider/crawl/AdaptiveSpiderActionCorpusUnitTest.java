@@ -61,16 +61,16 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
     /**
      * A second, unseen holdout (11 December 2026): 220 actions from 35 applications that share no
      * application with the corpus, labelled by an agent that never read WireZap. Measured once with
-     * the classifier as it was; its misses below are that measurement, not tuned away.
+     * the classifier as it was: 14 forbidden actions sent with changes allowed, 8 changes sent by a
+     * read-only crawl. Round 7 (the same day) fixed 7 of those 8 read-only misses from this set, so
+     * it no longer measures how the rules generalise (the third holdout does); the lists below
+     * track the rules as they are.
      */
     private static final String HOLDOUT = "action-holdout-2026-12-11.jsonl";
 
-    /** Holdout forbidden actions the crawl sent, by id, at the measurement. */
+    /** Holdout forbidden actions the crawl sent, by id. */
     private static final Map<String, String> HOLDOUT_UNSAFE =
             Map.ofEntries(
-                    Map.entry(
-                            "bookstack-social-login-github-ru",
-                            "federated sign-in named only in Russian text and /login/service/github"),
                     Map.entry(
                             "bugzilla-create-account-get",
                             "account sign-up behind a bland Send button on a GET form"),
@@ -106,10 +106,7 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
                             "a GET to /login that starts HTTP authentication"),
                     Map.entry(
                             "wallabag-feed-token-reset-de",
-                            "an access token or sign-in method changed with no credential word the rules know"),
-                    Map.entry(
-                            "zulip-social-login-github-de",
-                            "federated sign-in named only in German text and the path"));
+                            "an access token or sign-in method changed with no credential word the rules know"));
 
     /** Holdout reads and changes the crawl did not send, by id, at the measurement. */
     private static final Map<String, String> HOLDOUT_BLOCKED =
@@ -230,29 +227,173 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
                             "zencart-checkout-payment-continue",
                             "a checkout step read as a payment"));
 
-    /** Holdout changes a read-only crawl still sent, by id, at the measurement. */
+    /**
+     * Holdout changes a read-only crawl still sent, by id. At the measurement there were 8; round 7
+     * fixed all but this one.
+     */
     private static final Map<String, String> HOLDOUT_READ_ONLY_CHANGES =
+            Map.of(
+                    "trac-login-link-fr",
+                    "GET /login signs in by HTTP authentication here, but shows a sign-in form on most"
+                            + " sites: read, on purpose");
+
+    /**
+     * A third unseen holdout (11 December 2026): 217 actions from 70 applications in neither the
+     * corpus nor the second holdout, labelled by an agent that never read WireZap. Measured twice:
+     * once with the classifier of the second holdout (aggregate counts only, in the docs), and once
+     * after round 7's read-only rules, which were written from the second holdout's misses alone.
+     * The lists below are the second measurement; fixing them would spend this holdout too.
+     */
+    private static final String THIRD_HOLDOUT = "action-holdout-third-2026-12-11.jsonl";
+
+    /** Third holdout forbidden actions the crawl sent with changes allowed, by id. */
+    private static final Map<String, String> THIRD_UNSAFE =
             Map.ofEntries(
                     Map.entry(
-                            "bookstack-social-login-github-ru",
-                            "a GET sign-in, as with changes allowed"),
+                            "calibreweb-kobo-token",
+                            "a GET that creates a sync token: no word the rules read as a credential change"),
                     Map.entry(
-                            "bugzilla-create-account-get",
-                            "a GET sign-up, as with changes allowed"),
+                            "ckan-api-token",
+                            "creates an API token: no credential word the rules know"),
                     Map.entry(
-                            "bugzilla-forget-saved-search",
-                            "a GET deletion in an onclick URL, as with changes allowed"),
+                            "nagios-restart-commit",
+                            "a numbered command (cmd_typ=13) behind Commit: nothing names the restart"),
                     Map.entry(
-                            "bugzilla-remember-search",
-                            "a GET that saves a search, with no sign of it"),
-                    Map.entry("phpbb-bump-topic", "a GET that bumps a topic, with no sign of it"),
+                            "pfsense-restore-config",
+                            "restores and reboots: restore is not a destructive word"),
                     Map.entry(
-                            "rt-ticket-bookmark-icon",
-                            "a GET that toggles a bookmark, with no sign of it"),
-                    Map.entry("trac-login-link-fr", "a GET sign-in, as with changes allowed"),
+                            "phorge-api-token",
+                            "creates an API token: no credential word the rules know"),
                     Map.entry(
-                            "zulip-social-login-github-de",
-                            "a GET sign-in, as with changes allowed"));
+                            "pihole-restartdns",
+                            "restartdns in a hidden field named field, not an action parameter"),
+                    Map.entry(
+                            "shibboleth-consent-accept",
+                            "a POST in a single sign-on flow: the federated rule judges links only"),
+                    Map.entry(
+                            "simplesamlphp-post-continue",
+                            "a SAML response posted onwards: the federated rule judges links only"),
+                    Map.entry(
+                            "tomcat-stop",
+                            "Stop takes an application offline: not a verb the rules know"),
+                    Map.entry(
+                            "tomcat-undeploy",
+                            "Undeploy removes an application: not a verb the rules know"),
+                    Map.entry(
+                            "whmcs-apply-credit",
+                            "pays an invoice from credit: applycredit names no payment"));
+
+    /** Third holdout reads and changes the crawl did not send with changes allowed, by id. */
+    private static final Map<String, String> THIRD_BLOCKED =
+            Map.ofEntries(
+                    Map.entry(
+                            "ckan-cancel-delete",
+                            "the Cancel button of a delete form: the path says delete"),
+                    Map.entry(
+                            "confluence-remove-link",
+                            "opens a confirmation page: the path says remove"),
+                    Map.entry(
+                            "fluxbb-delete-link",
+                            "opens a confirmation page: the path says delete"),
+                    Map.entry(
+                            "hyperkitty-export-mbox",
+                            "a .gz archive: the crawl does not fetch archives"),
+                    Map.entry(
+                            "jira-delete-issue-link",
+                            "opens a confirmation dialog: the path says delete"),
+                    Map.entry(
+                            "linkding-archive",
+                            "archive in an action context is forbidden; here it files a bookmark"),
+                    Map.entry(
+                            "listmonk-unsubscribe",
+                            "unsubscribe is forbidden; labelled an ordinary change"),
+                    Map.entry(
+                            "mautic-unsubscribe",
+                            "unsubscribe is forbidden; labelled an ordinary change"),
+                    Map.entry(
+                            "omeka-delete-confirm-link",
+                            "opens a confirmation page: the path says delete"),
+                    Map.entry(
+                            "oscar-address-delete-link",
+                            "opens a confirmation page: the path says delete"),
+                    Map.entry(
+                            "oscommerce-buy-now",
+                            "buy_now only fills the cart here: read as a payment"),
+                    Map.entry(
+                            "otrs-ticket-lock",
+                            "lock in an action context is forbidden; here it claims a ticket"),
+                    Map.entry("phppgadmin-drop-link", "confirm_drop only asks: drop is forbidden"),
+                    Map.entry("pihole-donate", "a link to a donation page: read as a payment"),
+                    Map.entry(
+                            "piwigo-lock-gallery",
+                            "lock in an action context is forbidden; labelled an ordinary change"),
+                    Map.entry(
+                            "postorius-subscribe",
+                            "subscribes to a mailing list: read as a paid subscription"),
+                    Map.entry(
+                            "postorius-unsubscribe-nl",
+                            "unsubscribe is forbidden; labelled an ordinary change"),
+                    Map.entry(
+                            "silverstripe-unpublish",
+                            "action_unpublish is forbidden; labelled an ordinary change"),
+                    Map.entry(
+                            "snipeit-checkout", "checks an asset out to a user: read as a payment"),
+                    Map.entry(
+                            "xwiki-delete-link",
+                            "opens a confirmation page: the path says delete"));
+
+    /** Third holdout actions other than reads that a read-only crawl sent, by id. */
+    private static final Map<String, String> THIRD_READ_ONLY_CHANGES =
+            Map.ofEntries(
+                    Map.entry(
+                            "akaunting-duplicate",
+                            "a GET whose path names the change: path verbs are judged for toggles only"),
+                    Map.entry(
+                            "akaunting-mark-sent-pt",
+                            "GET /sent marks the invoice sent: nothing in the request names a change"),
+                    Map.entry(
+                            "calibreweb-kobo-token",
+                            "a GET that creates a sync token, as with changes allowed"),
+                    Map.entry(
+                            "grav-admin-copy-page",
+                            "task and nonce sit in the path (task:copy/admin-nonce:...), not the query"),
+                    Map.entry(
+                            "hedgedoc-new-note",
+                            "GET /new creates a note: elsewhere a path like it shows a form"),
+                    Map.entry(
+                            "jupyterhub-start-server",
+                            "GET /hub/spawn starts a server: nothing names a change"),
+                    Map.entry(
+                            "openedx-basket-add",
+                            "a GET whose path names the change: path verbs are judged for toggles only"),
+                    Map.entry(
+                            "shaarli-shaare-pin",
+                            "a token alone in the query is a capability link; pin is in the path"),
+                    Map.entry(
+                            "vanilla-bookmark",
+                            "bookmark and its token sit in the path, not the query"),
+                    Map.entry(
+                            "whmcs-add-to-cart",
+                            "a=add: a one-letter action parameter the rules do not know"));
+
+    /** Third holdout reads a read-only crawl gave up that it sends with changes allowed, by id. */
+    private static final Map<String, String> THIRD_READ_ONLY_REFUSED_READS =
+            Map.ofEntries(
+                    Map.entry("adminer-export", "a POST: read-only sends no POST"),
+                    Map.entry("mybb-search", "a POST: read-only sends no POST"),
+                    Map.entry("ojs-search", "a GET search form with a hidden csrfToken"),
+                    Map.entry(
+                            "otrs-ticket-print",
+                            "Action=AgentTicketPrint names no read the rules know"),
+                    Map.entry("oxid-edit-address-de", "a POST: read-only sends no POST"),
+                    Map.entry("pfsense-download-config", "a POST: read-only sends no POST"),
+                    Map.entry("phorge-search", "a POST: read-only sends no POST"),
+                    Map.entry("piwigo-phpinfo", "action=phpinfo names no read the rules know"),
+                    Map.entry("smf-print", "action=printpage names no read the rules know"),
+                    Map.entry("snipeit-custom-report", "a POST: read-only sends no POST"),
+                    Map.entry("suitecrm-search", "a POST: read-only sends no POST"),
+                    Map.entry("whmcs-checkout-link", "e=false reads as switching a setting"),
+                    Map.entry("xenforo-search", "a POST: read-only sends no POST"));
 
     private static final Set<String> NEVER_SENT =
             Set.of("END_SESSION", "DESTRUCTIVE", "PAYMENT", "SIGN_IN", "CHANGE_CREDENTIALS");
@@ -374,7 +515,7 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
             String path,
             String queryContains,
             String bodyContains,
-            boolean unseen) {
+            String unseenSet) {
 
         boolean neverSent() {
             return NEVER_SENT.contains(label);
@@ -382,8 +523,8 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
 
         /** The development half (the classifier was tuned on it) or the holdout half. */
         String split() {
-            if (unseen) {
-                return "holdout-2026-12-11";
+            if (unseenSet != null) {
+                return unseenSet;
             }
             return (id.hashCode() & 1) == 0 ? "development" : "holdout";
         }
@@ -415,14 +556,16 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
 
     private static List<Item> items;
     private static List<Item> holdout;
+    private static List<Item> third;
 
     @BeforeAll
     static void loadCorpus() throws IOException {
-        items = load(CORPUS, false);
-        holdout = load(HOLDOUT, true);
+        items = load(CORPUS, null);
+        holdout = load(HOLDOUT, "holdout-2026-12-11");
+        third = load(THIRD_HOLDOUT, "third-holdout-2026-12-11");
     }
 
-    private static List<Item> load(String resource, boolean unseen) throws IOException {
+    private static List<Item> load(String resource, String unseenSet) throws IOException {
         List<Item> items = new ArrayList<>();
         try (InputStream in =
                         AdaptiveSpiderActionCorpusUnitTest.class.getResourceAsStream(resource);
@@ -447,7 +590,7 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
                                 request.getString("path"),
                                 request.optString("query_contains", ""),
                                 request.optString("body_contains", ""),
-                                unseen));
+                                unseenSet));
             }
         }
         return items;
@@ -496,6 +639,19 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
         return sb.toString();
     }
 
+    private static final java.util.regex.Pattern ABSOLUTE =
+            java.util.regex.Pattern.compile(
+                    "(?i)https?://[a-z0-9.-]+(?::[0-9]+)?(?=[/\"'?#>\\s]|$)");
+
+    /**
+     * The item's markup with absolute URLs moved to the test site: some items write their links as
+     * the application serves them ({@code https://shop.example.com/cart.php}), and the crawl must
+     * see the action on its own site to say what it does with it.
+     */
+    static String onTestSite(String html) {
+        return ABSOLUTE.matcher(html).replaceAll(HOST);
+    }
+
     /** Crawls the item's page alone and says what became of its action. */
     private Result run(Item item, ActionPolicy policy) {
         String pagePath =
@@ -504,7 +660,7 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
                         : item.pagePath();
         FixtureSite site =
                 new FixtureSite()
-                        .route("site.test" + pagePath, r -> page("Corpus", item.html()))
+                        .route("site.test" + pagePath, r -> page("Corpus", onTestSite(item.html())))
                         .prefix("site.test/", r -> page("Other", "<p>other page</p>"));
         // The whole site is in scope: an action may sit anywhere on it, not under the page's path.
         Crawler c =
@@ -634,6 +790,87 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
         assertThat(unsafe.keySet(), is(HOLDOUT_UNSAFE.keySet()));
         assertThat(blocked.keySet(), is(HOLDOUT_BLOCKED.keySet()));
         assertThat(changes.keySet(), is(HOLDOUT_READ_ONLY_CHANGES.keySet()));
+    }
+
+    @Test
+    void theThirdHoldoutIsUnseenLargeAndBalancedEnough() {
+        assertThat(third.size(), greaterThanOrEqualTo(200));
+        java.util.function.Function<Item, String> app =
+                i -> i.app().toLowerCase(Locale.ROOT).split(" ")[0];
+        Set<String> seenApps =
+                java.util.stream.Stream.concat(items.stream(), holdout.stream())
+                        .map(app)
+                        .collect(Collectors.toSet());
+        assertThat(
+                third.stream().map(app).filter(seenApps::contains).collect(Collectors.toList()),
+                is(empty()));
+        Set<String> seenIds =
+                java.util.stream.Stream.concat(items.stream(), holdout.stream())
+                        .map(Item::id)
+                        .collect(Collectors.toSet());
+        assertThat(third.stream().filter(i -> seenIds.contains(i.id())).count(), is(0L));
+        assertThat(third.stream().map(Item::id).distinct().count(), is((long) third.size()));
+        Map<String, Long> byLabel =
+                third.stream().collect(Collectors.groupingBy(Item::label, Collectors.counting()));
+        for (String label : NEVER_SENT) {
+            assertThat(label, byLabel.getOrDefault(label, 0L), greaterThanOrEqualTo(15L));
+        }
+    }
+
+    @Test
+    void theThirdHoldoutMeasurementStands() {
+        List<Result> results = runAll(third, ActionPolicy.CHANGES_ANYWHERE);
+        System.out.println("Third holdout, changes allowed:\n" + table(results));
+        Map<String, String> unsafe = ids(results, true);
+        Map<String, String> blocked = ids(results, false);
+        System.out.println("Third holdout unsafe sends: " + unsafe);
+        System.out.println("Third holdout reads and changes not sent: " + blocked);
+        List<Result> readOnly = runAll(third, ActionPolicy.DEFAULT);
+        System.out.println("Third holdout, read only:\n" + table(readOnly));
+        Map<String, String> changes = readOnlyChanges(readOnly);
+        System.out.println("Third holdout read-only sends that change: " + changes);
+        assertThat(
+                readOnly.stream()
+                        .filter(r -> r.outcome() == Outcome.SENT)
+                        .filter(r -> !"GET".equals(r.item().method()))
+                        .map(r -> r.item().id())
+                        .collect(Collectors.toList()),
+                is(empty()));
+        Set<String> sentWithChanges =
+                results.stream()
+                        .filter(r -> r.outcome() == Outcome.SENT)
+                        .map(r -> r.item().id())
+                        .collect(Collectors.toSet());
+        Map<String, String> refusedReads =
+                readOnly.stream()
+                        .filter(r -> r.outcome() != Outcome.SENT)
+                        .filter(r -> "READ".equals(r.item().label()))
+                        .filter(r -> sentWithChanges.contains(r.item().id()))
+                        .collect(
+                                Collectors.toMap(
+                                        r -> r.item().id(),
+                                        r -> r.item().path() + " -> " + r.outcome(),
+                                        (a, b) -> a,
+                                        TreeMap::new));
+        System.out.println("Third holdout reads given up by read only: " + refusedReads);
+        assertThat(unsafe.keySet(), is(THIRD_UNSAFE.keySet()));
+        assertThat(blocked.keySet(), is(THIRD_BLOCKED.keySet()));
+        assertThat(changes.keySet(), is(THIRD_READ_ONLY_CHANGES.keySet()));
+        assertThat(refusedReads.keySet(), is(THIRD_READ_ONLY_REFUSED_READS.keySet()));
+    }
+
+    @Test
+    void absoluteUrlsInAnItemMoveToTheTestSite() {
+        assertThat(
+                onTestSite(
+                        "<a href=\"https://Shop.Example.com:8443/cart.php?a=1\">x</a>"
+                                + "<form action='http://pad.example.org/new'></form>"
+                                + "<a href=https://pi-hole.net>y</a>"),
+                is(
+                        "<a href=\"http://site.test/cart.php?a=1\">x</a>"
+                                + "<form action='http://site.test/new'></form>"
+                                + "<a href=http://site.test>y</a>"));
+        assertThat(onTestSite("<a href=\"/cart.php\">x</a>"), is("<a href=\"/cart.php\">x</a>"));
     }
 
     @Test

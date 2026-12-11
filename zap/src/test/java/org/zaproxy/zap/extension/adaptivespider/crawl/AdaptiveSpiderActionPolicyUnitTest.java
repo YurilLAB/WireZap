@@ -331,6 +331,106 @@ class AdaptiveSpiderActionPolicyUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void readOnlyRefusesOneTimeTokensNextToOtherParametersAndToggles() {
+        ActionPolicy readOnly = ActionPolicy.DEFAULT;
+        for (String changing :
+                List.of(
+                        "/posting.php?mode=bump&t=1294&hash=8d41b7c0",
+                        "/buglist.cgi?cmdtype=dorem&remaction=forget&token=1765430000-yQ3pX0w9",
+                        "/item?id=4&nonce=a1b2c3d4e5",
+                        "/Helpers/Toggle/TicketBookmark?id=1187",
+                        "/api/togglefavorite/12",
+                        "/settings/toggle")) {
+            assertThat(
+                    changing,
+                    readOnly.refusal(RiskClass.READ, url(HOST + changing)),
+                    startsWith("read-only crawl: "));
+            assertThat(
+                    changing,
+                    ActionPolicy.CHANGES_ANYWHERE.refusal(RiskClass.READ, url(HOST + changing)),
+                    is(nullValue()));
+        }
+        for (String reading :
+                List.of(
+                        // A token alone is a capability link: a share or a download.
+                        "/share?token=a1b2c3d4e5f6",
+                        "/download?hash=8d41b7c0",
+                        // Not a one-time value: too short, letters only, digits only.
+                        "/topic?t=12&hash=ab12",
+                        "/list?view=all&token=page",
+                        "/list?view=all&token=nextpagetoken",
+                        "/list?view=all&token=1765430000",
+                        "/list?view=all&hash=main",
+                        // A plural or a past tense is not the verb.
+                        "/admin/toggles",
+                        "/changes/toggled",
+                        "/feature-flags?tokens=a1b2c3d4e5&x=1")) {
+            assertThat(
+                    reading,
+                    readOnly.refusal(RiskClass.READ, url(HOST + reading)),
+                    is(nullValue()));
+        }
+        assertThat(
+                readOnly.refusal(
+                        RiskClass.READ, url(HOST + "/posting.php?mode=bump&t=1294&hash=8d41b7c0")),
+                is(
+                        "read-only crawl: a GET with a one-time token and other parameters is an"
+                                + " action: hash"));
+        assertThat(
+                readOnly.refusal(RiskClass.READ, url(HOST + "/Helpers/Toggle/TicketBookmark")),
+                is("read-only crawl: a GET path that names a toggle: toggle"));
+        // A GET form's hidden token is the page's; a field the crawl typed into is its own.
+        assertThat(
+                readOnly.refusal(
+                        RiskClass.READ,
+                        url(HOST + "/createaccount.cgi?login=a%40b.test&token=17654-Hx7Qv2Lm"),
+                        Set.of("login")),
+                startsWith("read-only crawl: a GET with a one-time token"));
+        assertThat(
+                readOnly.refusal(
+                        RiskClass.READ,
+                        url(HOST + "/lookup?token=a1b2c3d4e5&format=json"),
+                        Set.of("token")),
+                is(nullValue()));
+    }
+
+    @Test
+    void aSignInPathThatNamesAnIdentityProviderIsAFederatedSignIn() {
+        RiskClassifier classifier = new RiskClassifier();
+        for (String signIn :
+                List.of(
+                        "/login/service/github",
+                        "/accounts/login/social/github",
+                        "/auth/gitlab",
+                        "/users/auth/google_oauth2",
+                        "/signin-microsoft",
+                        "/dologin/okta")) {
+            assertThat(
+                    signIn,
+                    classifier.classifyLink("GET", url(HOST + signIn), "", "").riskClass(),
+                    is(RiskClass.SIGN_IN));
+        }
+        for (String reading :
+                List.of(
+                        "/login/forgot_password.php",
+                        "/integrations/github",
+                        "/blog/google-analytics",
+                        "/authors/apple",
+                        "/login")) {
+            assertThat(
+                    reading,
+                    classifier.classifyLink("GET", url(HOST + reading), "", "").riskClass(),
+                    is(RiskClass.READ));
+        }
+        assertThat(
+                classifier
+                        .classifyLink(
+                                "GET", url(HOST + "/login/service/github"), "Вход с GitHub", "")
+                        .reason(),
+                is("federated sign-in: github"));
+    }
+
+    @Test
     void aPathologicalAllowlistPatternRefusesTheChangeInsteadOfHanging() {
         // Java 17 memoises the classic (a+)+b, but (.*a){12} still backtracks about n^12 times on
         // a run of a's that does not end the URL: 1.3 s at 28 characters, hours at 64.
