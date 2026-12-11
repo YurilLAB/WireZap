@@ -46,6 +46,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import org.apache.commons.httpclient.Cookie;
 import org.apache.commons.httpclient.URI;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -59,6 +60,7 @@ import org.zaproxy.zap.network.HttpSenderContext;
 import org.zaproxy.zap.network.HttpSenderImpl;
 import org.zaproxy.zap.network.HttpSenderListener;
 import org.zaproxy.zap.network.SpiderSignInWatch;
+import org.zaproxy.zap.session.SessionHttpState;
 import org.zaproxy.zap.users.User;
 import org.zaproxy.zap.utils.Stats;
 import org.zaproxy.zap.utils.StatsListener;
@@ -651,6 +653,44 @@ class HttpSenderUnitTest {
                                         + " application/x-www-form-urlencoded\r\n\r\n"));
         signIn.setRequestBody("username=ZAP&password=ZAP");
         sender.sendAndReceive(signIn);
+    }
+
+    @Test
+    void shouldApplyTheCookiesAnAnswerDeletedWhenTheSendEnds() throws Exception {
+        // Given: the user's session state, and an answer that deletes one of its cookies, written
+        // back as the network add-on does (copy before sending, clear and add back after).
+        FakeImpl fake = useFake();
+        SessionHttpState state = new SessionHttpState();
+        state.addCookie(new Cookie("example.org", "SESSION", "s1", "/", null, false));
+        state.addCookie(new Cookie("example.org", "flash", "saved", "/", null, false));
+        fake.responder =
+                message -> {
+                    List<Cookie> copy = new ArrayList<>(List.of(state.getCookies()));
+                    copy.removeIf(c -> c.getName().equals("flash"));
+                    state.clearCookies();
+                    copy.forEach(state::addCookie);
+                    FakeImpl.respond(message, 200, "page", "Set-Cookie: flash=; Max-Age=0");
+                };
+        HttpSender scanner = new HttpSender(HttpSender.ACTIVE_SCANNER_INITIATOR);
+        HttpMessage message = new HttpMessage(new URI(url(), true));
+        // When: an active scan task's thread sends once, then ends.
+        Thread task =
+                new Thread(
+                        () -> {
+                            try {
+                                scanner.sendAndReceive(message);
+                            } catch (IOException e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+        task.start();
+        task.join();
+        // Then
+        List<String> names = new ArrayList<>();
+        for (Cookie c : state.getCookies()) {
+            names.add(c.getName());
+        }
+        assertThat(names, contains("SESSION"));
     }
 
     @Test

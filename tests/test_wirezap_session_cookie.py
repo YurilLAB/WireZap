@@ -1,6 +1,8 @@
 """The session-cookie benchmark's site: sign-in, cookies on every answer, and how rule requests are counted."""
 
+import contextlib
 import http.client
+import io
 import unittest
 from urllib.parse import urlencode, urlsplit
 
@@ -66,6 +68,59 @@ class SessionSiteTest(unittest.TestCase):
             self.assertEqual(counts["signed_out_answers"], 2)
             self.assertEqual(counts["sessions"], 1)
 
+
+    def sign_in(self, site):
+        _, cookies = request(site, "POST", "/login",
+                             body=urlencode({"username": bench.USER, "password": bench.PASSWORD}))
+        return [c for c in cookies if c.startswith("sessionid=")][0].split(";")[0]
+
+    def test_the_nth_view_can_end_the_session_for_real(self):
+        with bench.SessionSite(signed_out_every=3, end_session=True) as site:
+            sid = self.sign_in(site)
+            statuses = [request(site, "GET", f"/items/{n}", cookie=sid, rule=True)[0] for n in range(1, 6)]
+            self.assertEqual(statuses, [200, 200, 302, 302, 302])
+            counts = site.counts()
+            self.assertEqual(counts["signed_out_answers"], 1)
+            self.assertEqual(counts["rule_signed_out"], 3)
+            self.assertEqual(counts["rule_stale_session"], 2)
+            self.assertEqual(counts["sessions"], 1)
+            self.assertEqual(counts["revocations"], 0)
+            # A new sign-in works again.
+            self.assertEqual(request(site, "GET", "/home", cookie=self.sign_in(site))[0], 200)
+
+    def test_signing_in_can_end_the_users_other_sessions(self):
+        for single in (False, True):
+            with self.subTest(single_session=single), bench.SessionSite(single_session=single) as site:
+                first = self.sign_in(site)
+                second = self.sign_in(site)
+                self.assertEqual(request(site, "GET", "/home", cookie=first)[0], 302 if single else 200)
+                self.assertEqual(request(site, "GET", "/home", cookie=second)[0], 200)
+                self.assertEqual(site.counts()["sessions"], 2)
+
+    def test_an_ended_session_coming_back_ends_every_session_with_reuse_detection(self):
+        for reuse in (False, True):
+            with self.subTest(reuse_detection=reuse), \
+                    bench.SessionSite(single_session=True, reuse_detection=reuse) as site:
+                old = self.sign_in(site)
+                new = self.sign_in(site)
+                self.assertEqual(request(site, "GET", "/items/1", cookie=old, rule=True)[0], 302)
+                self.assertEqual(request(site, "GET", "/home", cookie=new)[0], 302 if reuse else 200)
+                # Again, with no session left to end: not another revocation.
+                request(site, "GET", "/items/2", cookie=old, rule=True)
+                counts = site.counts()
+                self.assertEqual(counts["revocations"], 1 if reuse else 0)
+                self.assertEqual(counts["rule_stale_session"], 2)
+
+    def test_a_session_the_site_never_issued_is_not_reuse(self):
+        with bench.SessionSite(reuse_detection=True) as site:
+            sid = self.sign_in(site)
+            request(site, "GET", "/items/1", cookie="sessionid=forged", rule=True)
+            self.assertEqual(request(site, "GET", "/home", cookie=sid)[0], 200)
+            self.assertEqual(site.counts()["revocations"], 0)
+
+    def test_end_session_needs_signed_out_every(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            bench.main(["/nonexistent", "--end-session"])
 
 if __name__ == "__main__":
     unittest.main()

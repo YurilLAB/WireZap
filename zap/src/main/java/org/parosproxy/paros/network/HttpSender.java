@@ -136,6 +136,7 @@ import org.zaproxy.zap.network.HttpSenderContext;
 import org.zaproxy.zap.network.HttpSenderImpl;
 import org.zaproxy.zap.network.HttpSenderListener;
 import org.zaproxy.zap.network.SpiderSignInWatch;
+import org.zaproxy.zap.session.SessionHttpState;
 import org.zaproxy.zap.users.User;
 
 public class HttpSender {
@@ -720,6 +721,10 @@ public class HttpSender {
                 impl.sendAndReceive(ctx, requestConfig, message, file);
             }
         } finally {
+            // The implementation has written the answer's cookies back to the user's session:
+            // apply the cookies it deleted now, not at this thread's next send, which an active
+            // scan task's thread may never make.
+            SessionHttpState.finishWriteBack();
             restoreInSend(outer);
         }
         CrawlResponseReuse.getInstance().afterSend(crawlRequest, message, pending.received());

@@ -49,7 +49,8 @@ import org.apache.commons.httpclient.HttpState;
  *   <li>a cookie added back unchanged since that read is skipped, so it never overwrites a value
  *       another thread set meanwhile; a new or changed cookie (the answer set it) is applied;
  *   <li>a cookie the thread read and did not add back (the answer deleted it, or it expired) is
- *       removed at the thread's next read, and only if nobody changed it since;
+ *       removed when the send ends ({@link #finishWriteBack()}), or else at the thread's next read,
+ *       and only if nobody changed it since;
  *   <li>a write-back of a request sent with another session's cookies (the user signed in again
  *       while it was in flight) is ignored: those cookies belong to the old session.
  * </ul>
@@ -153,10 +154,12 @@ public class SessionHttpState extends HttpState {
 
     /**
      * Finishes the calling thread's last write-back: removes the cookies it read and did not add
-     * back, where nobody changed them since. Called on the thread's next read; a thread that never
-     * reads again leaves them.
+     * back, where nobody changed them since. {@code HttpSender} calls it when each send ends, once
+     * the sender has written the answer's cookies back, so a thread that never sends again (an
+     * active scan task's thread ends with its task) still applies the cookies its last answer
+     * deleted. The thread's next read calls it too, for senders that do not.
      */
-    static void finishWriteBack() {
+    public static void finishWriteBack() {
         Read read = LAST_READ.get();
         if (read == null) {
             return;
