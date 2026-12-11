@@ -36,6 +36,7 @@
 // ZAP: 2019/06/01 Normalise line endings.
 // ZAP: 2019/06/05 Normalise format/style.
 // ZAP: 2022/02/25 Remove code deprecated in 2.5.0
+// WireZap: Allow an attack in a parameter's name, for VariantParameterNames (zaproxy#343).
 package org.parosproxy.paros.core.scanner;
 
 import java.net.URLEncoder;
@@ -191,6 +192,31 @@ public abstract class VariantAbstractQuery implements Variant {
             String name,
             String value,
             boolean escaped) {
+        return setParameter(msg, originalPair, name, value, escaped, false);
+    }
+
+    /**
+     * WireZap: puts {@code name} in place of the name of the given parameter and keeps its value,
+     * for {@link VariantParameterNames}.
+     *
+     * @param msg the message to change.
+     * @param originalPair the parameter, one of {@link #getParamList()}.
+     * @param name the new name.
+     * @param escaped {@code true} if the name is already escaped, {@code false} to escape it.
+     * @return the new query or body.
+     */
+    String setParameterName(
+            HttpMessage msg, NameValuePair originalPair, String name, boolean escaped) {
+        return setParameter(msg, originalPair, name, null, escaped, true);
+    }
+
+    private String setParameter(
+            HttpMessage msg,
+            NameValuePair originalPair,
+            String name,
+            String value,
+            boolean escaped,
+            boolean replaceName) {
         // We need the correct parameter parser to use the right separators
         ParameterParser parser;
         if (originalPair.getType() == NameValuePair.TYPE_POST_DATA) {
@@ -216,7 +242,15 @@ public abstract class VariantAbstractQuery implements Variant {
         for (int i = 0; i < getParamList().size(); i++) {
             pair = getParamList().get(i);
             String origName = originalNames.get(i);
-            if (i == originalPair.getPosition()) {
+            if (i == originalPair.getPosition() && replaceName) {
+                isAppended =
+                        paramAppend(
+                                sb,
+                                escaped ? name : getEscapedName(msg, name),
+                                getEscapedValue(msg, pair.getValue()),
+                                parser);
+
+            } else if (i == originalPair.getPosition()) {
                 isAppended =
                         paramAppend(
                                 sb,

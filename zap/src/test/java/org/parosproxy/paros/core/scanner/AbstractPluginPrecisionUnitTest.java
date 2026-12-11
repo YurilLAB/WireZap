@@ -24,6 +24,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -36,6 +37,7 @@ import java.util.List;
 import org.apache.commons.httpclient.URI;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.parosproxy.paros.Constant;
 import org.parosproxy.paros.model.Model;
 import org.parosproxy.paros.network.HttpMessage;
 import org.parosproxy.paros.network.HttpResponseHeader;
@@ -204,5 +206,309 @@ class AbstractPluginPrecisionUnitTest extends WithConfigsTest {
                 .raise();
         // Then
         verify(parent, never()).alertFound(any(Alert.class));
+    }
+
+    private static final String MORE_DATA_KEY =
+            "ascanrules.sqlinjection.alert.booleanbased.extrainfo.datanotexists";
+    private static final String MORE_DATA_NOTE =
+            "Data was NOT returned for the original parameter.";
+
+    /** Answers each request with the given body for the original value, and another for others. */
+    private void answerLogin(String originalBody, String attackBody) throws IOException {
+        lenient()
+                .doAnswer(
+                        invocation -> {
+                            HttpMessage probe = invocation.getArgument(0);
+                            String url = probe.getRequestHeader().getURI().toString();
+                            probes.add(probe.getRequestHeader().getMethod() + " " + url);
+                            probe.setResponseHeader(
+                                    new HttpResponseHeader(
+                                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"));
+                            probe.setResponseBody(
+                                    url.endsWith("password=bar") ? originalBody : attackBody);
+                            return null;
+                        })
+                .when(sender)
+                .sendAndReceive(any(HttpMessage.class), eq(false));
+    }
+
+    private void raiseMoreData() throws Exception {
+        given(Constant.messages.containsKey(MORE_DATA_KEY)).willReturn(true);
+        given(Constant.messages.getString(MORE_DATA_KEY)).willReturn(MORE_DATA_NOTE);
+        scanWith(
+                "bar' OR '1'='1' -- ",
+                "bar' OR '1'='1' -- ",
+                "The page results were successfully manipulated.\n" + MORE_DATA_NOTE);
+    }
+
+    /**
+     * Scans the recorded sign-in request (no rows for {@code password=bar}) with a rule that raises
+     * one alert of the boolean check, with the given attack, the value of the request it attaches
+     * to the alert, and the other information.
+     */
+    private void scanWith(String attack, String attached, String otherInfo) throws Exception {
+        Variant variant = mock(Variant.class);
+        NameValuePair password =
+                new NameValuePair(NameValuePair.TYPE_QUERY_STRING, "password", "bar", 0);
+        lenient()
+                .when(variant.setParameter(any(), any(), any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            HttpMessage message = invocation.getArgument(0);
+                            message.getRequestHeader()
+                                    .getURI()
+                                    .setEscapedQuery(
+                                            "password="
+                                                    + AbstractPlugin.getURLEncode(
+                                                            invocation.getArgument(3)));
+                            return null;
+                        });
+        lenient().when(variant.getParamList()).thenReturn(List.of(password));
+        org.zaproxy.zap.extension.ascan.VariantFactory factory =
+                mock(org.zaproxy.zap.extension.ascan.VariantFactory.class);
+        lenient().when(factory.createVariants(any(), any())).thenReturn(List.of(variant));
+        RaisingRule rule = new RaisingRule(factory, attack, attached, otherInfo);
+        HttpMessage recorded =
+                new HttpMessage(new URI("http://shop.example/login?password=bar", true));
+        recorded.setResponseHeader("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n");
+        recorded.setResponseBody("<p>No results</p>");
+        rule.init(recorded, parent);
+        rule.scan();
+    }
+
+    @Test
+    void shouldDropAMoreDataSqlAlertWhenTheOriginalNowGetsTheSamePage() throws Exception {
+        // Given: other requests changed the table, so the original value now shows the rows too.
+        answerLogin("<p>foo</p><p>admin</p>", "<p>foo</p><p>admin</p>");
+        // When
+        raiseMoreData();
+        // Then
+        verify(parent, never()).alertFound(any(Alert.class));
+        assertThat(
+                probes,
+                is(
+                        equalTo(
+                                List.of(
+                                        "GET http://shop.example/login?password=bar",
+                                        "GET http://shop.example/login?password=bar%27+OR+%271%27%3D%271%27+--+"))));
+    }
+
+    @Test
+    void shouldKeepAMoreDataSqlAlertWhenTheAttackStillGetsMoreData() throws Exception {
+        // Given
+        answerLogin("<p>No results</p>", "<p>foo</p><p>admin</p>");
+        // When
+        raiseMoreData();
+        // Then
+        verify(parent).alertFound(any(Alert.class));
+        assertThat(probes.size(), is(equalTo(2)));
+    }
+
+    @Test
+    void shouldSendTheRestrictingValueForALessDataSqlAlert() throws Exception {
+        // Given
+        String lessKey = "ascanrules.sqlinjection.alert.booleanbased.extrainfo.dataexists";
+        String lessNote = "Data was returned for the original parameter.";
+        given(Constant.messages.containsKey(lessKey)).willReturn(true);
+        given(Constant.messages.getString(lessKey)).willReturn(lessNote);
+        answerLogin("<p>foo</p>", "<p>foo</p>");
+        // When
+        scanWith(
+                "bar' AND '1'='1' -- ",
+                "bar' AND '1'='1' -- ",
+                "using the boolean conditions [bar' AND '1'='1' -- ] and [bar' AND '1'='2' -- ]\n"
+                        + lessNote);
+        // Then
+        verify(parent, never()).alertFound(any(Alert.class));
+        assertThat(
+                probes,
+                is(
+                        equalTo(
+                                List.of(
+                                        "GET http://shop.example/login?password=bar",
+                                        "GET http://shop.example/login?password=bar%27+AND+%271%27%3D%272%27+--+"))));
+    }
+
+    @Test
+    void shouldTakeTheOriginalValueOutOfThePagesBeforeComparing() throws Exception {
+        // Given: the page echoes the value it was given, and other requests put rows in the table.
+        given(Constant.messages.containsKey(MORE_DATA_KEY)).willReturn(true);
+        given(Constant.messages.getString(MORE_DATA_KEY)).willReturn(MORE_DATA_NOTE);
+        lenient()
+                .doAnswer(
+                        invocation -> {
+                            HttpMessage probe = invocation.getArgument(0);
+                            probes.add(probe.getRequestHeader().getURI().toString());
+                            String value =
+                                    java.net.URLDecoder.decode(
+                                            probe.getRequestHeader()
+                                                    .getURI()
+                                                    .getEscapedQuery()
+                                                    .substring("password=".length()),
+                                            java.nio.charset.StandardCharsets.UTF_8);
+                            probe.setResponseHeader(
+                                    new HttpResponseHeader(
+                                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"));
+                            probe.setResponseBody(
+                                    "<p>Results for " + value + "</p><p>foo</p><p>admin</p>");
+                            return null;
+                        })
+                .when(sender)
+                .sendAndReceive(any(HttpMessage.class), eq(false));
+        // When
+        raiseMoreData();
+        // Then
+        verify(parent, never()).alertFound(any(Alert.class));
+        assertThat(probes.size(), is(equalTo(2)));
+    }
+
+    @Test
+    void shouldSendTheAttackNotTheRequestTheRuleAttached() throws Exception {
+        // Given: as on DVWA's blind SQL injection page, the original value finds no user, OR 1=1
+        // finds one, and the rule attaches its AND 1=1 request (which finds none) to the alert.
+        given(Constant.messages.containsKey(MORE_DATA_KEY)).willReturn(true);
+        given(Constant.messages.getString(MORE_DATA_KEY)).willReturn(MORE_DATA_NOTE);
+        lenient()
+                .doAnswer(
+                        invocation -> {
+                            HttpMessage probe = invocation.getArgument(0);
+                            String url = probe.getRequestHeader().getURI().toString();
+                            probes.add(url);
+                            probe.setResponseHeader(
+                                    new HttpResponseHeader(
+                                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"));
+                            probe.setResponseBody(
+                                    url.contains("+OR+")
+                                            ? "<p>User exists</p>"
+                                            : "<p>No results</p>");
+                            return null;
+                        })
+                .when(sender)
+                .sendAndReceive(any(HttpMessage.class), eq(false));
+        // When
+        scanWith(
+                "bar' OR '1'='1' -- ",
+                "bar' AND '1'='1' -- ",
+                "The page results were successfully manipulated using the boolean conditions"
+                        + " [bar' AND '1'='1' -- ] and [bar' OR '1'='1' -- ]\n"
+                        + MORE_DATA_NOTE);
+        // Then
+        verify(parent).alertFound(any(Alert.class));
+        assertThat(
+                probes,
+                is(
+                        equalTo(
+                                List.of(
+                                        "http://shop.example/login?password=bar",
+                                        "http://shop.example/login?password=bar%27+OR+%271%27%3D%271%27+--+"))));
+    }
+
+    /**
+     * A SQL injection rule that raises one alert of its boolean check on the parameter it scans.
+     */
+    private static class RaisingRule extends AbstractAppParamPlugin {
+        private final org.zaproxy.zap.extension.ascan.VariantFactory factory;
+        private final String attack;
+        private final String attached;
+        private final String otherInfo;
+
+        RaisingRule(
+                org.zaproxy.zap.extension.ascan.VariantFactory factory,
+                String attack,
+                String attached,
+                String otherInfo) {
+            this.factory = factory;
+            this.attack = attack;
+            this.attached = attached;
+            this.otherInfo = otherInfo;
+        }
+
+        @Override
+        org.zaproxy.zap.extension.ascan.VariantFactory getVariantFactory() {
+            return factory;
+        }
+
+        @Override
+        public void scan(HttpMessage msg, String param, String value) {
+            HttpMessage attackMessage = getNewMsg();
+            setParameter(attackMessage, param, attached);
+            try {
+                attackMessage.setResponseHeader("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n");
+            } catch (org.parosproxy.paros.network.HttpMalformedHeaderException e) {
+                throw new IllegalStateException(e);
+            }
+            attackMessage.setResponseBody("<p>foo</p>");
+            newAlert()
+                    .setParam(param)
+                    .setAttack(attack)
+                    .setOtherInfo(otherInfo)
+                    .setMessage(attackMessage)
+                    .raise();
+        }
+
+        @Override
+        public int getId() {
+            return 40018;
+        }
+
+        @Override
+        public String getName() {
+            return "SQL Injection";
+        }
+
+        @Override
+        public String getDescription() {
+            return "";
+        }
+
+        @Override
+        public int getCategory() {
+            return 0;
+        }
+
+        @Override
+        public String getSolution() {
+            return "";
+        }
+
+        @Override
+        public String getReference() {
+            return "";
+        }
+
+        @Override
+        public void init() {}
+    }
+
+    @Test
+    void shouldRefreshTheAntiCsrfTokensOfTheComparisonRequests() throws Exception {
+        // Given: the scan handles anti-CSRF tokens, as the rule's own requests had them refreshed.
+        answerLogin("<p>No results</p>", "<p>foo</p><p>admin</p>");
+        org.zaproxy.zap.extension.anticsrf.ExtensionAntiCSRF antiCsrf =
+                mock(org.zaproxy.zap.extension.anticsrf.ExtensionAntiCSRF.class);
+        given(
+                        extensionLoader.getExtension(
+                                org.zaproxy.zap.extension.anticsrf.ExtensionAntiCSRF.class))
+                .willReturn(antiCsrf);
+        given(parent.handleAntiCsrfTokens()).willReturn(true);
+        // When
+        raiseMoreData();
+        // Then
+        verify(antiCsrf, org.mockito.Mockito.times(2))
+                .regenerateAntiCsrfToken(any(HttpMessage.class), any(), any(), eq(false));
+        assertThat(probes.size(), is(equalTo(2)));
+        verify(parent).alertFound(any(Alert.class));
+    }
+
+    @Test
+    void shouldKeepAMoreDataSqlAlertWhenTheComparisonCannotBeSent() throws Exception {
+        // Given
+        doThrow(new IOException("reset"))
+                .when(sender)
+                .sendAndReceive(any(HttpMessage.class), eq(false));
+        // When
+        raiseMoreData();
+        // Then
+        verify(parent).alertFound(any(Alert.class));
     }
 }

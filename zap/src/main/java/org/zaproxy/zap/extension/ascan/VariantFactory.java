@@ -38,6 +38,7 @@ import org.parosproxy.paros.core.scanner.VariantJSONQuery;
 import org.parosproxy.paros.core.scanner.VariantMultipartFormParameters;
 import org.parosproxy.paros.core.scanner.VariantODataFilterQuery;
 import org.parosproxy.paros.core.scanner.VariantODataIdQuery;
+import org.parosproxy.paros.core.scanner.VariantParameterNames;
 import org.parosproxy.paros.core.scanner.VariantPlainBody;
 import org.parosproxy.paros.core.scanner.VariantScript;
 import org.parosproxy.paros.core.scanner.VariantURLPath;
@@ -113,6 +114,17 @@ public class VariantFactory {
             if ((enabledRPC & ScannerParam.RPC_DWR) != 0) {
                 listVariant.add(new VariantDirectWebRemotingQuery());
             }
+        }
+
+        // WireZap: then the names of the query and body parameters (zaproxy#343).
+        boolean queryNames = (targets & ScannerParam.TARGET_QUERYSTRING) != 0;
+        boolean formNames = (targets & ScannerParam.TARGET_POSTDATA) != 0;
+        VariantParameterNames.Mode namesMode =
+                VariantParameterNames.getMode(scanOptions.getConfig());
+        if ((queryNames || formNames) && namesMode != VariantParameterNames.Mode.OFF) {
+            listVariant.add(
+                    new VariantParameterNames(
+                            queryNames, formNames, namesMode == VariantParameterNames.Mode.PROBE));
         }
 
         if ((targets & ScannerParam.TARGET_HTTPHEADERS) != 0) {

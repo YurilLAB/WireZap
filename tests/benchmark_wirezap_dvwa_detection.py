@@ -36,7 +36,9 @@ So that scans of different crawls can be compared, each row also records how far
 status, time, requests and alerts as the scanner reports them (``scan_rules``), the rules the scan did not
 finish (``scan_unfinished``), the requests DVWA received from each rule (``scan_requests_by_rule``, from
 ``X-ZAP-Scan-ID``), those DVWA answered with its sign-in page (``scan_signed_out``: sent without a live session)
-and how many URLs the Sites tree held when the scan started from it (``site_urls``). ``zap_version`` names the
+and how many URLs the Sites tree held when the scan started from it (``site_urls``), and how many parameter names
+WireZap probed and then attacked (``name_probes``), and how many alerts WireZap's alert precision checks
+dropped, by rule (``precision_drops``). ``zap_version`` names the
 ZAP or WireZap that ran, so stock ZAP can be measured the same way.
 """
 
@@ -108,6 +110,10 @@ def grade_alerts(alerts, base):
 def _path_and_query(url):
     parts = urlsplit(url)
     return parts.path + ("?" + parts.query if parts.query else "")
+
+
+NAME_PROBES = "stats.wirezap.ascan.paramNames"
+PRECISION_DROPS = "stats.wirezap.alerts.precision."
 
 
 def scan_rules(progress):
@@ -232,6 +238,9 @@ def measure(installation, upstream, *, engine, action_mode=None, crawl_minutes=3
                 alerts = unwrap(api.call("alert", "view", "alerts", baseurl=base, start="0", count="100000"),
                                 "alerts")
                 sites = unwrap(api.call("core", "view", "sites"), "sites")
+                # WireZap's probes of parameter names: names probed and names attacked.
+                name_probes = unwrap(api.call("stats", "view", "stats", keyPrefix=NAME_PROBES), "stats")
+                precision_drops = unwrap(api.call("stats", "view", "stats", keyPrefix=PRECISION_DROPS), "stats")
                 status = "measured" if crawled and scanned else "incomplete"
             except (OSError, ZapApiError, ValueError, KeyError, IndexError) as error:
                 print(f"dvwa detection: {error}", file=sys.stderr)
@@ -248,6 +257,8 @@ def measure(installation, upstream, *, engine, action_mode=None, crawl_minutes=3
                 "crawl_paths_ok": len({e.path for e in log[:crawl_requests] if e.status == 200}),
                 "sites": sites, "host_nodes": sum(1 for s in sites if s.rstrip("/") == base),
                 "site_urls": len(urls) if isinstance(urls, list) else None, "scan_rules": rules,
+                "name_probes": name_probes if isinstance(name_probes, dict) else {},
+                "precision_drops": precision_drops if isinstance(precision_drops, dict) else {},
                 "scan_unfinished": unfinished(rules),
                 "scan_requests_by_rule": dict(sorted(Counter(e.scan_id or "none" for e in scan_log).items())),
                 # Rule requests DVWA answered with its sign-in page: they went without a live session, so the

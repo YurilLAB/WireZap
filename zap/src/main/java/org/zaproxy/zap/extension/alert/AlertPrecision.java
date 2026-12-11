@@ -24,16 +24,20 @@ import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.commons.configuration.FileConfiguration;
 import org.apache.commons.httpclient.URI;
 import org.apache.commons.httpclient.URIException;
+import org.apache.commons.text.StringEscapeUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.parosproxy.paros.Constant;
@@ -66,6 +70,11 @@ import org.zaproxy.zap.utils.Stats;
  *       {@code -min} suffix, which the Retire.js reference drops before comparing versions.
  *   <li>Path Traversal's file name check (6-5) when the response it saw came through a redirect to
  *       the parameter's value: see {@link #redirectsToValue(HttpMessage, String)}.
+ *   <li>SQL Injection's boolean check (40018), which got more data with {@code OR 1=1} or less with
+ *       {@code AND 1=2}, when the original value, sent again with that value, gets the same page:
+ *       the page changed between the rule's requests (other requests changed the data it shows), so
+ *       the difference did not come from the parameter. See {@link #dropAfterComparison(Alert,
+ *       HttpMessage, HttpMessage, HttpMessage, String, String)}.
  * </ul>
  *
  * <p>{@code -config wirezap.alerts.precision=false} turns the checks off. Dropped alerts are
@@ -88,6 +97,20 @@ public final class AlertPrecision {
     static final int VULNERABLE_LIBRARY = 10003;
     static final int PATH_TRAVERSAL = 6;
     static final String PATH_TRAVERSAL_FILE_NAME = "6-5";
+
+    /**
+     * The SQL Injection rule's note on the alerts of its boolean check that got more data with
+     * {@code OR 1=1} than the original value gave (ascanrules).
+     */
+    static final String SQL_MORE_DATA_NOTE =
+            "ascanrules.sqlinjection.alert.booleanbased.extrainfo.datanotexists";
+
+    /**
+     * The SQL Injection rule's note on the alerts of its boolean check that restricted the data the
+     * original value gave with {@code AND 1=2} (ascanrules).
+     */
+    static final String SQL_LESS_DATA_NOTE =
+            "ascanrules.sqlinjection.alert.booleanbased.extrainfo.dataexists";
 
     private static final Logger LOGGER = LogManager.getLogger(AlertPrecision.class);
 
@@ -592,6 +615,186 @@ public final class AlertPrecision {
         }
         dropped(alert, "the page redirects to the value, and the 200 came from the redirect");
         return true;
+    }
+
+    /**
+     * Tells whether an active alert needs its original request and another request sent again, one
+     * after the other, before it is kept: an alert of the SQL Injection rule's boolean check (more
+     * data with {@code OR 1=1}, or less with {@code AND 1=2}), which {@link
+     * #dropAfterComparison(Alert, HttpMessage, HttpMessage, HttpMessage, String, String)} checks,
+     * while the checks are on. {@link #restrictingValue(Alert)} says which other request to send.
+     *
+     * @param alert the alert.
+     * @return {@code true} if the caller should send the two requests.
+     */
+    public static boolean needsOriginalComparison(Alert alert) {
+        if (alert.getPluginId() != SQL_INJECTION
+                || alert.getMessage() == null
+                || alert.getAttack() == null
+                || alert.getOtherInfo() == null) {
+            return false;
+        }
+        String more = message(SQL_MORE_DATA_NOTE);
+        String less = message(SQL_LESS_DATA_NOTE);
+        boolean booleanCheck =
+                (more != null && alert.getOtherInfo().contains(more))
+                        || (less != null
+                                && alert.getOtherInfo().contains(less)
+                                && restrictingValue(alert) != null);
+        return booleanCheck && isEnabled();
+    }
+
+    /**
+     * The value the SQL Injection rule's boolean check restricted the data with ({@code AND 1=2}),
+     * for an alert of that check that restricted the data; {@code null} for one that got more data
+     * with {@code OR 1=1}, whose own request is sent again instead.
+     *
+     * <p>The rule names both conditions in the alert's other information, the attack first: "using
+     * the boolean conditions [attack] and [restricting value]".
+     *
+     * @param alert the alert.
+     * @return the value, or {@code null}.
+     */
+    public static String restrictingValue(Alert alert) {
+        String less = message(SQL_LESS_DATA_NOTE);
+        String otherInfo = alert.getOtherInfo();
+        if (less == null || otherInfo == null || !otherInfo.contains(less)) {
+            return null;
+        }
+        String attack = "[" + alert.getAttack() + "]";
+        int at = otherInfo.indexOf(attack);
+        if (at < 0) {
+            return null;
+        }
+        int open = otherInfo.indexOf('[', at + attack.length());
+        int close = open < 0 ? -1 : otherInfo.indexOf(']', open + 1);
+        int lineEnd = otherInfo.indexOf('\n', at);
+        if (close < 0 || (lineEnd >= 0 && close > lineEnd)) {
+            return null;
+        }
+        String value = otherInfo.substring(open + 1, close);
+        return value.isEmpty() || value.equals(alert.getAttack()) ? null : value;
+    }
+
+    private static String message(String key) {
+        try {
+            return Constant.messages != null && Constant.messages.containsKey(key)
+                    ? Constant.messages.getString(key)
+                    : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Tells whether the alert should be dropped after its original request and the other request
+     * were sent again, and counts and logs it if so.
+     *
+     * <p>The rule compares its attacks with an answer to the original value that it got earlier,
+     * while other requests (its own, other rules', other users') may change the data the page
+     * shows. A boolean check reports that the parameter changes what the page shows: {@code OR 1=1}
+     * shows more than the original value, or {@code AND 1=2} shows less. When the original value,
+     * sent again right before the attack (or the restricting value), gets the same page (the values
+     * themselves and their HTML escapes taken out of both), the parameter does not change what the
+     * page shows: the difference came from the page changing between the rule's requests. The
+     * original must still get the same kind of page it got before the scan (see {@link
+     * #samePageKind(HttpMessage, HttpMessage)}), or the alert is kept.
+     *
+     * <p>The other request carries the alert's attack, not the request the rule attached to the
+     * alert: for {@code OR 1=1} after {@code AND 1=1}, the rule attaches the {@code AND 1=1}
+     * request, which gets the original page.
+     *
+     * @param alert an alert for which {@link #needsOriginalComparison(Alert)} is {@code true}.
+     * @param recorded the original request as recorded before the scan, with its response.
+     * @param original the original request sent again, or {@code null} if it could not be sent.
+     * @param other the request with the alert's attack, or with the {@link #restrictingValue(Alert)
+     *     restricting value}, sent right after it, or {@code null} if it could not be sent.
+     * @param originalValue the parameter's original value, or {@code null} if not known.
+     * @param restrictingValue the restricting value, or {@code null} if the other request has the
+     *     attack.
+     * @return {@code true} if both get the same page.
+     */
+    public static boolean dropAfterComparison(
+            Alert alert,
+            HttpMessage recorded,
+            HttpMessage original,
+            HttpMessage other,
+            String originalValue,
+            String restrictingValue) {
+        if (original == null || other == null || !samePageKind(recorded, original)) {
+            return false;
+        }
+        if (original.getResponseHeader().getStatusCode()
+                != other.getResponseHeader().getStatusCode()) {
+            return false;
+        }
+        String attackValue = alert.getAttack();
+        String one =
+                withoutValues(
+                        original.getResponseBody().toString(),
+                        originalValue,
+                        attackValue,
+                        restrictingValue);
+        String two =
+                withoutValues(
+                        other.getResponseBody().toString(),
+                        originalValue,
+                        attackValue,
+                        restrictingValue);
+        if (!one.equals(two)) {
+            return false;
+        }
+        dropped(
+                alert,
+                "the original value, sent again with "
+                        + (restrictingValue == null ? "the attack" : "the restricting value")
+                        + ", gets the same page: the difference came from the page changing"
+                        + " between the rule's requests");
+        return true;
+    }
+
+    private static final Pattern TITLE =
+            Pattern.compile("<title[^>]{0,200}>([^<]{0,500})</title", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Tells whether the request sent again got the same kind of page as it did before the scan: the
+     * same status and the same title. A sign-in page after the session ended, an error page about a
+     * stale anti-CSRF token, or a page that blocks the scanner is not, and the comparison of such
+     * pages proves nothing about the parameter. A recorded request without a response cannot tell.
+     */
+    static boolean samePageKind(HttpMessage seen, HttpMessage again) {
+        return seen != null
+                && seen.getResponseHeader().getStatusCode() > 0
+                && seen.getResponseHeader().getStatusCode()
+                        == again.getResponseHeader().getStatusCode()
+                && Objects.equals(
+                        title(seen.getResponseBody().toString()),
+                        title(again.getResponseBody().toString()));
+    }
+
+    private static String title(String body) {
+        Matcher matcher = TITLE.matcher(body);
+        return matcher.find() ? matcher.group(1).strip() : null;
+    }
+
+    /**
+     * The body with its HTML escapes undone and every occurrence of the values taken out, longest
+     * first, as sent and URL-encoded.
+     */
+    static String withoutValues(String body, String... values) {
+        String text = StringEscapeUtils.unescapeHtml4(body);
+        List<String> forms = new ArrayList<>();
+        for (String value : values) {
+            if (value != null && !value.isEmpty()) {
+                forms.add(value);
+                forms.add(URLEncoder.encode(value, StandardCharsets.UTF_8));
+            }
+        }
+        forms.sort((a, b) -> Integer.compare(b.length(), a.length()));
+        for (String form : forms) {
+            text = text.replace(form, "");
+        }
+        return text;
     }
 
     private static int indexOfAny(String text, char a, char b) {

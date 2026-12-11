@@ -297,6 +297,68 @@ class VariantCookieUnitTest {
     }
 
     @Test
+    void shouldPercentEncodeAnUnescapedValueThatHasASemicolon() {
+        // Given
+        VariantCookie variantCookie = new VariantCookie();
+        HttpMessage message = createMessageWithCookies("a=b; c=d");
+        variantCookie.setMessage(message);
+        // When
+        String injectedCookie =
+                variantCookie.setParameter(message, cookie("c", "d", 1), "c", "d;cat /etc/passwd;");
+        // Then
+        assertThat(injectedCookie, is(equalTo("c=d%3Bcat%20%2Fetc%2Fpasswd%3B")));
+        assertThat(message, containsCookieHeader("a=b; c=d%3Bcat%20%2Fetc%2Fpasswd%3B"));
+    }
+
+    @Test
+    void shouldPercentEncodeAnUnescapedValueThatHasControlCharacters() {
+        // Given
+        VariantCookie variantCookie = new VariantCookie();
+        HttpMessage message = createMessageWithCookies("a=b");
+        variantCookie.setMessage(message);
+        // When
+        String injectedCookie =
+                variantCookie.setParameter(
+                        message, cookie("a", "b", 0), "a", "b\r\nSet-Cookie: x=1\u0000");
+        // Then
+        assertThat(injectedCookie, is(equalTo("a=b%0D%0ASet-Cookie%3A%20x%3D1%00")));
+    }
+
+    @Test
+    void shouldKeepAnUnescapedValueRawWhenTheHeaderCarriesIt() {
+        // Given
+        VariantCookie variantCookie = new VariantCookie();
+        HttpMessage message = createMessageWithCookies("a=b");
+        variantCookie.setMessage(message);
+        // When
+        String injectedCookie =
+                variantCookie.setParameter(
+                        message, cookie("a", "b", 0), "a", "b&cat /etc/passwd& \"x\",\\%27+");
+        // Then
+        assertThat(injectedCookie, is(equalTo("a=b&cat /etc/passwd& \"x\",\\%27+")));
+    }
+
+    @Test
+    void shouldNotChangeAnEscapedValueThatHasASemicolon() {
+        // Given
+        VariantCookie variantCookie = new VariantCookie();
+        HttpMessage message = createMessageWithCookies("a=b");
+        variantCookie.setMessage(message);
+        // When
+        String injectedCookie =
+                variantCookie.setEscapedParameter(message, cookie("a", "b", 0), "a", "x;y");
+        // Then
+        assertThat(injectedCookie, is(equalTo("a=x;y")));
+    }
+
+    @Test
+    void shouldPercentEncodeTheUtf8BytesOfAllButUnreservedCharacters() {
+        assertThat(
+                VariantCookie.percentEncode("Az09-._~ +%é;"),
+                is(equalTo("Az09-._~%20%2B%25%C3%A9%3B")));
+    }
+
+    @Test
     void shouldInjectEscapedCookieValueModification() {
         // Given
         VariantCookie variantCookie = new VariantCookie();

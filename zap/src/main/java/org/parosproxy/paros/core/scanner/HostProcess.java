@@ -223,6 +223,9 @@ public class HostProcess implements Runnable {
      */
     private final List<Integer> messagesIdsToScanLast = new ArrayList<>();
 
+    /** WireZap: the verdicts on which parameter names are worth attacking, shared by the rules. */
+    private final ParameterNameProbes parameterNameProbes = new ParameterNameProbes();
+
     /** The app rules that scanned the messages, in the order they ran. */
     private final List<Plugin> appPluginsRun = new ArrayList<>();
 
@@ -1406,6 +1409,16 @@ public class HostProcess implements Runnable {
         }
 
         return kb;
+    }
+
+    /**
+     * WireZap: gets the verdicts on which parameter names are worth attacking, shared by the rules
+     * of this host scan.
+     *
+     * @return the probes, never {@code null}.
+     */
+    ParameterNameProbes getParameterNameProbes() {
+        return parameterNameProbes;
     }
 
     /**

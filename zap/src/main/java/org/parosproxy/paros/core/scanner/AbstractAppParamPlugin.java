@@ -44,6 +44,8 @@
 // ZAP: 2021/06/16 Add support for updating multiple parameters in HttpMessage.
 // ZAP: 2022/09/08 Use format specifiers instead of concatenation when logging.
 // ZAP: 2023/01/10 Use logger provided by base class.
+// WireZap: Say in an alert that the attack was in a parameter's name (VariantParameterNames)
+// and attack only the names a probe shows the application reads (ParameterNameProbes).
 package org.parosproxy.paros.core.scanner;
 
 import java.util.ArrayList;
@@ -93,7 +95,11 @@ public abstract class AbstractAppParamPlugin extends AbstractAppPlugin {
             variant = listVariant.get(i);
             try {
                 variant.setMessage(msg);
-                this.scan(this.variant.getParamList());
+                List<NameValuePair> params = this.variant.getParamList();
+                if (variant instanceof VariantParameterNames names && names.isProbed()) {
+                    params = namesWorthAttacking(names, params);
+                }
+                this.scan(params);
             } catch (Exception e) {
                 getLogger()
                         .error(
@@ -206,6 +212,83 @@ public abstract class AbstractAppParamPlugin extends AbstractAppPlugin {
         allFilters.addAll(globalExclusionFilters);
         allFilters.addAll(exclusionFilters);
         return allFilters;
+    }
+
+    /**
+     * WireZap: the names that {@link ParameterNameProbes} shows the application reads as data. The
+     * rules that scan the same message share the verdicts; excluded parameters are not probed.
+     */
+    private List<NameValuePair> namesWorthAttacking(
+            VariantParameterNames names, List<NameValuePair> params) {
+        ParameterNameProbes probes = getParent().getParameterNameProbes();
+        if (probes == null) {
+            return params;
+        }
+        HttpMessage base = getBaseMsg();
+        String message =
+                base.getRequestHeader().getMethod()
+                        + ' '
+                        + base.getRequestHeader().getURI()
+                        + '\n'
+                        + base.getRequestBody()
+                        + '\n';
+        List<NameValuePair> worth = new ArrayList<>(params.size());
+        for (NameValuePair pair : params) {
+            if (isStop()) {
+                break;
+            }
+            if (isToExclude(pair)) {
+                continue;
+            }
+            String key = message + pair.getType() + ' ' + pair.getPosition() + ' ' + pair.getName();
+            boolean attack =
+                    probes.isWorthAttacking(
+                            key,
+                            name -> {
+                                HttpMessage probe = getNewMsg();
+                                names.setParameter(probe, pair, pair.getName(), name);
+                                sendAndReceive(probe, false);
+                                return probe;
+                            });
+            if (attack) {
+                worth.add(pair);
+            }
+        }
+        return worth;
+    }
+
+    /** WireZap: the original value of the parameter being attacked. */
+    @Override
+    String originalValue() {
+        return originalPair == null ? null : originalPair.getValue();
+    }
+
+    /** WireZap: a new request with the given value in the parameter being attacked. */
+    @Override
+    HttpMessage withValue(String value) {
+        if (variant == null || originalPair == null) {
+            return null;
+        }
+        HttpMessage message = getNewMsg();
+        variant.setParameter(message, originalPair, originalPair.getName(), value);
+        return message;
+    }
+
+    /**
+     * WireZap: an alert raised while the rule attacks a parameter's name says so in its other
+     * information, as its parameter field names the parameter whose name was attacked.
+     */
+    @Override
+    void completeAlert(Alert alert) {
+        if (!(variant instanceof VariantParameterNames) || originalPair == null) {
+            return;
+        }
+        String note =
+                Constant.messages.getString(
+                        "wirezap.ascan.paramNames.otherInfo", originalPair.getName());
+        String otherInfo = alert.getOtherInfo();
+        alert.setOtherInfo(
+                otherInfo == null || otherInfo.isEmpty() ? note : otherInfo + "\n\n" + note);
     }
 
     /**

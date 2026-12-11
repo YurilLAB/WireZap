@@ -58,12 +58,15 @@ import org.parosproxy.paros.core.scanner.VariantJSONQuery;
 import org.parosproxy.paros.core.scanner.VariantMultipartFormParameters;
 import org.parosproxy.paros.core.scanner.VariantODataFilterQuery;
 import org.parosproxy.paros.core.scanner.VariantODataIdQuery;
+import org.parosproxy.paros.core.scanner.VariantParameterNames;
 import org.parosproxy.paros.core.scanner.VariantPlainBody;
 import org.parosproxy.paros.core.scanner.VariantScript;
 import org.parosproxy.paros.core.scanner.VariantURLPath;
 import org.parosproxy.paros.core.scanner.VariantURLQuery;
 import org.parosproxy.paros.core.scanner.VariantUserDefined;
 import org.parosproxy.paros.core.scanner.VariantXMLQuery;
+import org.parosproxy.paros.model.Session;
+import org.parosproxy.paros.network.HtmlParameter;
 import org.parosproxy.paros.network.HttpMessage;
 import org.zaproxy.zap.WithConfigsTest;
 import org.zaproxy.zap.extension.script.ExtensionScript;
@@ -73,6 +76,7 @@ import org.zaproxy.zap.extension.script.ScriptsCache.CachedScript;
 import org.zaproxy.zap.extension.script.ScriptsCache.Configuration;
 import org.zaproxy.zap.extension.script.ScriptsCache.InterfaceErrorMessageProvider;
 import org.zaproxy.zap.extension.script.ScriptsCache.ScriptWrapperAction;
+import org.zaproxy.zap.model.StandardParameterParser;
 import org.zaproxy.zap.utils.ZapXmlConfiguration;
 
 class VariantFactoryUnitTest extends WithConfigsTest {
@@ -101,7 +105,8 @@ class VariantFactoryUnitTest extends WithConfigsTest {
         // When
         List<Variant> variants = factory.createVariants(scanOptions, message);
         // Then
-        assertThat(variants.size(), is(equalTo(11)));
+        // WireZap: the names of query and body parameters, probed first, after their values.
+        assertThat(variants.size(), is(equalTo(12)));
         assertThat(variants.get(0).getClass(), is(equalTo(VariantURLQuery.class)));
         assertThat(variants.get(1).getClass(), is(equalTo(VariantODataIdQuery.class)));
         assertThat(variants.get(2).getClass(), is(equalTo(VariantODataFilterQuery.class)));
@@ -112,7 +117,109 @@ class VariantFactoryUnitTest extends WithConfigsTest {
         assertThat(variants.get(7).getClass(), is(equalTo(VariantJSONQuery.class)));
         assertThat(variants.get(8).getClass(), is(equalTo(VariantGWTQuery.class)));
         assertThat(variants.get(9).getClass(), is(equalTo(VariantDirectWebRemotingQuery.class)));
-        assertThat(variants.get(10).getClass(), is(equalTo(VariantPlainBody.class)));
+        assertThat(variants.get(10).getClass(), is(equalTo(VariantParameterNames.class)));
+        assertThat(variants.get(11).getClass(), is(equalTo(VariantPlainBody.class)));
+    }
+
+    private static ScannerParam namesOptions(int targets, boolean names) {
+        ScannerParam scanOptions = new ScannerParam();
+        ZapXmlConfiguration config = new ZapXmlConfiguration();
+        config.setProperty(VariantParameterNames.MODE_KEY, names ? "all" : "off");
+        scanOptions.load(config);
+        scanOptions.setTargetParamsInjectable(targets);
+        scanOptions.setTargetParamsEnabledRPC(0);
+        return scanOptions;
+    }
+
+    private static List<Class<?>> classes(List<Variant> variants) {
+        return variants.stream().<Class<?>>map(Object::getClass).toList();
+    }
+
+    @Test
+    void shouldProbeParameterNamesByDefault() {
+        // Given
+        ScannerParam scanOptions = new ScannerParam();
+        scanOptions.load(new ZapXmlConfiguration());
+        // When
+        List<Variant> variants = factory.createVariants(scanOptions, new HttpMessage());
+        // Then
+        List<VariantParameterNames> names =
+                variants.stream()
+                        .filter(VariantParameterNames.class::isInstance)
+                        .map(VariantParameterNames.class::cast)
+                        .toList();
+        assertThat(names.size(), is(equalTo(1)));
+        assertThat(names.get(0).isProbed(), is(true));
+    }
+
+    @Test
+    void shouldNotAttackParameterNamesWhenOff() {
+        // When
+        List<Variant> variants =
+                factory.createVariants(
+                        namesOptions(
+                                ScannerParam.TARGET_QUERYSTRING | ScannerParam.TARGET_POSTDATA,
+                                false),
+                        new HttpMessage());
+        // Then
+        assertThat(variants.stream().anyMatch(VariantParameterNames.class::isInstance), is(false));
+    }
+
+    @Test
+    void shouldAttackParameterNamesAfterTheirValuesWhenEnabled() {
+        // Given
+        ScannerParam scanOptions =
+                namesOptions(
+                        ScannerParam.TARGET_QUERYSTRING
+                                | ScannerParam.TARGET_POSTDATA
+                                | ScannerParam.TARGET_HTTPHEADERS,
+                        true);
+        scanOptions.setScanHeadersAllRequests(true);
+        // When
+        List<Variant> variants = factory.createVariants(scanOptions, new HttpMessage());
+        // Then
+        assertThat(
+                classes(variants),
+                is(
+                        equalTo(
+                                List.of(
+                                        VariantURLQuery.class,
+                                        VariantDdnPath.class,
+                                        VariantFormQuery.class,
+                                        VariantParameterNames.class,
+                                        VariantHeader.class))));
+    }
+
+    @Test
+    void shouldAttackParameterNamesOnlyWhereValuesAreAttacked() throws Exception {
+        // Given
+        HttpMessage message = new HttpMessage(new URI("https://shop.example/search?q=shoes", true));
+        message.getRequestHeader().setMethod("POST");
+        message.getRequestHeader().setHeader("Content-Type", "application/x-www-form-urlencoded");
+        message.getRequestBody().setBody("color=red");
+        Session session = mock(Session.class, withSettings().strictness(Strictness.LENIENT));
+        StandardParameterParser parser = new StandardParameterParser();
+        given(session.getUrlParamParser(any(String.class))).willReturn(parser);
+        given(session.getFormParamParser(any(String.class))).willReturn(parser);
+        given(session.getParameters(any(HttpMessage.class), any(HtmlParameter.Type.class)))
+                .willCallRealMethod();
+        given(model.getSession()).willReturn(session);
+        // When
+        Variant queryOnly =
+                factory
+                        .createVariants(
+                                namesOptions(ScannerParam.TARGET_QUERYSTRING, true), message)
+                        .stream()
+                        .filter(VariantParameterNames.class::isInstance)
+                        .findFirst()
+                        .orElseThrow();
+        queryOnly.setMessage(message);
+        List<Variant> none =
+                factory.createVariants(namesOptions(ScannerParam.TARGET_COOKIE, true), message);
+        // Then
+        assertThat(queryOnly.getParamList().size(), is(equalTo(1)));
+        assertThat(queryOnly.getParamList().get(0).getName(), is(equalTo("q")));
+        assertThat(none.stream().anyMatch(VariantParameterNames.class::isInstance), is(false));
     }
 
     @Test
@@ -146,7 +253,7 @@ class VariantFactoryUnitTest extends WithConfigsTest {
         List<Variant> variants = factory.createVariants(scanOptions, message);
 
         // Then
-        assertThat(variants.size(), is(equalTo(14)));
+        assertThat(variants.size(), is(equalTo(15)));
         assertThat(variants.get(0).getClass(), is(equalTo(VariantURLQuery.class)));
         assertThat(variants.get(1).getClass(), is(equalTo(VariantODataIdQuery.class)));
         assertThat(variants.get(2).getClass(), is(equalTo(VariantODataFilterQuery.class)));
@@ -156,11 +263,12 @@ class VariantFactoryUnitTest extends WithConfigsTest {
         assertThat(variants.get(6).getClass(), is(equalTo(VariantJSONQuery.class)));
         assertThat(variants.get(7).getClass(), is(equalTo(VariantGWTQuery.class)));
         assertThat(variants.get(8).getClass(), is(equalTo(VariantDirectWebRemotingQuery.class)));
-        assertThat(variants.get(9).getClass(), is(equalTo(VariantHeader.class)));
-        assertThat(variants.get(10).getClass(), is(equalTo(VariantURLPath.class)));
-        assertThat(variants.get(11).getClass(), is(equalTo(VariantCookie.class)));
-        assertThat(variants.get(12).getClass(), is(equalTo(VariantUserDefined.class)));
-        assertThat(variants.get(13).getClass(), is(equalTo(VariantPlainBody.class)));
+        assertThat(variants.get(9).getClass(), is(equalTo(VariantParameterNames.class)));
+        assertThat(variants.get(10).getClass(), is(equalTo(VariantHeader.class)));
+        assertThat(variants.get(11).getClass(), is(equalTo(VariantURLPath.class)));
+        assertThat(variants.get(12).getClass(), is(equalTo(VariantCookie.class)));
+        assertThat(variants.get(13).getClass(), is(equalTo(VariantUserDefined.class)));
+        assertThat(variants.get(14).getClass(), is(equalTo(VariantPlainBody.class)));
     }
 
     @Test
@@ -174,7 +282,7 @@ class VariantFactoryUnitTest extends WithConfigsTest {
         // When
         List<Variant> variants = factory.createVariants(scanOptions, message);
         // Then
-        assertThat(variants.size(), is(equalTo(12)));
+        assertThat(variants.size(), is(equalTo(13)));
         assertThat(variants.get(0).getClass(), is(equalTo(VariantURLQuery.class)));
         assertThat(variants.get(1).getClass(), is(equalTo(VariantODataIdQuery.class)));
         assertThat(variants.get(2).getClass(), is(equalTo(VariantODataFilterQuery.class)));
@@ -185,8 +293,9 @@ class VariantFactoryUnitTest extends WithConfigsTest {
         assertThat(variants.get(7).getClass(), is(equalTo(VariantJSONQuery.class)));
         assertThat(variants.get(8).getClass(), is(equalTo(VariantGWTQuery.class)));
         assertThat(variants.get(9).getClass(), is(equalTo(VariantDirectWebRemotingQuery.class)));
-        assertThat(variants.get(10).getClass(), is(equalTo(VariantPlainBody.class)));
-        assertThat(variants.get(11).getClass(), is(equalTo(TestVariant.class)));
+        assertThat(variants.get(10).getClass(), is(equalTo(VariantParameterNames.class)));
+        assertThat(variants.get(11).getClass(), is(equalTo(VariantPlainBody.class)));
+        assertThat(variants.get(12).getClass(), is(equalTo(TestVariant.class)));
     }
 
     @Test

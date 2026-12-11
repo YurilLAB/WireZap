@@ -24,20 +24,25 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.sameInstance;
+import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.Locale;
 import org.apache.commons.httpclient.URI;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.parosproxy.paros.Constant;
 import org.parosproxy.paros.network.HttpMessage;
 import org.parosproxy.paros.network.HttpRequestHeader;
 import org.zaproxy.zap.extension.ascan.VariantFactory;
 import org.zaproxy.zap.network.HttpRequestBody;
+import org.zaproxy.zap.utils.I18N;
 
 /** Unit test for {@link AbstractAppParamPlugin}. */
 class AbstractAppParamPluginUnitTest extends PluginTestUtils {
@@ -50,8 +55,11 @@ class AbstractAppParamPluginUnitTest extends PluginTestUtils {
     private HttpMessage alertMessage;
     private AbstractAppParamPlugin plugin;
 
+    private I18N previousMessages;
+
     @BeforeEach
     void setup() {
+        previousMessages = Constant.messages;
         variantFactory = mock(VariantFactory.class);
         variant = mock(Variant.class);
         given(variantFactory.createVariants(any(), any())).willReturn(asList(variant));
@@ -61,6 +69,11 @@ class AbstractAppParamPluginUnitTest extends PluginTestUtils {
         hostProcess = mock(HostProcess.class);
         plugin.init(mock(HttpMessage.class), hostProcess);
         alertMessage = createAlertMessage();
+    }
+
+    @AfterEach
+    void restoreMessages() {
+        Constant.messages = previousMessages;
     }
 
     @Test
@@ -163,6 +176,58 @@ class AbstractAppParamPluginUnitTest extends PluginTestUtils {
         // Then
         Alert alert = getRaisedAlert(hostProcess);
         assertThat(alert.getParam(), is(equalTo(param)));
+    }
+
+    @Test
+    void shouldSayThatTheAttackWasInTheNameOfTheParameter() {
+        // Given
+        Constant.messages = new I18N(Locale.ENGLISH);
+        useVariant(mock(VariantParameterNames.class), "SafeText");
+        plugin.scan();
+        // When
+        plugin.newAlert().setOtherInfo("Rule info.").setMessage(alertMessage).raise();
+        // Then
+        Alert alert = getRaisedAlert(hostProcess);
+        assertThat(
+                alert.getOtherInfo(),
+                is(
+                        equalTo(
+                                "Rule info.\n\nThe attack was in the name of the parameter "
+                                        + "SafeText, not in its value: the request carried the "
+                                        + "attack as the parameter's name and its original value.")));
+        assertThat(alert.getParam(), is(equalTo("SafeText")));
+    }
+
+    @Test
+    void shouldSayThatTheAttackWasInTheNameWhenTheRuleGaveNoOtherInfo() {
+        // Given
+        Constant.messages = new I18N(Locale.ENGLISH);
+        useVariant(mock(VariantParameterNames.class), "q");
+        plugin.scan();
+        // When
+        plugin.newAlert().setMessage(alertMessage).raise();
+        // Then
+        assertThat(
+                getRaisedAlert(hostProcess).getOtherInfo(),
+                startsWith("The attack was in the name of the parameter q, not in its value"));
+    }
+
+    @Test
+    void shouldNotChangeTheOtherInfoWhenAValueWasAttacked() {
+        // Given
+        Constant.messages = new I18N(Locale.ENGLISH);
+        useVariant(mock(VariantURLQuery.class), "q");
+        plugin.scan();
+        // When
+        plugin.newAlert().setOtherInfo("Rule info.").setMessage(alertMessage).raise();
+        // Then
+        assertThat(getRaisedAlert(hostProcess).getOtherInfo(), is(equalTo("Rule info.")));
+    }
+
+    private void useVariant(Variant variant, String paramName) {
+        NameValuePair pair = param(paramName, paramName);
+        given(variant.getParamList()).willReturn(asList(pair));
+        given(variantFactory.createVariants(any(), any())).willReturn(asList(variant));
     }
 
     private static HttpMessage createAlertMessage() {

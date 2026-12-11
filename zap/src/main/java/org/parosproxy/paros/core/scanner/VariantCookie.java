@@ -19,6 +19,7 @@
  */
 package org.parosproxy.paros.core.scanner;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -102,7 +103,60 @@ public class VariantCookie implements Variant {
      * @return the encoded value
      */
     private String getEscapedValue(String value) {
-        return encodeCookieValues ? AbstractPlugin.getURLEncode(value) : value;
+        if (encodeCookieValues) {
+            return AbstractPlugin.getURLEncode(value);
+        }
+        // WireZap: a value a Cookie header cannot carry is percent-encoded rather than cut short.
+        return isCarriedRaw(value) ? value : percentEncode(value);
+    }
+
+    /**
+     * WireZap: tells whether a Cookie header carries the given value as it is. A semicolon ends the
+     * cookie, so a raw {@code ";cat /etc/passwd"} reaches the application as an empty value, and a
+     * control character (CR, LF, NUL...) may not appear in a header field (RFC 9110, section 5.5).
+     * Every other character is sent as it is, as before: lenient servers take spaces and quotes in
+     * a value without decoding it.
+     *
+     * @param value the value.
+     * @return {@code true} if the value can be sent raw.
+     */
+    static boolean isCarriedRaw(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == ';' || c < 0x20 || c == 0x7f) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * WireZap: percent-encodes every byte of the value's UTF-8 form except the unreserved
+     * characters of RFC 3986, so that an application that decodes its cookies (with a form decoder
+     * or {@code decodeURIComponent}) gets the value back exactly; a space becomes {@code %20}, not
+     * {@code +}.
+     *
+     * @param value the value.
+     * @return the encoded value.
+     */
+    static String percentEncode(String value) {
+        StringBuilder encoded = new StringBuilder(value.length() * 3);
+        for (byte b : value.getBytes(StandardCharsets.UTF_8)) {
+            int c = b & 0xff;
+            if ((c >= 'a' && c <= 'z')
+                    || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9')
+                    || c == '-'
+                    || c == '.'
+                    || c == '_'
+                    || c == '~') {
+                encoded.append((char) c);
+            } else {
+                encoded.append('%').append(Character.toUpperCase(Character.forDigit(c >> 4, 16)));
+                encoded.append(Character.toUpperCase(Character.forDigit(c & 0xf, 16)));
+            }
+        }
+        return encoded.toString();
     }
 
     /**

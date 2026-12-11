@@ -25,6 +25,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.lessThan;
+import static org.mockito.BDDMockito.given;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -664,6 +665,275 @@ class AlertPrecisionUnitTest extends WithConfigsTest {
         assertThat(
                 AlertPrecision.drop(alert(10020, null, message("http://a/", STATUS_500, "", ""))),
                 is(false));
+    }
+
+    // SQL injection's boolean check that got more data with OR 1=1
+
+    private static final String MORE_DATA_NOTE =
+            "Data was NOT returned for the original parameter.\nThe vulnerability was detected by"
+                    + " successfully retrieving more data than originally returned, by manipulating"
+                    + " the parameter.";
+
+    private static final String LESS_DATA_NOTE =
+            "Data was returned for the original parameter.\nThe vulnerability was detected by"
+                    + " successfully restricting the data originally returned, by manipulating the"
+                    + " parameter.";
+
+    private static void sqlNotes() {
+        given(Constant.messages.containsKey(AlertPrecision.SQL_MORE_DATA_NOTE)).willReturn(true);
+        given(Constant.messages.getString(AlertPrecision.SQL_MORE_DATA_NOTE))
+                .willReturn(MORE_DATA_NOTE);
+        given(Constant.messages.containsKey(AlertPrecision.SQL_LESS_DATA_NOTE)).willReturn(true);
+        given(Constant.messages.getString(AlertPrecision.SQL_LESS_DATA_NOTE))
+                .willReturn(LESS_DATA_NOTE);
+    }
+
+    private static String lessDataInfo(String attack, String restricting) {
+        return "The page results were successfully manipulated using the boolean conditions ["
+                + attack
+                + "] and ["
+                + restricting
+                + "]\nThe parameter value being modified was stripped from the HTML output for the"
+                + " purposes of the comparison.\n"
+                + LESS_DATA_NOTE;
+    }
+
+    private static Alert moreData(String otherInfo) throws Exception {
+        return moreData(AlertPrecision.SQL_INJECTION, otherInfo);
+    }
+
+    private static Alert moreData(int pluginId, String otherInfo) throws Exception {
+        HttpMessage page =
+                message(
+                        "http://shop.example/login?password=bar%27+OR+%271%27%3D%271%27+--+",
+                        "HTTP/1.1 200 OK",
+                        "Content-Type: text/html\r\n",
+                        "<p>For query: SELECT ... rows: foo</p>");
+        Alert alert = alert(pluginId, String.valueOf(pluginId), page);
+        alert.setParam("password");
+        alert.setAttack("bar' OR '1'='1' -- ");
+        alert.setOtherInfo(otherInfo);
+        return alert;
+    }
+
+    private static HttpMessage answer(String status, String body) throws Exception {
+        return message("http://shop.example/login", status, "Content-Type: text/html\r\n", body);
+    }
+
+    /** The original request as recorded before the scan: a page without a title. */
+    private static HttpMessage recorded() throws Exception {
+        return answer("HTTP/1.1 200 OK", "<p>No results</p>");
+    }
+
+    @Test
+    void shouldCompareTheOriginalWithAMoreDataSqlAlertOnly() throws Exception {
+        sqlNotes();
+        String booleanNote =
+                "The page results were successfully manipulated using the boolean conditions"
+                        + " [bar' OR '1'='1' -- ] and [bar' AND '1'='2' -- ]\n";
+        assertThat(
+                AlertPrecision.needsOriginalComparison(moreData(booleanNote + MORE_DATA_NOTE)),
+                is(true));
+        // Other checks of the rule are not compared.
+        assertThat(
+                AlertPrecision.needsOriginalComparison(
+                        moreData("The original page results were successfully replicated")),
+                is(false));
+        assertThat(AlertPrecision.needsOriginalComparison(moreData(null)), is(false));
+        assertThat(
+                AlertPrecision.needsOriginalComparison(moreData(40019, MORE_DATA_NOTE)), is(false));
+    }
+
+    @Test
+    void shouldNotCompareWhenTheRulesNoteIsUnknown() throws Exception {
+        // No ascanrules messages loaded: the alert's shape cannot be told, so it is kept.
+        assertThat(AlertPrecision.needsOriginalComparison(moreData(MORE_DATA_NOTE)), is(false));
+    }
+
+    @Test
+    void shouldNotCompareWhenTheChecksAreOff() throws Exception {
+        sqlNotes();
+        Model.getSingleton()
+                .getOptionsParam()
+                .getConfig()
+                .setProperty(AlertPrecision.ENABLED_KEY, false);
+        assertThat(AlertPrecision.needsOriginalComparison(moreData(MORE_DATA_NOTE)), is(false));
+    }
+
+    @Test
+    void shouldDropAMoreDataSqlAlertWhenTheOriginalNowGetsTheSamePage() throws Exception {
+        // The page shows the query with the value, HTML-escaped as ESAPI does, and rows that
+        // other requests put in the table since the rule's first request.
+        HttpMessage original =
+                answer(
+                        "HTTP/1.1 200 OK",
+                        "<p>For query: SELECT * FROM USERS WHERE PASSWORD=&#x27;bar&#x27;</p><p>foo</p>");
+        HttpMessage attack =
+                answer(
+                        "HTTP/1.1 200 OK",
+                        "<p>For query: SELECT * FROM USERS WHERE PASSWORD=&#x27;bar&#x27; OR"
+                                + " &#x27;1&#x27;&#x3d;&#x27;1&#x27; -- &#x27;</p><p>foo</p>");
+        Alert alert = moreData(MORE_DATA_NOTE);
+        alert.setAttack("bar' OR '1'='1' -- ");
+        assertThat(
+                AlertPrecision.dropAfterComparison(
+                        alert, recorded(), original, attack, "bar", null),
+                is(true));
+    }
+
+    @Test
+    void shouldKeepAMoreDataSqlAlertWhenTheAttackStillGetsMoreData() throws Exception {
+        HttpMessage original = answer("HTTP/1.1 200 OK", "<p>No results</p>");
+        HttpMessage attack = answer("HTTP/1.1 200 OK", "<p>foo</p><p>admin</p><p>guest</p>");
+        Alert alert = moreData(MORE_DATA_NOTE);
+        assertThat(
+                AlertPrecision.dropAfterComparison(
+                        alert, recorded(), original, attack, "bar", null),
+                is(false));
+    }
+
+    @Test
+    void shouldKeepAMoreDataSqlAlertWhenTheStatusesDifferOrARequestFailed() throws Exception {
+        HttpMessage ok = answer("HTTP/1.1 200 OK", "<p>same</p>");
+        HttpMessage error = answer("HTTP/1.1 500 Internal Server Error", "<p>same</p>");
+        Alert alert = moreData(MORE_DATA_NOTE);
+        assertThat(
+                AlertPrecision.dropAfterComparison(alert, recorded(), ok, error, "bar", null),
+                is(false));
+        assertThat(
+                AlertPrecision.dropAfterComparison(alert, recorded(), null, ok, "bar", null),
+                is(false));
+        assertThat(
+                AlertPrecision.dropAfterComparison(alert, recorded(), ok, null, "bar", null),
+                is(false));
+    }
+
+    @Test
+    void shouldReadTheRestrictingValueOfALessDataSqlAlert() throws Exception {
+        sqlNotes();
+        Alert alert = moreData(lessDataInfo("bar' AND '1'='1' -- ", "bar' AND '1'='2' -- "));
+        alert.setAttack("bar' AND '1'='1' -- ");
+        assertThat(AlertPrecision.needsOriginalComparison(alert), is(true));
+        assertThat(AlertPrecision.restrictingValue(alert), is(equalTo("bar' AND '1'='2' -- ")));
+        // A more-data alert sends its own request again.
+        assertThat(AlertPrecision.restrictingValue(moreData(MORE_DATA_NOTE)), is(equalTo(null)));
+    }
+
+    @Test
+    void shouldNotCompareALessDataSqlAlertWhoseRestrictingValueCannotBeRead() throws Exception {
+        sqlNotes();
+        for (String otherInfo :
+                List.of(
+                        LESS_DATA_NOTE,
+                        lessDataInfo("something else", "x' AND '1'='2"),
+                        lessDataInfo("bar' AND '1'='1' -- ", "bar' AND '1'='1' -- "),
+                        "using [bar' AND '1'='1' -- ] and\n[split] " + LESS_DATA_NOTE)) {
+            Alert alert = moreData(otherInfo);
+            alert.setAttack("bar' AND '1'='1' -- ");
+            assertThat(otherInfo, AlertPrecision.restrictingValue(alert), is(equalTo(null)));
+            assertThat(otherInfo, AlertPrecision.needsOriginalComparison(alert), is(false));
+        }
+    }
+
+    @Test
+    void shouldDropALessDataSqlAlertWhenTheRestrictingValueNowGetsTheSamePage() throws Exception {
+        HttpMessage original = answer("HTTP/1.1 200 OK", "<p>Query: &#x27;bar&#x27;</p><p>foo</p>");
+        HttpMessage restricted =
+                answer(
+                        "HTTP/1.1 200 OK",
+                        "<p>Query: &#x27;bar&#x27; AND &#x27;1&#x27;&#x3d;&#x27;2&#x27; --"
+                                + " &#x27;</p><p>foo</p>");
+        Alert alert = moreData(LESS_DATA_NOTE);
+        alert.setAttack("bar' AND '1'='1' -- ");
+        assertThat(
+                AlertPrecision.dropAfterComparison(
+                        alert, recorded(), original, restricted, "bar", "bar' AND '1'='2' -- "),
+                is(true));
+    }
+
+    @Test
+    void shouldKeepALessDataSqlAlertWhenTheRestrictingValueStillShowsLess() throws Exception {
+        HttpMessage original = answer("HTTP/1.1 200 OK", "<p>foo</p><p>admin</p>");
+        HttpMessage restricted = answer("HTTP/1.1 200 OK", "<p>No results</p>");
+        Alert alert = moreData(LESS_DATA_NOTE);
+        alert.setAttack("bar' AND '1'='1' -- ");
+        assertThat(
+                AlertPrecision.dropAfterComparison(
+                        alert, recorded(), original, restricted, "bar", "bar' AND '1'='2' -- "),
+                is(false));
+    }
+
+    @Test
+    void shouldKeepASqlAlertWhenTheOriginalNoLongerGetsTheSameKindOfPage() throws Exception {
+        // The session ended, or the scanner was blocked: both requests get the same other page.
+        Alert alert = moreData(MORE_DATA_NOTE);
+        HttpMessage recorded =
+                answer("HTTP/1.1 200 OK", "<html><title>Orders</title><p>No results</p></html>");
+        String signIn = "<html><title>Sign in</title><form>...</form></html>";
+        assertThat(
+                AlertPrecision.dropAfterComparison(
+                        alert,
+                        recorded,
+                        answer("HTTP/1.1 200 OK", signIn),
+                        answer("HTTP/1.1 200 OK", signIn),
+                        "bar",
+                        null),
+                is(false));
+        String blocked = "<html><title>Orders</title><p>Too many requests</p></html>";
+        assertThat(
+                AlertPrecision.dropAfterComparison(
+                        alert,
+                        recorded,
+                        answer("HTTP/1.1 429 Too Many Requests", blocked),
+                        answer("HTTP/1.1 429 Too Many Requests", blocked),
+                        "bar",
+                        null),
+                is(false));
+        // The same kind of page, now showing the rows for the original value too.
+        String rows = "<html><TITLE> Orders </TITLE><p>foo</p><p>admin</p></html>";
+        assertThat(
+                AlertPrecision.dropAfterComparison(
+                        alert,
+                        recorded,
+                        answer("HTTP/1.1 200 OK", rows),
+                        answer("HTTP/1.1 200 OK", rows),
+                        "bar",
+                        null),
+                is(true));
+    }
+
+    @Test
+    void shouldKeepASqlAlertWhenTheOriginalWasRecordedWithoutAResponse() throws Exception {
+        HttpMessage same = answer("HTTP/1.1 200 OK", "<p>same</p>");
+        HttpMessage unanswered =
+                new HttpMessage(
+                        new HttpRequestHeader("GET /login HTTP/1.1\r\nHost: shop.example\r\n"));
+        Alert alert = moreData(MORE_DATA_NOTE);
+        assertThat(
+                AlertPrecision.dropAfterComparison(alert, unanswered, same, same, "bar", null),
+                is(false));
+        assertThat(
+                AlertPrecision.dropAfterComparison(alert, null, same, same, "bar", null),
+                is(false));
+        // Nothing answered at all, as when the scan stops: there is no page to compare.
+        HttpMessage unansweredAgain =
+                new HttpMessage(
+                        new HttpRequestHeader("GET /login HTTP/1.1\r\nHost: shop.example\r\n"));
+        assertThat(
+                AlertPrecision.dropAfterComparison(
+                        alert, unanswered, unansweredAgain, unansweredAgain, "bar", null),
+                is(false));
+        assertThat(
+                AlertPrecision.dropAfterComparison(alert, recorded(), same, same, "bar", null),
+                is(true));
+    }
+
+    @Test
+    void shouldTakeTheValuesOutLongestFirstAndUrlEncodedToo() {
+        assertThat(
+                AlertPrecision.withoutValues(
+                        "a=bar%27+OR+1 [bar' OR 1] [bar] &lt;b&gt;", "bar", "bar' OR 1"),
+                is(equalTo("a= [] [] <b>")));
     }
 
     private static final class InMemoryStats extends org.zaproxy.zap.extension.stats.InMemoryStats {

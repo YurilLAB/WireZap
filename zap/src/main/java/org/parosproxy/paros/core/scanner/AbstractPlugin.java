@@ -82,6 +82,8 @@
 // WireZap: 2026/12/10 Back off when the site throttles the scan, and stop sending once the scan
 // stops during the request delay. Send only safe methods again, and give the rule an exception
 // rather than a refusal to judge. Send nothing while the scan is paused or once it stops.
+// WireZap: 2026/12/12 Check SQL injection's boolean alerts again before raising them, and let a
+// parameter rule complete an alert first (an attack in a parameter's name says so).
 package org.parosproxy.paros.core.scanner;
 
 import java.io.IOException;
@@ -378,13 +380,63 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
     }
 
     /**
+     * WireZap: adds to an alert, before it is raised, what its own data cannot show (for example,
+     * that the attack was in a parameter's name). Does nothing by default.
+     *
+     * @param alert the alert about to be raised.
+     */
+    void completeAlert(Alert alert) {}
+
+    /**
+     * WireZap: the original value of the parameter the rule is attacking, for the checks of {@link
+     * AlertPrecision}.
+     *
+     * @return the value, or {@code null} if the rule does not attack parameters.
+     */
+    String originalValue() {
+        return null;
+    }
+
+    /**
+     * WireZap: a new request with the given value in the parameter the rule is attacking, for the
+     * checks of {@link AlertPrecision}.
+     *
+     * @param value the value.
+     * @return the request, or {@code null} if the rule does not attack parameters.
+     */
+    HttpMessage withValue(String value) {
+        return null;
+    }
+
+    /**
      * WireZap: tells whether an alert's own message shows that the condition it reports does not
      * hold (see {@link AlertPrecision}). A Path Traversal file name alert is checked by sending its
-     * request once more without following redirects; if that cannot be sent, it is kept.
+     * request once more without following redirects, and a SQL Injection alert of the boolean check
+     * by sending the original request and then the one with the alert's attack (or the restricting
+     * value) again; if they cannot be sent, it is kept.
      */
     private boolean disprovedByOwnMessage(Alert alert) {
         if (AlertPrecision.drop(alert)) {
             return true;
+        }
+        if (AlertPrecision.needsOriginalComparison(alert)) {
+            String restricting = AlertPrecision.restrictingValue(alert);
+            // The value, not the alert's message: the rule can attach another of its requests.
+            HttpMessage other = withValue(restricting == null ? alert.getAttack() : restricting);
+            if (other == null) {
+                return false;
+            }
+            HttpMessage original = getBaseMsg().cloneRequest();
+            try {
+                // Anti-CSRF tokens refreshed, as the rule's own requests have them.
+                sendAndReceive(original, false);
+                sendAndReceive(other, false);
+            } catch (IOException | RuntimeException e) {
+                logger.debug("Could not check alert {}: {}", alert.getAlertRef(), e.getMessage());
+                return false;
+            }
+            return AlertPrecision.dropAfterComparison(
+                    alert, getBaseMsg(), original, other, originalValue(), restricting);
         }
         if (!AlertPrecision.needsProbe(alert)) {
             return false;
@@ -1689,6 +1741,7 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
             }
 
             Alert alert = build();
+            plugin.completeAlert(alert);
             plugin.logger.debug(
                     "New alert pluginid={} {} uri={}",
                     alert.getPluginId(),
