@@ -82,6 +82,8 @@ The application session is backed by an HSQLDB file database. Context definition
 
 **WireZap action.** Give each headless CI job its own application home, browser profile, and output directory. In the desktop, explain when captured request and response data is persisted. Test reopening a saved 2.17.1 session, importing a copy of its context, and rolling back to the previous supported artifact. Run back-to-back fixtures with different identities and assert that the second run starts with a fresh context, forced user, and session token state. Keep disposable run data separate from user-saved sessions.
 
+**Status (11 December 2026).** `tests/check_wirezap_upgrade.py` (CI job `upgrade-rollback`) upgrades a stock 2.17.1 home and session to WireZap and rolls back. It found that the session listeners #9600 added ("Discard all user data on new session") also cleared users and forced users on a save, because ZAP fires the same events for one; WireZap now keeps them for a save of the same session and still discards them for a new or another opened session.
+
 [Session database](https://www.zaproxy.org/docs/developer/zap-session-db/), [Stable session lifecycle](https://github.com/zaproxy/zaproxy/blob/v2.17.1/zap/src/main/java/org/parosproxy/paros/model/Session.java), [Upstream session reset change](https://github.com/zaproxy/zaproxy/pull/9600)
 
 ### Browser authentication and user coverage

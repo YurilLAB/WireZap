@@ -414,6 +414,69 @@ jobs:
           path: ${{ runner.temp }}/wirezap-clinic.jsonl
           if-no-files-found: warn
 
+  upgrade-rollback:
+    name: Upgrade from ZAP 2.17.1 and roll back
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Build the Linux archive
+        run: ./gradlew :zap:distLinux
+      - name: Unpack WireZap and the stock ZAP 2.17.1 release
+        run: |
+          archives=(zap/build/distributions/*_Linux.tar.gz)
+          [[ ${#archives[@]} -eq 1 && -f "${archives[0]}" ]]
+          mkdir "$RUNNER_TEMP/wirezap" "$RUNNER_TEMP/stock"
+          tar -xzf "${archives[0]}" -C "$RUNNER_TEMP/wirezap"
+          stock="$RUNNER_TEMP/ZAP_2.17.1_Linux.tar.gz"
+          curl -fsSL --retry 3 -o "$stock" \
+            https://github.com/zaproxy/zaproxy/releases/download/v2.17.1/ZAP_2.17.1_Linux.tar.gz
+          # The SHA-256 ZAP publishes for this release in zap-admin's ZapVersions.xml.
+          echo "422ef5424c291a6ed7154894e83df3f4e6fbad511465c0ceaf0fc47b0eb24a58  $stock" | sha256sum -c -
+          tar -xzf "$stock" -C "$RUNNER_TEMP/stock"
+      - name: Upgrade a stock home, scan, and roll back, in an isolated network
+        timeout-minutes: 20
+        run: |
+          installations=("$RUNNER_TEMP"/wirezap/*/)
+          [[ ${#installations[@]} -eq 1 ]]
+          sudo -n /usr/bin/unshare --net -- /bin/sh -ec '
+            /usr/sbin/ip link set lo up
+            exec "$@"
+          ' sh /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            --bounding-set=-all --no-new-privs /usr/bin/env -i HOME="$HOME" JAVA_HOME="$JAVA_HOME" \
+            PATH="$JAVA_HOME/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 tests/with_loopback_only.py \
+            --inside "$(readlink /proc/self/ns/net)" /usr/bin/python3 tests/check_wirezap_upgrade.py \
+            --stock "$RUNNER_TEMP/stock/ZAP_2.17.1" --wirezap "${installations[0]}" \
+            --work "$RUNNER_TEMP/upgrade" > "$RUNNER_TEMP/wirezap-upgrade.json"
+      - name: Summarise the checks
+        if: always()
+        shell: bash
+        run: |
+          python3 - "$RUNNER_TEMP/wirezap-upgrade.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          text = open(sys.argv[1], encoding="utf-8").read()
+          report = json.loads(text[text.index("{"):]) if "{" in text else {"checks": []}
+          print("## Upgrade from ZAP 2.17.1 and roll back\n")
+          for check in report["checks"]:
+              print(f"- {'passed' if check['ok'] else '**failed**'}: {check['name']}")
+          PY
+      - name: Upload the upgrade logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wirezap-upgrade
+          path: |
+            ${{ runner.temp }}/wirezap-upgrade.json
+            ${{ runner.temp }}/upgrade/*.log
+          if-no-files-found: warn
+
   fuzz:
     name: Offline evidence fuzz tests
     runs-on: ubuntu-latest

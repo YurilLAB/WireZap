@@ -34,7 +34,16 @@ WireZap’s reproducible package checks cover the Linux preview. Signing, public
 
    Each core JAR and bundled add-on gets one row. `present` means a readable root `bom.json` passed structural checks. The row includes its SHA-256, the number of declared components and the number of dependency records. An omitted dependency list appears as `null`. `missing` means the archive has no root `bom.json`. `invalid` identifies unsupported, malformed or oversized input. The command exits 0 for complete document coverage, 3 for a report with gaps and 1 on archive failure. CI independently reopens the archive, checks the digests and hashes the bytes it read against the archive digest. It requires a readable core BOM and reports every add-on without one. Full transitive dependency coverage still needs independent evidence.
 
-4. Check the Java CI results for that commit. Download `wirezap-linux-inventory` and `wirezap-embedded-sboms` from the run’s **Artifacts** section. The Linux job checks installed add-ons, exported HTTP evidence and both packaged spiders. Record the archive filename, SHA-256 and workflow run alongside the preview. [Java CI](.github/workflows/ci.yml)
-5. Before publishing, confirm the WireZap destination, signing arrangements and supported platforms. The inherited upstream publishing workflows are repository-guarded.
+4. Check that a home and a session from the last stock ZAP release survive the upgrade and a rollback. Java CI's `upgrade-rollback` job does this for every push; to run it by hand, unpack ZAP 2.17.1 (check its SHA-256 against the one ZAP publishes) and the archive this build produced, then run the check in a network namespace with loopback only:
+
+   ```sh
+   unshare --user --map-root-user --net -- python3 tests/with_loopback_only.py --inside "$(readlink /proc/self/ns/net)" \
+       python3 tests/check_wirezap_upgrade.py --stock ZAP_2.17.1 --wirezap <unpacked-wirezap> --work <empty-dir>
+   ```
+
+   Stock ZAP starts on a fresh home, records history through its proxy, creates a context with a user, changes an option and saves a session. WireZap then starts on that home, keeps the option, opens the session with the same history, sites, alerts, context and user, runs an Adaptive Spider scan (read-only by default) and saves a session of its own; its add-ons are the versions it ships. ZAP loads the newest version of an add-on it finds, in the home or the installation, so a home holding newer add-ons than WireZap pins would use those; on 11 December 2026 all 53 pins were the newest releases, so no such home could be built to test. Stock ZAP then starts on the home WireZap used, keeps the option and opens both sessions, each in a fresh start. The check prints one JSON report and exits 1 if anything differs.
+
+5. Check the Java CI results for that commit. Download `wirezap-linux-inventory` and `wirezap-embedded-sboms` from the run’s **Artifacts** section. The Linux job checks installed add-ons, exported HTTP evidence and both packaged spiders. Record the archive filename, SHA-256 and workflow run alongside the preview. [Java CI](.github/workflows/ci.yml)
+6. Before publishing, confirm the WireZap destination, signing arrangements and supported platforms. The inherited upstream publishing workflows are repository-guarded.
 
 For other package formats and their platform requirements, see [Building WireZap](BUILDING.md).
