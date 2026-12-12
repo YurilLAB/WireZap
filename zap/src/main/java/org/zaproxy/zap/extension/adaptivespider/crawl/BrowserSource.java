@@ -86,6 +86,12 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
     /** Rounds of finding new controls after the page changed. */
     static final int EVENT_ROUNDS = 3;
 
+    /**
+     * Controls an earlier click removed before they were used, reached again per page by loading
+     * the page again and repeating the clicks before them.
+     */
+    static final int MAX_REPLAYS = 5;
+
     /** Page failures in a row after which the browser is no longer used. */
     static final int MAX_FAILURES = 3;
 
@@ -248,6 +254,22 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
             })()
             """;
 
+    /** The labels of every control {@link #TARGETS} listed, as {@link #LABEL} gives them. */
+    static final String LABELS =
+            """
+            (() => {
+              const st = window.__wzState;
+              if (!st || !st.targets) { return []; }
+              return st.targets.map((el) => {
+                if (!el || !el.isConnected) { return null; }
+                const parts = [el.innerText || '', el.value || '', el.getAttribute('title') || '',
+                    el.getAttribute('aria-label') || '', el.id || '', el.getAttribute('name') || '',
+                    el.getAttribute('href') || '', el.getAttribute('onclick') || ''];
+                return parts.join(' ').replace(/\\s+/g, ' ').trim().slice(0, 300);
+              });
+            })()
+            """;
+
     /** The text and labels of control INDEX, taken before it is used. */
     static final String LABEL =
             """
@@ -376,6 +398,10 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
     private boolean crashed;
     private int identityPages;
     private boolean capNoted;
+
+    /** Whether the crawl was told the browser runs without its sandbox. */
+    private boolean sandboxNoted;
+
     private final Map<String, Integer> perTemplate = new HashMap<>();
     private final Set<String> routesSeen = new HashSet<>();
 
@@ -391,14 +417,25 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
     private int refused;
     private int blocked;
     private int navigations;
+
+    /** Controls an earlier click removed that were reached by loading the page again. */
+    private int replays;
+
     private int formSubmissions;
 
     BrowserSource(BrowserOptions options) {
         this(options, new Canonicalizer());
     }
 
+    /** Starts the browser, with or without its sandbox. */
+    interface Starter {
+        CdpBrowser start(boolean noSandbox) throws IOException;
+    }
+
+    static final String NO_SANDBOX_OPTION = "adaptiveSpider.browser.allowNoSandbox";
+
     BrowserSource(BrowserOptions options, Canonicalizer canonicalizer) {
-        this(options, () -> launch(options.executable()), canonicalizer);
+        this(options, () -> launch(options), canonicalizer);
     }
 
     BrowserSource(BrowserOptions options, Launcher launcher) {
@@ -412,27 +449,51 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
     }
 
     /**
-     * Starts the browser in its sandbox; as root on Linux, or when the sandbox cannot start (some
-     * containers), without it.
+     * Starts the browser in its sandbox. As root on Linux, or when the sandbox cannot start (some
+     * containers), it starts without it only if the options allow that ({@link
+     * BrowserOptions#withNoSandboxAllowed()}); otherwise it does not start.
      */
-    static CdpBrowser launch(String executable) throws IOException {
+    static CdpBrowser launch(BrowserOptions options) throws IOException {
         boolean root =
                 System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("linux")
                         && "root".equals(System.getProperty("user.name"));
+        return launch(
+                root,
+                options.allowNoSandbox(),
+                noSandbox -> CdpBrowser.launch(options.executable(), noSandbox, START_MILLIS));
+    }
+
+    static CdpBrowser launch(boolean root, boolean allowNoSandbox, Starter starter)
+            throws IOException {
         if (root) {
-            LOGGER.info("Adaptive Spider browser runs as root: started without its sandbox.");
-            return CdpBrowser.launch(executable, true, START_MILLIS);
+            if (!allowNoSandbox) {
+                throw new IOException(
+                        "its sandbox cannot run as root; set "
+                                + NO_SANDBOX_OPTION
+                                + "=true to run it without");
+            }
+            LOGGER.warn("Adaptive Spider browser runs as root: started without its sandbox.");
+            return starter.start(true);
         }
         try {
-            return CdpBrowser.launch(executable, false, START_MILLIS);
+            return starter.start(false);
         } catch (IOException e) {
             if (!String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT).contains("sandbox")) {
                 throw e;
             }
+            if (!allowNoSandbox) {
+                throw new IOException(
+                        "its sandbox could not start ("
+                                + e.getMessage()
+                                + "); set "
+                                + NO_SANDBOX_OPTION
+                                + "=true to run it without",
+                        e);
+            }
             LOGGER.warn(
                     "Adaptive Spider browser could not start its sandbox ({}): started without it.",
                     e.getMessage());
-            return CdpBrowser.launch(executable, true, START_MILLIS);
+            return starter.start(true);
         }
     }
 
@@ -515,6 +576,15 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
             perTemplate.put(template, sampled + 1);
             identityPages++;
             ensureTarget();
+            if (!sandboxNoted && !browser.isSandboxed()) {
+                sandboxNoted = true;
+                sink.gap(
+                        "risk",
+                        page.getUrl().getOrigin(),
+                        "browser: runs without its sandbox ("
+                                + NO_SANDBOX_OPTION
+                                + "): the pages' scripts are not isolated from this machine");
+            }
             run(new Load(page, sink));
             failures = 0;
         } catch (Halted e) {
@@ -582,7 +652,7 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
             }
             browser.setHandler(this::onEvent);
             if (!browser.isSandboxed()) {
-                LOGGER.info("Adaptive Spider browser runs without its sandbox.");
+                LOGGER.warn("Adaptive Spider browser runs without its sandbox.");
             }
         }
         if (contextId == null) {
@@ -671,7 +741,7 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
         }
         checkCrash();
         collect(l);
-        fireEvents(l, deadline, options.eventsPerPage());
+        fireEvents(l, deadline, options.eventsPerPage(), true);
         visitRoutes(l, deadline);
     }
 
@@ -806,7 +876,7 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                     Lead.SOURCE_BROWSER,
                     "client-side route: opened in the browser");
             collect(l);
-            fireEvents(l, deadline, Math.max(1, options.eventsPerPage() / 3));
+            fireEvents(l, deadline, Math.max(1, options.eventsPerPage() / 3), false);
         }
         int left = l.routes.size() + l.routesLeft;
         if (left > 0) {
@@ -821,11 +891,23 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
         }
     }
 
-    /** Uses the page's controls, collecting again after each one that changed the page. */
-    private void fireEvents(Load l, long deadline, int cap) throws IOException {
+    /**
+     * A control an earlier click of its round removed before it was used: the controls used in each
+     * round before its own (by their place in that round's list), its place and its label.
+     */
+    private record Pending(List<List<Integer>> rounds, int index, String label) {}
+
+    /**
+     * Uses the page's controls, collecting again after each one that changed the page. With {@code
+     * replay}, controls a click removed before they were used are reached afterwards by loading the
+     * page again ({@link #replay}).
+     */
+    private void fireEvents(Load l, long deadline, int cap, boolean replay) throws IOException {
         int fired = 0;
         boolean more = false;
         String why = null;
+        List<List<Integer>> rounds = new ArrayList<>();
+        List<Pending> pending = new ArrayList<>();
         l.signature = Json.string(evaluate(SIGNATURE));
         for (int round = 0; round < EVENT_ROUNDS && !more; round++) {
             if (System.currentTimeMillis() >= deadline || l.sink.halted()) {
@@ -835,6 +917,9 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
             if (n == 0) {
                 break;
             }
+            List<Object> listed = replay ? Json.array(evaluate(LABELS)) : List.of();
+            List<Integer> used = new ArrayList<>();
+            boolean changed = false;
             for (int k = 0; k < n; k++) {
                 if (fired >= cap) {
                     why = "cap " + cap + " a page";
@@ -849,15 +934,24 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                 }
                 String index = Integer.toString(k);
                 String label = Json.string(evaluate(LABEL.replace("INDEX", index)));
-                if (label == null) {
+                String outcome = null;
+                if (label != null) {
+                    l.text = label;
+                    l.form = Json.string(evaluate(FORM.replace("INDEX", index)));
+                    l.confirmed = false;
+                    l.lastActivity = System.currentTimeMillis();
+                    outcome = Json.string(evaluate(FIRE.replace("INDEX", index)));
+                }
+                if (label == null || "gone".equals(outcome)) {
+                    // Removed by a click of this round: reached later from where it was listed.
+                    String was = k < listed.size() ? Json.string(listed.get(k)) : null;
+                    if (changed && was != null && pending.size() < MAX_REPLAYS * 4) {
+                        pending.add(new Pending(List.copyOf(rounds), k, was));
+                    }
                     continue;
                 }
-                l.text = label;
-                l.form = Json.string(evaluate(FORM.replace("INDEX", index)));
-                l.confirmed = false;
-                l.lastActivity = System.currentTimeMillis();
-                String outcome = Json.string(evaluate(FIRE.replace("INDEX", index)));
-                if ("gone".equals(outcome) || "skip".equals(outcome)) {
+                used.add(k);
+                if ("skip".equals(outcome)) {
                     continue;
                 }
                 fired++;
@@ -870,9 +964,11 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                 String signature = Json.string(evaluate(SIGNATURE));
                 if (signature != null && !signature.equals(l.signature)) {
                     l.signature = signature;
+                    changed = true;
                     collect(l);
                 }
             }
+            rounds.add(List.copyOf(used));
         }
         l.text = "";
         l.form = null;
@@ -887,7 +983,136 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                             + " used, more not ("
                             + why
                             + ")");
+        } else if (!pending.isEmpty()) {
+            replay(l, pending, deadline, cap - fired);
         }
+    }
+
+    /**
+     * Reaches controls an earlier click removed: for each, loads the page again (from the crawl's
+     * answer, as the first time), uses again the controls of the rounds before its own, and uses it
+     * if the page lists it again with the same label. Requests the page makes again are answered
+     * from what the crawl fetched for it.
+     */
+    private void replay(Load l, List<Pending> pending, long deadline, int budget)
+            throws IOException {
+        int reached = 0;
+        int differed = 0;
+        int left = 0;
+        for (Pending p : pending) {
+            if (reached + differed >= Math.min(MAX_REPLAYS, budget)
+                    || System.currentTimeMillis() >= deadline
+                    || l.sink.halted()) {
+                left++;
+                continue;
+            }
+            if (!reload(l, deadline)) {
+                left += pending.size() - pending.indexOf(p);
+                break;
+            }
+            boolean same = true;
+            for (List<Integer> round : p.rounds()) {
+                int n = (int) Json.number(evaluate(TARGETS), 0);
+                for (int k : round) {
+                    if (k >= n || System.currentTimeMillis() >= deadline || l.sink.halted()) {
+                        same = false;
+                        break;
+                    }
+                    String index = Integer.toString(k);
+                    String label = Json.string(evaluate(LABEL.replace("INDEX", index)));
+                    l.text = label == null ? "" : label;
+                    l.form = Json.string(evaluate(FORM.replace("INDEX", index)));
+                    l.confirmed = false;
+                    l.lastActivity = System.currentTimeMillis();
+                    if ("skip".equals(Json.string(evaluate(FIRE.replace("INDEX", index))))) {
+                        continue;
+                    }
+                    settle(
+                            l,
+                            Math.min(deadline, System.currentTimeMillis() + EVENT_SETTLE_MILLIS),
+                            false);
+                    checkCrash();
+                }
+                if (!same) {
+                    break;
+                }
+            }
+            String index = Integer.toString(p.index());
+            if (same) {
+                int n = (int) Json.number(evaluate(TARGETS), 0);
+                same =
+                        p.index() < n
+                                && p.label()
+                                        .equals(
+                                                Json.string(
+                                                        evaluate(LABEL.replace("INDEX", index))));
+            }
+            if (!same) {
+                differed++;
+                continue;
+            }
+            reached++;
+            replays++;
+            l.text = p.label();
+            l.form = Json.string(evaluate(FORM.replace("INDEX", index)));
+            l.confirmed = false;
+            l.lastActivity = System.currentTimeMillis();
+            String outcome = Json.string(evaluate(FIRE.replace("INDEX", index)));
+            if ("gone".equals(outcome) || "skip".equals(outcome)) {
+                continue;
+            }
+            eventsFired++;
+            settle(l, Math.min(deadline, System.currentTimeMillis() + EVENT_SETTLE_MILLIS), false);
+            checkCrash();
+            l.signature = Json.string(evaluate(SIGNATURE));
+            collect(l);
+        }
+        l.text = "";
+        l.form = null;
+        l.confirmed = false;
+        if (differed > 0) {
+            l.sink.gap(
+                    "unsupported",
+                    l.url.getRequestUrl(),
+                    "browser: "
+                            + differed
+                            + (differed == 1 ? " control" : " controls")
+                            + " an earlier click removed not reached again: the page differed when"
+                            + " loaded again");
+        }
+        if (left > 0) {
+            l.sink.gap(
+                    "cap",
+                    l.url.getRequestUrl(),
+                    "browser: "
+                            + reached
+                            + " controls an earlier click removed reached by loading the page again, "
+                            + left
+                            + " more not (cap "
+                            + MAX_REPLAYS
+                            + " a page, or time)");
+        }
+    }
+
+    /** Loads the page again from the crawl's answer, as a fresh document. */
+    private boolean reload(Load l, long deadline) throws IOException {
+        l.awaitingDocument = true;
+        l.loaded = false;
+        l.asked.clear();
+        l.lastAnswer.clear();
+        l.sameAnswers.clear();
+        l.lastUrl.clear();
+        l.text = "";
+        l.form = null;
+        l.confirmed = false;
+        l.lastActivity = System.currentTimeMillis();
+        Map<String, Object> nav = call("Page.navigate", Map.of("url", l.url.getRequestUrl()));
+        if (nav.get("errorText") != null && l.awaitingDocument) {
+            return false;
+        }
+        settle(l, Math.min(deadline, System.currentTimeMillis() + LOAD_MILLIS), true);
+        checkCrash();
+        return !l.awaitingDocument;
     }
 
     // ---------------------------------------------------------------- events

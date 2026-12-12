@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import zap_common
+import zap_errors
 
 
 class TestWrapperOutput(unittest.TestCase):
@@ -30,20 +31,38 @@ class TestWrapperOutput(unittest.TestCase):
         zap_common.write_report(sub / 'result', b'\xff')
         self.assertEqual(b'\xff', (sub / 'result').read_bytes())
         if os.name == 'posix':
-            # A report is readable by a host user other than the container's (the umask applies).
-            self.assertEqual(0o644, stat.S_IMODE((sub / 'result').stat().st_mode))
+            # A report holds findings: readable by its owner only, whatever the umask.
+            self.assertEqual(0o600, stat.S_IMODE((sub / 'result').stat().st_mode))
 
     @unittest.skipUnless(os.name == 'posix', 'file modes')
-    def test_reports_follow_the_umask_and_plans_stay_private(self):
-        previous = os.umask(0o027)
+    def test_reports_are_private_unless_zap_report_mode_shares_them(self):
+        previous = os.umask(0o022)
         self.addCleanup(os.umask, previous)
-        zap_common.write_report(self.root / 'report.html', 'r')
-        self.assertEqual(0o640, stat.S_IMODE((self.root / 'report.html').stat().st_mode))
-        with zap_common.publish_wrapper_output(self.root / 'plan.yaml', 'w') as plan:
-            plan.write('env: {}')
+        with patch.dict(os.environ, {'ZAP_REPORT_MODE': ''}):
+            zap_common.write_report(self.root / 'private.html', 'r')
+        self.assertEqual(0o600, stat.S_IMODE((self.root / 'private.html').stat().st_mode))
+        for value, expected in (('0640', 0o640), ('644', 0o644)):
+            with patch.dict(os.environ, {'ZAP_REPORT_MODE': value}):
+                zap_common.write_report(self.root / f'shared-{value}.html', 'r')
+            self.assertEqual(expected, stat.S_IMODE((self.root / f'shared-{value}.html').stat().st_mode))
+        # A plan stays private whatever the setting.
+        with patch.dict(os.environ, {'ZAP_REPORT_MODE': '0644'}):
+            with zap_common.publish_wrapper_output(self.root / 'plan.yaml', 'w') as plan:
+                plan.write('env: {}')
         self.assertEqual(0o600, stat.S_IMODE((self.root / 'plan.yaml').stat().st_mode))
         # Nothing is left staged.
-        self.assertEqual(['plan.yaml', 'report.html'], sorted(p.name for p in self.root.iterdir()))
+        self.assertEqual(['plan.yaml', 'private.html', 'shared-0640.html', 'shared-644.html'],
+                         sorted(p.name for p in self.root.iterdir()))
+
+    def test_zap_report_mode_takes_only_read_access_for_others(self):
+        for bad in ('0666', '0755', '0400', 'rw-r--r--', '0x1a4', '06440', '00644'):
+            with patch.dict(os.environ, {'ZAP_REPORT_MODE': bad}):
+                with self.assertRaises(zap_common.PackagedJobInterrupted) as refused:
+                    zap_common.report_mode()
+                self.assertEqual(zap_errors.USAGE, refused.exception.category)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('ZAP_REPORT_MODE', None)
+            self.assertEqual(0o600, zap_common.report_mode())
 
     def test_late_render_or_copy_error_leaves_old_output_and_cleans_staging(self):
         path = self.root / 'result'

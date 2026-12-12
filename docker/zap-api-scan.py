@@ -352,6 +352,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
         load_progress_file(os.path.join(base_dir, progress_file), in_progress_issues)
 
     deadlines.enter_context(packaged_job_deadline(packaged_job_seconds()))
+    report_mode()
     if running_in_docker():
         try:
             params = ['-config', 'stats.pkg.apiscan-api=1']

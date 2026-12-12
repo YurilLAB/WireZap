@@ -333,6 +333,9 @@ public final class Crawler {
         /** Leads not queued because the frontier or the seen set was full. */
         int capDropped;
 
+        /** Leads not queued while the heap was nearly full after a collection. */
+        int memoryDropped;
+
         /** Out-of-scope URLs, client-side routes, traps and notes recorded once (capped). */
         final Set<String> noted = new HashSet<>();
 
@@ -456,7 +459,12 @@ public final class Crawler {
     }
 
     /** An answer applied without a confirmation of the session since: its lead and node. */
-    private record Sent(Lead lead, long nodeId) {}
+    /**
+     * An answer waiting for the next confirmation of the session. {@code refused}: the answer to a
+     * change shows the site did not take it (signed out, denied, sent to sign in), so it may be
+     * sent again; any other change may have been made before the session ended.
+     */
+    private record Sent(Lead lead, long nodeId, boolean refused) {}
 
     /**
      * A page the browser source has yet to run, with a copy of the answer the crawl fetched: the
@@ -888,6 +896,16 @@ public final class Crawler {
                                     + " leads not queued: frontier or seen set full (frontier cap "
                                     + frontierCap
                                     + ")");
+                }
+                if (ic.memoryDropped > 0) {
+                    gap(
+                            "cap",
+                            ic.name(),
+                            start.getOrigin(),
+                            ic.memoryDropped
+                                    + " leads not queued: the heap stayed over "
+                                    + Math.round(MemoryGuard.THRESHOLD * 100)
+                                    + "% full after a collection");
                 }
                 finishedCrawls.add(ic);
             }
@@ -1956,7 +1974,23 @@ public final class Crawler {
             ic.window.remove(0);
             ic.windowDropped++;
         }
-        ic.window.add(new Sent(lead, ic.lastNodeId));
+        ic.window.add(
+                new Sent(lead, ic.lastNodeId, lead.isMutating() && answerRefused(ic, lead, f.msg)));
+    }
+
+    /** Whether the answer shows the site refused the request: signed out, denied, sign in. */
+    private boolean answerRefused(IdentityCrawl ic, Lead lead, HttpMessage msg) {
+        if (msg == null) {
+            return false;
+        }
+        int status = msg.getResponseHeader().getStatusCode();
+        if (status == 401 || status == 403) {
+            return true;
+        }
+        if (ic.identity.verify(msg) == Identity.Verdict.SIGNED_OUT) {
+            return true;
+        }
+        return looksLikeSignIn(msg, parseHtmlOnce(msg), location(lead.url, msg), lead.url);
     }
 
     /** The session is alive: everything answered before now was answered signed in. */
@@ -2013,6 +2047,10 @@ public final class Crawler {
                 why = "its form came in an answer that cannot be fetched again";
             } else if (!l.isForm() && l.isMutating()) {
                 why = "not a form or a read";
+            } else if (l.isMutating() && !s.refused()) {
+                // Its answer did not show it refused: it may have been made while the session was
+                // still alive, and sending it again could make the change twice.
+                why = "it may have changed the site before the session ended";
             }
             if (why != null) {
                 gapOnce(
@@ -2224,6 +2262,17 @@ public final class Crawler {
             // Sent before the identity signed in again (same batch as a request that lost the
             // session): its answer may be the signed-out view. Send it again.
             f.discarded = true;
+            if (lead.isMutating() && !answerRefused(ic, lead, msg)) {
+                // A change the site may have made is not sent a second time.
+                gapOnce(
+                        "error",
+                        ic.name(),
+                        lead.method + " " + lead.url.getRequestUrl(),
+                        "sent as the session was renewed: not sent again (it may have made its"
+                                + " change)");
+                unexplored(ic, lead, "sent once", null);
+                return;
+            }
             Lead again = lead.copyForRetry();
             again.urgent = true;
             ic.frontier.putBack(again);
@@ -2245,8 +2294,8 @@ public final class Crawler {
                     onSessionLost(
                             ic,
                             lead,
-                            isSignInUrl(lead.url)
-                                    || looksLikeSignIn(msg, html, location, lead.url));
+                            isSignInUrl(lead.url) || looksLikeSignIn(msg, html, location, lead.url),
+                            lead.isMutating() && !answerRefused(ic, lead, msg));
                     return;
                 }
                 if (looksLikeSignIn(msg, html, location, lead.url)) {
@@ -3028,7 +3077,8 @@ public final class Crawler {
                 ic,
                 culprit,
                 isSignInUrl(culprit.url)
-                        || looksLikeSignIn(cm, ch, location(culprit.url, cm), culprit.url));
+                        || looksLikeSignIn(cm, ch, location(culprit.url, cm), culprit.url),
+                culprit.isMutating() && !answerRefused(ic, culprit, cm));
         for (int i = 0; i < batch.size(); i++) {
             if (i == lostAt) {
                 continue;
@@ -3056,17 +3106,38 @@ public final class Crawler {
         onSessionLost(ic, lead, false);
     }
 
+    private void onSessionLost(IdentityCrawl ic, Lead lead, boolean signInPage) {
+        onSessionLost(ic, lead, signInPage, false);
+    }
+
     /**
      * The session was lost (confirmed by the anchor). Signs in again: a sign-in that fails twice in
      * a row stops the identity; one failure re-queues the action. The action is retried once; lost
      * again, it is END_SESSION, unless its page is a sign-in page (a sign-in form never ends a
      * session by being shown): then it is recorded unverified as a sign-in page.
+     *
+     * <p>A change the site may have made ({@code changeMayBeMade}: sent, and its answer did not
+     * show it refused) is not sent again: it may have ended the session itself, or been made before
+     * the session ended. It is recorded as one that may end the session, sent once.
      */
-    private void onSessionLost(IdentityCrawl ic, Lead lead, boolean signInPage) {
+    private void onSessionLost(
+            IdentityCrawl ic, Lead lead, boolean signInPage, boolean changeMayBeMade) {
         List<Sent> lost = takeWindow(ic);
         boolean signedIn = signInAgain(ic, lead);
         redo(ic, lost, signedIn);
         if (!signedIn) {
+            return;
+        }
+        if (changeMayBeMade) {
+            ic.endSession.add(lead.dedupKey());
+            skip(
+                    ic,
+                    lead.url,
+                    lead.method,
+                    RiskClass.END_SESSION,
+                    "the session ended with it or after it: not sent again (it may have made its"
+                            + " change)",
+                    lead.parentId);
             return;
         }
         if (lead.sessionRetries == 0) {
@@ -4381,6 +4452,12 @@ public final class Crawler {
             ic.capDropped++;
             return false;
         }
+        if (MemoryGuard.isLow()) {
+            // All crawls together may hold more than one cap: none grows while the heap stays
+            // nearly full after a collection.
+            ic.memoryDropped++;
+            return false;
+        }
         ic.seen.add(key);
         if (!lead.isForm() && lead.url.getQuery() != null) {
             // The same request without one parameter: if that parameter turns out volatile, a
@@ -5022,14 +5099,14 @@ public final class Crawler {
             // A link, a redirect target, or a form found in the answer to a POST (no GET gives
             // it again): the request as recorded.
             try {
-                url = canonicalizer.canonicalize(o.url());
+                url = canonicalizer.canonicalize(evidence.requestUrl(o));
             } catch (Canonicalizer.RejectedUrlException e) {
                 return notSent(o, "URL not usable: " + e.getMessage());
             }
             if ("GET".equals(o.method())) {
                 msg = getMessage(url, null);
             } else if ("POST".equals(o.method()) && !o.contentType().isEmpty()) {
-                msg = recordedPost(url, o);
+                msg = recordedPost(url, o, evidence.requestBody(o));
             } else {
                 return notSent(
                         o, "no request to send: only the URL of this " + o.method() + " is known");
@@ -5063,7 +5140,7 @@ public final class Crawler {
     }
 
     /** A POST with the body and media type an observed request recorded. */
-    private static HttpMessage recordedPost(CanonicalUrl url, Evidence.Observed o) {
+    private static HttpMessage recordedPost(CanonicalUrl url, Evidence.Observed o, String text) {
         try {
             HttpRequestHeader header =
                     new HttpRequestHeader(
@@ -5075,7 +5152,7 @@ public final class Crawler {
             }
             header.setHeader(HttpHeader.CONTENT_TYPE, o.contentType());
             HttpMessage msg = new HttpMessage(header);
-            byte[] body = o.body().getBytes(StandardCharsets.UTF_8);
+            byte[] body = text.getBytes(StandardCharsets.UTF_8);
             msg.getRequestBody().setBody(body);
             header.setContentLength(body.length);
             return msg;

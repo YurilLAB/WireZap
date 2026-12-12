@@ -506,6 +506,7 @@ def _run(argv, resources, deadlines, api_key):
 
     if not plan_only:
         deadlines.enter_context(packaged_job_deadline(packaged_job_seconds()))
+    report_mode()
     check_zap_client_version()
 
     load_custom_hooks(hook_file)

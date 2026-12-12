@@ -139,6 +139,38 @@ class AdaptiveSpiderHardeningUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void noLeadIsQueuedWhileTheHeapStaysNearlyFull() {
+        // Each cap bounds one crawl's structures; all crawls together are bounded by the heap.
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/a", "/b", "/c")))
+                        .prefix("site.test/", r -> page("Page", "<p>p</p>"));
+        MemoryGuard.force(true);
+        Crawler c;
+        try {
+            c = crawl(site, HOST + "/", config());
+        } finally {
+            MemoryGuard.force(null);
+        }
+        assertThat(site.arrivals(), not(hasItem("GET http://site.test/a")));
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .anyMatch(
+                                g ->
+                                        g.kind().equals("cap")
+                                                && g.reason().contains("the heap stayed over 85%")),
+                is(true));
+        assertThat(c.getStopReason(), is(Crawler.StopReason.FINISHED));
+        // With room again, the same crawl queues them.
+        FixtureSite again =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/a", "/b", "/c")))
+                        .prefix("site.test/", r -> page("Page", "<p>p</p>"));
+        crawl(again, HOST + "/", config());
+        assertThat(again.arrivals(), hasItem("GET http://site.test/a"));
+    }
+
+    @Test
     void gapsOfOneKindAreRecordedUpToACap() {
         StringBuilder hosts = new StringBuilder();
         for (int i = 0; i < 30_000; i++) {

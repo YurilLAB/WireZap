@@ -54,6 +54,7 @@ public class AdaptiveSpiderParam extends AbstractParam {
     static final String CHANGE_ALLOWLIST_KEY = PREFIX + "changeAllowlist.pattern";
     static final String BROWSER_BY_DEFAULT_KEY = PREFIX + "browser.byDefault";
     static final String BROWSER_PATH_KEY = PREFIX + "browser.path";
+    static final String BROWSER_ALLOW_NO_SANDBOX_KEY = PREFIX + "browser.allowNoSandbox";
     static final String BROWSER_MAX_PAGES_KEY = PREFIX + "browser.maxPages";
     static final String BROWSER_PAGES_PER_TEMPLATE_KEY = PREFIX + "browser.pagesPerTemplate";
     static final String BROWSER_EVENTS_PER_PAGE_KEY = PREFIX + "browser.eventsPerPage";
@@ -76,6 +77,7 @@ public class AdaptiveSpiderParam extends AbstractParam {
     private List<String> changeAllowlist = List.of();
     private boolean browserByDefault;
     private String browserPath = "";
+    private boolean browserAllowNoSandbox;
     private int browserMaxPages = BrowserOptions.DEFAULT_MAX_PAGES;
     private int browserPagesPerTemplate = BrowserOptions.DEFAULT_PAGES_PER_TEMPLATE;
     private int browserEventsPerPage = BrowserOptions.DEFAULT_EVENTS_PER_PAGE;
@@ -115,6 +117,7 @@ public class AdaptiveSpiderParam extends AbstractParam {
         changeAllowlist = List.copyOf(patterns);
         browserByDefault = getBoolean(BROWSER_BY_DEFAULT_KEY, false);
         browserPath = getString(BROWSER_PATH_KEY, "");
+        browserAllowNoSandbox = getBoolean(BROWSER_ALLOW_NO_SANDBOX_KEY, false);
         browserMaxPages = getInt(BROWSER_MAX_PAGES_KEY, BrowserOptions.DEFAULT_MAX_PAGES);
         browserPagesPerTemplate =
                 getInt(BROWSER_PAGES_PER_TEMPLATE_KEY, BrowserOptions.DEFAULT_PAGES_PER_TEMPLATE);
@@ -222,7 +225,16 @@ public class AdaptiveSpiderParam extends AbstractParam {
                 browserPagesPerTemplate,
                 browserEventsPerPage,
                 browserRoutesPerPage,
-                browserPageSeconds * 1000L);
+                browserPageSeconds * 1000L,
+                browserAllowNoSandbox);
+    }
+
+    /**
+     * Whether the browser may start without its sandbox where the sandbox cannot run (as root on
+     * Linux, some containers). Off by default: the browser source then stops with a gap.
+     */
+    public boolean isBrowserAllowNoSandbox() {
+        return browserAllowNoSandbox;
     }
 
     /**

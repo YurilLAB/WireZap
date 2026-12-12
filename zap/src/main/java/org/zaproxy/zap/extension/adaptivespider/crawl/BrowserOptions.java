@@ -35,7 +35,8 @@ public record BrowserOptions(
         int pagesPerTemplate,
         int eventsPerPage,
         int routesPerPage,
-        long pageMillis) {
+        long pageMillis,
+        boolean allowNoSandbox) {
 
     public static final int DEFAULT_MAX_PAGES = 200;
     public static final int DEFAULT_PAGES_PER_TEMPLATE = 2;
@@ -52,6 +53,41 @@ public record BrowserOptions(
         eventsPerPage = (int) CrawlConfig.clamp(eventsPerPage, 0, 1_000);
         routesPerPage = (int) CrawlConfig.clamp(routesPerPage, 0, 1_000);
         pageMillis = CrawlConfig.clamp(pageMillis, 1_000, 600_000);
+    }
+
+    /** The settings with the browser kept in its sandbox (it does not start without it). */
+    public BrowserOptions(
+            String executable,
+            int maxPages,
+            int pagesPerTemplate,
+            int eventsPerPage,
+            int routesPerPage,
+            long pageMillis) {
+        this(
+                executable,
+                maxPages,
+                pagesPerTemplate,
+                eventsPerPage,
+                routesPerPage,
+                pageMillis,
+                false);
+    }
+
+    /**
+     * These settings, letting the browser start without its sandbox where the sandbox cannot run
+     * (as root on Linux, some containers). Without it the browser source stops there instead: the
+     * pages' scripts would run with nothing between them and this machine but the browser's own
+     * process.
+     */
+    public BrowserOptions withNoSandboxAllowed() {
+        return new BrowserOptions(
+                executable,
+                maxPages,
+                pagesPerTemplate,
+                eventsPerPage,
+                routesPerPage,
+                pageMillis,
+                true);
     }
 
     /**

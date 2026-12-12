@@ -98,6 +98,10 @@ public final class Evidence {
     public record AccessRow(String method, String url, Map<String, String> cells) {}
 
     private final List<Node> nodes = new ArrayList<>();
+
+    /** Observed requests whose record masks secrets: the URL and body as the request had them. */
+    private final Map<Long, String[]> unmasked = new java.util.HashMap<>();
+
     private int nodeCap = Integer.MAX_VALUE;
     private int droppedNodes;
     private final Map<Long, String> urls = new java.util.HashMap<>();
@@ -221,6 +225,8 @@ public final class Evidence {
     }
 
     synchronized void gap(String kind, String identity, String target, String reason) {
+        // A gap names the request it is about: its secrets stay out (Redactor).
+        target = Redactor.url(target);
         String key = kind + "\u0000" + identity + "\u0000" + target + "\u0000" + reason;
         int[] count = gapCounts.get(key);
         if (count == null) {
@@ -241,6 +247,17 @@ public final class Evidence {
      * @return {@code true} if the action was not recorded before.
      */
     synchronized boolean skip(SkippedAction action) {
+        String masked = Redactor.url(action.url());
+        if (!masked.equals(action.url())) {
+            action =
+                    new SkippedAction(
+                            action.identity(),
+                            masked,
+                            action.method(),
+                            action.riskClass(),
+                            action.reason(),
+                            action.foundOn());
+        }
         String key =
                 action.identity()
                         + "\u0000"
@@ -287,20 +304,39 @@ public final class Evidence {
             return null;
         }
         observedKeys.add(key);
+        // The record shows what the request would send with its secrets masked; the request
+        // itself is kept apart, for a send the user authorises.
+        String maskedUrl = Redactor.url(url);
+        String maskedBody = Redactor.body(contentType, body);
         Observed request =
                 new Observed(
                         observed.size() + 1L,
                         identity,
                         method,
-                        url,
+                        maskedUrl,
                         contentType,
-                        body,
+                        maskedBody,
                         riskClass,
                         reason,
                         foundOn,
                         form);
         observed.put(request.id(), request);
+        if (!maskedUrl.equals(url) || !java.util.Objects.equals(maskedBody, body)) {
+            unmasked.put(request.id(), new String[] {url, body});
+        }
         return request;
+    }
+
+    /** The URL an observed request would send, its secrets as recorded. */
+    synchronized String requestUrl(Observed o) {
+        String[] raw = unmasked.get(o.id());
+        return raw == null ? o.url() : raw[0];
+    }
+
+    /** The body an observed request would send, its secrets as recorded. */
+    synchronized String requestBody(Observed o) {
+        String[] raw = unmasked.get(o.id());
+        return raw == null ? o.body() : raw[1];
     }
 
     synchronized void authorised(Authorised outcome) {

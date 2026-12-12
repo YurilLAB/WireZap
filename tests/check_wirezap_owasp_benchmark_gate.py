@@ -1,0 +1,136 @@
+"""Fail when the OWASP Benchmark scan regresses against the recorded baseline.
+
+    check_wirezap_owasp_benchmark_gate.py <results.jsonl> <baseline.json>
+    check_wirezap_owasp_benchmark_gate.py --write <results.jsonl> <baseline.json> [--note TEXT]
+
+The results are rows of ``benchmark_wirezap_owasp_benchmark.py``. The baseline lists, for each section and seeding,
+the vulnerable tests every recorded run reported, the safe tests any recorded run reported, and the most false
+positives one recorded run reported. A run regresses when it misses a vulnerable test the baseline reports, does not
+complete, or a section of the baseline has no run. A safe test the baseline does not list regresses unless the run
+reports no more false positives in all than the worst recorded run: SQL injection's boolean checks report a safe case
+now and then, a different one each time, and a section that never had one allows none. Tests found or false positives gone since the baseline pass and are listed,
+so the baseline can be raised with ``--write``.
+
+The check prints a Markdown summary, suitable for a CI job summary, and exits 1 on a regression.
+"""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+RECORD = "owasp_benchmark"
+
+
+def read_rows(path):
+    rows = []
+    for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if not isinstance(row, dict) or row.get("record") != RECORD:
+            raise ValueError(f"line {number} is not an OWASP Benchmark row")
+        if not isinstance(row.get("section"), str) or not isinstance(row.get("seeding"), str):
+            raise ValueError(f"line {number} has no section or seeding")
+        rows.append(row)
+    return rows
+
+
+def _key(row):
+    return f"{row['section']}/{row['seeding']}"
+
+
+def build_baseline(rows, note=""):
+    """Found = vulnerable tests every run reported; false positives = safe tests any run reported."""
+    runs = {}
+    for row in rows:
+        if row.get("status") != "measured":
+            raise ValueError(f"a {_key(row)} run did not complete; record only complete runs")
+        runs.setdefault(_key(row), []).append(row)
+    baseline = {"note": note, "sections": {}}
+    for key, measured in sorted(runs.items()):
+        found = set.intersection(*(set(run["reported_vulnerable"]) for run in measured))
+        baseline["sections"][key] = {
+            "runs": len(measured), "tests": measured[0]["tests"],
+            "vulnerable": measured[0]["true_positives"] + measured[0]["false_negatives"],
+            "found": sorted(found),
+            "flaky": sorted(set.union(*(set(run["reported_vulnerable"]) for run in measured)) - found),
+            "false_positives": sorted(set().union(*(run["reported_safe"] for run in measured))),
+            "most_false_positives": max(len(run["reported_safe"]) for run in measured),
+            "least_score": min(run["score"] for run in measured)}
+    return baseline
+
+
+def check(rows, baseline):
+    """``(passed, lines)``: a Markdown summary of each section against the baseline."""
+    by_key = {}
+    for row in rows:
+        by_key.setdefault(_key(row), []).append(row)
+    lines = ["## OWASP Benchmark", "",
+             "| Section | Found (baseline) | False positives (baseline) | Score (baseline) | Requests | Verdict |",
+             "| --- | ---: | ---: | ---: | ---: | --- |"]
+    details = []
+    passed = True
+    for key in sorted(set(baseline["sections"]) | set(by_key)):
+        expected = baseline["sections"].get(key)
+        if expected is None:
+            details.append(f"- {key}: not in the baseline (not gated)")
+            continue
+        runs = by_key.get(key, [])
+        if not runs:
+            passed = False
+            lines.append(f"| {key} | | | | | no run |")
+            details.append(f"- {key}: the baseline has this section and no run measured it")
+            continue
+        for run in runs:
+            problems = []
+            if run.get("status") != "measured":
+                problems.append(f"incomplete ({run.get('reason', run.get('status'))})")
+                missed, unexpected, gained, gone = [], [], [], []
+            else:
+                reported = set(run["reported_vulnerable"])
+                safe = set(run["reported_safe"])
+                missed = sorted(set(expected["found"]) - reported)
+                unexpected = sorted(safe - set(expected["false_positives"]))
+                gained = sorted(reported - set(expected["found"]) - set(expected["flaky"]))
+                gone = sorted(set(expected["false_positives"]) - safe)
+                if missed:
+                    problems.append(f"missed {len(missed)}: " + ", ".join(missed[:20]))
+                if unexpected and len(safe) > expected.get("most_false_positives", 0):
+                    problems.append(f"new false positives {len(unexpected)}: " + ", ".join(unexpected[:20]))
+                elif unexpected:
+                    details.append(f"- {key}: a false positive the baseline does not list, within the most a recorded"
+                                   f" run had ({expected['most_false_positives']}): " + ", ".join(unexpected))
+            verdict = "regressed" if problems else "passed"
+            passed &= not problems
+            lines.append("| {} | {} ({}) | {} ({}) | {} ({}) | {} | {} |".format(
+                key, run.get("true_positives", ""), len(expected["found"]), run.get("false_positives", ""),
+                len(expected["false_positives"]), run.get("score", ""), expected["least_score"],
+                run.get("scan_requests", ""), verdict))
+            details += [f"- {key}: {p}" for p in problems]
+            if gained:
+                details.append(f"- {key}: found since the baseline: " + ", ".join(gained[:20]))
+            if gone:
+                details.append(f"- {key}: false positives gone since the baseline: " + ", ".join(gone[:20]))
+    return passed, lines + ([""] + details if details else [])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("results", type=Path)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("--write", action="store_true", help="record the results as the baseline")
+    parser.add_argument("--note", default="")
+    args = parser.parse_args(argv)
+    rows = read_rows(args.results)
+    if args.write:
+        args.baseline.write_text(json.dumps(build_baseline(rows, args.note), indent=2, sort_keys=True) + "\n",
+                                 encoding="utf-8")
+        return 0
+    passed, lines = check(rows, json.loads(args.baseline.read_text(encoding="utf-8")))
+    print("\n".join(lines))
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

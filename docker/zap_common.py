@@ -462,18 +462,29 @@ def open_wrapper_output(path, mode='wb'):
     return _wrapper_file(path, mode)
 
 
+def report_mode():
+    """The mode reports are published with: readable by their owner only (0600) unless
+    ZAP_REPORT_MODE shares them (0640 or 0644: read bits for the group and others only)."""
+    value = os.environ.get('ZAP_REPORT_MODE', '').strip()
+    if not value:
+        return 0o600
+    if not re.fullmatch(r'0?[0-7]{3}', value):
+        raise PackagedJobInterrupted('ZAP_REPORT_MODE must be an octal file mode such as 0600, 0640 or 0644.',
+                                     zap_errors.USAGE)
+    mode = int(value, 8)
+    if mode & ~0o644 or mode & 0o600 != 0o600:
+        raise PackagedJobInterrupted('ZAP_REPORT_MODE may add only read access for the group or others to 0600 '
+                                     '(0600, 0640, 0604 or 0644).', zap_errors.USAGE)
+    return mode
+
+
 def _shared_mode():
-    """The mode a new file gets as usual: 0666 less the process umask."""
+    """The mode a shared output (a report) is published with: see report_mode()."""
     try:
-        with open('/proc/self/status') as status:
-            for line in status:
-                if line.startswith('Umask:'):
-                    return 0o666 & ~int(line.split()[1], 8)
-    except (OSError, ValueError, IndexError):
-        pass
-    mask = os.umask(0o077)
-    os.umask(mask)
-    return 0o666 & ~mask
+        return report_mode()
+    except PackagedJobInterrupted:
+        # Checked when the job starts; a value changed since keeps the report private.
+        return 0o600
 
 
 @contextmanager
@@ -481,8 +492,8 @@ def publish_wrapper_output(path, mode='wb', shared=False):
     """Publish a complete report or configuration in its selected directory.
 
     The output is staged readable by its owner only. A shared output (a report) is
-    then published with the mode a new file gets, so that a host user other than the
-    container's can read it; a plan or configuration stays readable by its owner only.
+    then published with the mode ZAP_REPORT_MODE asks for (readable by its owner only
+    unless it says otherwise); a plan or configuration stays readable by its owner only.
     """
     if mode not in ('w', 'wb'):
         raise ValueError('Expected a text or binary output mode.')

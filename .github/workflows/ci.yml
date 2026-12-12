@@ -317,6 +317,8 @@ jobs:
           "$chrome" --version
           installations=("$RUNNER_TEMP"/wirezap/*/)
           [[ ${#installations[@]} -eq 1 ]]
+          # Without its own privileges (no-new-privs) Chrome may find no sandbox to start: the crawl is what these
+          # runs test, so it may start without one, and the run's gaps then say so.
           browser() {
             sudo -n /usr/bin/unshare --net -- /bin/sh -ec '
               /usr/sbin/ip link set lo up
@@ -326,7 +328,8 @@ jobs:
               PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 tests/with_loopback_only.py \
               --inside "$(readlink /proc/self/ns/net)" /usr/bin/python3 tests/benchmark_wirezap_crawler_pitfalls.py \
               "${installations[0]}" --minutes 5 --output "$RUNNER_TEMP/wirezap-pitfalls.jsonl" \
-              --config adaptiveSpider.browser.byDefault=true --config "adaptiveSpider.browser.path=$chrome" "$@"
+              --config adaptiveSpider.browser.byDefault=true --config "adaptiveSpider.browser.path=$chrome" \
+              --config adaptiveSpider.browser.allowNoSandbox=true "$@"
           }
           browser --engine spiderAdaptive --identity customer --identity admin --seed 7
           browser --engine spiderAdaptive --seed 7 --action-mode readOnly
@@ -420,7 +423,7 @@ jobs:
             PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 tests/with_loopback_only.py \
             --inside "$(readlink /proc/self/ns/net)" /usr/bin/python3 tests/benchmark_wirezap_detection.py \
             "${installations[0]}" "$firefox" --edition practice --edition patched --edition lookalikes \
-            --output "$RUNNER_TEMP/wirezap-clinic.jsonl"
+            --keep "$RUNNER_TEMP/wirezap-clinic-kept" --output "$RUNNER_TEMP/wirezap-clinic.jsonl"
       - name: Fail on a detection regression
         if: always()
         shell: bash
@@ -434,6 +437,14 @@ jobs:
         with:
           name: wirezap-clinic
           path: ${{ runner.temp }}/wirezap-clinic.jsonl
+          if-no-files-found: warn
+      - name: Upload each scan's alerts and logs when the gate fails
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wirezap-clinic-kept
+          path: ${{ runner.temp }}/wirezap-clinic-kept/
+          retention-days: 7
           if-no-files-found: warn
 
   reproducible-build:
@@ -469,6 +480,27 @@ jobs:
             ./gradlew --no-daemon --no-build-cache :zap:jarWithBom :zap:distLinux
       - name: Compare the two builds byte for byte
         run: python3 first/tests/check_wirezap_reproducible_build.py first second --json "$RUNNER_TEMP/reproducible.json"
+      - name: Record the digests and the package inventory to sign
+        working-directory: first
+        run: |
+          jars=(zap/build/libs/withBom/zap-*.jar)
+          archives=(zap/build/distributions/ZAP_*_Linux.tar.gz)
+          [[ ${#jars[@]} -eq 1 && -f "${jars[0]}" && ${#archives[@]} -eq 1 && -f "${archives[0]}" ]]
+          signed="$RUNNER_TEMP/signed"
+          mkdir "$signed"
+          # sha256sum lines with bare names: the subjects the attestations name.
+          (cd "${archives[0]%/*}" && sha256sum -- "${archives[0]##*/}") > "$signed/wirezap.sha256"
+          (cd "${jars[0]%/*}" && sha256sum -- "${jars[0]##*/}") >> "$signed/wirezap.sha256"
+          python3 -m tools.wirezap.package_inventory "${archives[0]}" > "$signed/wirezap-linux.cdx.json"
+          python3 tests/check_wirezap_package_inventory.py "${archives[0]}" "$signed/wirezap-linux.cdx.json" \
+            "$(sha256sum < "${archives[0]}" | cut -d ' ' -f 1)"
+          cat "$signed/wirezap.sha256"
+      - name: Upload the digests and the inventory to sign
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wirezap-reproducible-digests
+          path: ${{ runner.temp }}/signed/
+          if-no-files-found: error
       - name: Upload the comparison
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -476,6 +508,39 @@ jobs:
           name: wirezap-reproducible-build
           path: ${{ runner.temp }}/reproducible.json
           if-no-files-found: ignore
+
+  provenance:
+    name: Signed provenance of the reproducible build
+    # Pushes to main only: an attestation says this workflow built these bytes from this commit.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: reproducible-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only this job can sign, and it runs no code from the repository.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wirezap-reproducible-digests
+          path: ${{ runner.temp }}/signed
+      - name: Check the recorded digests
+        run: |
+          digests="$RUNNER_TEMP/signed/wirezap.sha256"
+          [[ $(wc -l < "$digests") -eq 2 ]]
+          grep -Eqx '[0-9a-f]{64}  ZAP_[A-Za-z0-9.+-]+_Linux\.tar\.gz' <(sed -n 1p "$digests")
+          grep -Eqx '[0-9a-f]{64}  zap-[A-Za-z0-9.+-]+\.jar' <(sed -n 2p "$digests")
+      - name: Sign the build provenance of the Linux package and the core JAR
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/signed/wirezap.sha256
+      - name: Sign the Linux package inventory
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/signed/wirezap.sha256
+          sbom-path: ${{ runner.temp }}/signed/wirezap-linux.cdx.json
 
   upgrade-rollback:
     name: Upgrade from ZAP 2.17.1 and roll back
@@ -584,3 +649,89 @@ jobs:
         env:
           WIREZAP_REQUIRE_FRAMEWORKS: '1'
         run: python -m unittest discover -s tests -p 'test_wirezap_framework_fixtures.py'
+
+  owasp-benchmark:
+    name: OWASP Benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      # OWASP Benchmark 1.2, pinned by digest.
+      BENCHMARK_IMAGE: owasp/benchmark@sha256:a05b4659d3b489222cc1552c58497171819cc541a22568895c9134cfbf725908
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Build the Linux archive
+        run: ./gradlew :zap:distLinux
+      - name: Pull the Benchmark and copy out its answer key, its test inputs and its password file
+        run: |
+          docker pull --quiet "$BENCHMARK_IMAGE"
+          data="$RUNNER_TEMP/benchmark"
+          mkdir "$data"
+          docker create --name benchmark-files "$BENCHMARK_IMAGE" > /dev/null
+          docker cp benchmark-files:/owasp/BenchmarkJava/expectedresults-1.2.csv "$data/"
+          docker cp benchmark-files:/owasp/BenchmarkJava/data/benchmark-crawler-http.xml "$data/"
+          docker cp benchmark-files:/etc/passwd "$data/passwd"
+          docker rm benchmark-files > /dev/null
+      - name: Scan each section in a fresh Benchmark, on a loopback-only network
+        timeout-minutes: 75
+        run: |
+          archives=(zap/build/distributions/*_Linux.tar.gz)
+          [[ ${#archives[@]} -eq 1 && -f "${archives[0]}" ]]
+          mkdir "$RUNNER_TEMP/wirezap"
+          tar -xzf "${archives[0]}" -C "$RUNNER_TEMP/wirezap"
+          installations=("$RUNNER_TEMP"/wirezap/*/)
+          [[ ${#installations[@]} -eq 1 ]]
+          data="$RUNNER_TEMP/benchmark"
+          status=0
+          for section in cmdi sqli xss pathtraver; do
+            # A fresh container for each section, its /etc/passwd read-only: the path traversal cases
+            # that open files for writing would empty it, and later cases read it.
+            docker run -d --name benchmark --network none -v "$data/passwd:/etc/passwd:ro" \
+              --entrypoint /owasp/BenchmarkJava/runRemoteAccessibleBenchmark.sh "$BENCHMARK_IMAGE" -q > /dev/null
+            pid=$(docker inspect --format '{{.State.Pid}}' benchmark)
+            # ZAP joins the container's network: loopback only, shared with the Benchmark.
+            in_benchmark_network() {
+              sudo -n /usr/bin/nsenter --net="/proc/$pid/ns/net" -- /usr/bin/setpriv --reuid="$(id -u)" \
+                --regid="$(id -g)" --clear-groups --bounding-set=-all --no-new-privs /usr/bin/env -i \
+                HOME="$HOME" JAVA_HOME="$JAVA_HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"
+            }
+            # The container builds and deploys the Benchmark before it answers.
+            ready=0
+            for _ in $(seq 1 180); do
+              code=$(in_benchmark_network /usr/bin/curl --insecure --silent --output /dev/null \
+                --write-out '%{http_code}' --max-time 10 https://localhost:8443/benchmark/ || true)
+              if [[ "$code" == 200 ]]; then ready=1; break; fi
+              sleep 5
+            done
+            if [[ "$ready" != 1 ]]; then
+              echo "The Benchmark did not start for $section"
+              docker logs --tail 50 benchmark
+              status=1
+            else
+              in_benchmark_network /usr/bin/python3 tests/benchmark_wirezap_owasp_benchmark.py "${installations[0]}" \
+                --data "$data" --seeding requests --section "$section" --label "CI ${GITHUB_SHA::7}" \
+                --setup 'fresh container per section; /etc/passwd read-only; loopback-only network' \
+                --output "$RUNNER_TEMP/wirezap-owasp-benchmark.jsonl" > /dev/null || status=1
+            fi
+            docker rm --force benchmark > /dev/null
+          done
+          exit "$status"
+      - name: Fail on a regression against the recorded baseline
+        if: always()
+        shell: bash
+        run: |
+          python3 tests/check_wirezap_owasp_benchmark_gate.py "$RUNNER_TEMP/wirezap-owasp-benchmark.jsonl" \
+            tests/fixtures/owasp-benchmark-baseline.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload the Benchmark results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wirezap-owasp-benchmark
+          path: ${{ runner.temp }}/wirezap-owasp-benchmark.jsonl
+          if-no-files-found: warn

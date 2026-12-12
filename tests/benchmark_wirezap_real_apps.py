@@ -601,8 +601,10 @@ def measure(installation, app, engine, upstream, *, password, signed_in=False, a
         views = None
         result = {}
         boundary = {}
+        # A container may give Chrome no sandbox: the crawl is measured here.
         config = [] if browser is None else ["adaptiveSpider.browser.byDefault=true",
-                                             f"adaptiveSpider.browser.path={browser}"]
+                                             f"adaptiveSpider.browser.path={browser}",
+                                             "adaptiveSpider.browser.allowNoSandbox=true"]
         if chrome is not None:
             config.append(f"selenium.chromeBinary={chrome}")
             if hasattr(os, "geteuid") and os.geteuid() == 0:

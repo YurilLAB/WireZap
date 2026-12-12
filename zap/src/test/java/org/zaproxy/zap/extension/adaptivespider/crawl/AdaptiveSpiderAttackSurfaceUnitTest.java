@@ -23,6 +23,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
@@ -108,11 +109,11 @@ class AdaptiveSpiderAttackSurfaceUnitTest extends CrawlTestBase {
         assertThat(nonGets(site), is(empty()));
         assertThat(site.count("GET http://site.test/logout"), is(0L));
         assertThat(site.count("GET http://site.test/signin"), is(0L));
-        // The change form, with its body as the crawl fills it (the hidden token as served).
+        // The change form, with its body as the crawl fills it (the hidden token's value masked).
         Evidence.Observed comment = observedAt(c, "POST http://site.test/comment");
         assertThat(comment.riskClass(), is("CHANGE"));
         assertThat(comment.contentType(), is("application/x-www-form-urlencoded"));
-        assertThat(comment.body(), startsWith("token=t1&name="));
+        assertThat(comment.body(), startsWith("token=[redacted]&name="));
         assertThat(comment.body(), containsString("&text="));
         assertThat(comment.form(), is(true));
         assertThat(comment.foundOn(), is("http://site.test/"));
@@ -135,6 +136,70 @@ class AdaptiveSpiderAttackSurfaceUnitTest extends CrawlTestBase {
                 c.getEvidence().getObserved().size(),
                 is(c.getEvidence().getSkippedActions().size()));
         assertThat(c.getEvidence().getObserved().get(0).id(), is(1L));
+    }
+
+    @Test
+    void theAttackSurfaceShowsNoSecretButAnAuthorisedSendUsesIt() {
+        // A sign-out link that carries a one-time token: refused, recorded, and sent on authority.
+        String token = "Zx81kQ7p02LmA7vB";
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/logout?token=" + token)))
+                        .route("site.test/logout", r -> page("Bye", "<p>bye</p>"));
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        Evidence.Observed logout = c.getEvidence().getObserved().get(0);
+        assertThat(logout.url(), is("http://site.test/logout?token=[redacted]"));
+        for (Evidence.SkippedAction s : c.getEvidence().getSkippedActions()) {
+            assertThat(s.url(), not(containsString(token)));
+        }
+        for (Evidence.Gap g : c.getEvidence().getGaps()) {
+            assertThat(g.target(), not(containsString(token)));
+        }
+        assertThat(site.arrivals(), not(hasItem(containsString(token))));
+        // Sent on the user's authority, the request is the one the page had.
+        c.sendObserved(EnumSet.of(RiskClass.END_SESSION), Set.of(logout.id()));
+        assertThat(site.arrivals(), hasItem("GET http://site.test/logout?token=" + token));
+    }
+
+    @Test
+    void aRecordedPostShowsNoSecretButAnAuthorisedSendUsesIt() {
+        // A payment form only the answer to a POST holds: recorded as the request it would send.
+        String token = "Pq7Lm2Xv9Rk4Tz8B";
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<form method=\"post\" action=\"/cart/add\">"
+                                                        + "<input name=\"item\" value=\"5\">"
+                                                        + "<button>Add</button></form>"))
+                        .route(
+                                "site.test/cart/add",
+                                r ->
+                                        page(
+                                                "Cart",
+                                                "<form method=\"post\" action=\"/checkout/pay\">"
+                                                        + "<input type=\"hidden\" name=\"csrf_token\""
+                                                        + " value=\""
+                                                        + token
+                                                        + "\"><input type=\"hidden\" name=\"amount\""
+                                                        + " value=\"5\"><button>Pay now</button></form>"))
+                        .route("site.test/checkout/pay", r -> page("Paid", "<p>paid</p>"));
+        Crawler c = crawl(site, HOST + "/", config().actionPolicy(ActionPolicy.CHANGES_ANYWHERE));
+        Evidence.Observed pay = observedAt(c, "POST http://site.test/checkout/pay");
+        assertThat(pay.form(), is(false));
+        assertThat(pay.body(), containsString("csrf_token=[redacted]"));
+        assertThat(pay.body(), not(containsString(token)));
+        assertThat(nonGets(site), not(hasItem(containsString("/checkout/pay"))));
+        c.sendObserved(EnumSet.of(RiskClass.PAYMENT), Set.of(pay.id()));
+        FixtureSite.Request sent =
+                site.requests().stream()
+                        .filter(r -> r.path.equals("/checkout/pay"))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(sent.body, containsString("csrf_token=" + token));
     }
 
     @Test

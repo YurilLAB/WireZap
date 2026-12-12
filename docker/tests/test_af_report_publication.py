@@ -73,8 +73,8 @@ class TestAfReportPublication(unittest.TestCase):
         for path, body in zip(expected, (b'html', b'md', b'xml', b'json')):
             self.assertEqual(body, (self.output / path).read_bytes())
             if os.name == 'posix':
-                # Readable by a host user other than the container's; the plan stays private.
-                self.assertEqual(0o644, stat.S_IMODE((self.output / path).stat().st_mode))
+                # Reports hold findings: readable by their owner only unless ZAP_REPORT_MODE says.
+                self.assertEqual(0o600, stat.S_IMODE((self.output / path).stat().st_mode))
         if os.name == 'posix':
             self.assertEqual(0o600, stat.S_IMODE((self.output / 'zap.yaml').stat().st_mode))
         public = yaml.safe_load((self.output / 'zap.yaml').read_text())['jobs']

@@ -80,8 +80,9 @@ class AdaptiveSpiderOptInUnitTest {
                     is(false));
         }
         // Budgets, limits, probes, the action mode and change allowlist (round 6), and the
-        // browser source's program, limits and per-scan default (off).
-        assertThat(keys.size(), is(21));
+        // browser source's program, limits, per-scan default (off) and whether it may run without
+        // its sandbox (off).
+        assertThat(keys.size(), is(22));
     }
 
     @Test
@@ -154,6 +155,14 @@ class AdaptiveSpiderOptInUnitTest {
             BrowserOptions asked = p.toConfig(0, 0, -1, 0, null, true).getBrowser();
             assertThat(asked.executable(), is(program.toString()));
             assertThat(asked.maxPages(), is(7));
+            // The browser stays in its sandbox unless the options say otherwise.
+            assertThat(fresh.isBrowserAllowNoSandbox(), is(false));
+            assertThat(asked.allowNoSandbox(), is(false));
+            conf.setProperty("adaptiveSpider.browser.allowNoSandbox", true);
+            p.load(conf);
+            assertThat(p.toConfig(0, 0, -1, 0, null, true).getBrowser().allowNoSandbox(), is(true));
+            conf.setProperty("adaptiveSpider.browser.allowNoSandbox", false);
+            p.load(conf);
             conf.setProperty("adaptiveSpider.browser.byDefault", true);
             p.load(conf);
             assertThat(p.toConfig(0, 0, -1, 0).getBrowser().executable(), is(program.toString()));

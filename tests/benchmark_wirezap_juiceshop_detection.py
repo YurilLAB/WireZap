@@ -93,7 +93,9 @@ def measure(installation, upstream, *, engine, action_mode=None, browser=None, c
         config = [f"scanner.threadPerHost={threads}", f"scanner.maxScanDurationInMins={scan_minutes}",
                   f"spider.maxDuration={crawl_minutes}", "scanner.pluginHeader=true"]
         if browser:
-            config += ["adaptiveSpider.browser.byDefault=true", f"adaptiveSpider.browser.path={browser}"]
+            # A container may give Chrome no sandbox: the scan's detection is measured here.
+            config += ["adaptiveSpider.browser.byDefault=true", f"adaptiveSpider.browser.path={browser}",
+                       "adaptiveSpider.browser.allowNoSandbox=true"]
         row = {"record": RECORD, "label": label, "engine": engine, "action_mode": action_mode,
                "browser": "chrome" if browser else "none", "seed": seed, "crawl_minutes": crawl_minutes,
                "scan_minutes": scan_minutes, "threads": threads}

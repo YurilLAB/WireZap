@@ -1,6 +1,6 @@
 # Preparing a WireZap preview
 
-WireZap’s reproducible package checks cover the Linux preview. Signing, publication and wider platform verification are tracked separately. [Release status](docs/roadmap-status.md)
+WireZap’s reproducible package checks cover the Linux preview, and each push to `main` signs the reproducible build's provenance (step 6). Publication and wider platform verification are tracked separately. [Release status](docs/roadmap-status.md)
 
 1. Record the source commit and review changes to the pinned add-on manifest and bundled license notices. [Default add-ons](docs/default-addons.md) · [Bundled source and licenses](zap/src/main/dist/third-party-addons/README.md)
 2. Build and check the same checkout with the wrapper from the repository root.
@@ -52,7 +52,17 @@ WireZap’s reproducible package checks cover the Linux preview. Signing, public
 
    `SOURCE_DATE_EPOCH` sets the `Create-Date` in the JAR manifest; without it a build on another day differs there. The core JAR's `bom.json` is written in the CycloneDX reproducible mode: no build timestamp, the property `cdx:reproducible=enabled`, and a serial number derived from the BOM's own contents (a name-based UUID of `org.zaproxy:zap:<version>` and the SHA-256 of the BOM), so the same contents always get the same serial number and any change gets a new one. The checker works the serial number out again on its own, and names every member that differs when two archives do. The same JDK (Java CI uses Temurin 17) gives the same class files; another JDK may not.
 
-6. Check the Java CI results for that commit. Download `wirezap-linux-inventory` and `wirezap-embedded-sboms` from the run’s **Artifacts** section. The Linux job checks installed add-ons, exported HTTP evidence and both packaged spiders. Record the archive filename, SHA-256 and workflow run alongside the preview. [Java CI](.github/workflows/ci.yml)
-7. Before publishing, confirm the WireZap destination, signing arrangements and supported platforms. The inherited upstream publishing workflows are repository-guarded.
+6. Check the signed provenance. For each push to `main`, Java CI's `provenance` job signs, with GitHub artifact attestations (Sigstore, keyless: the signing certificate names the workflow, the repository and the commit), the SHA-256 of the reproducible build's Linux archive and core JAR, and attaches the Linux file inventory to the archive as a signed CycloneDX SBOM. The job that signs only downloads the digests and the inventory that the `reproducible-build` job recorded after its two builds matched; it checks out nothing and builds nothing. Build the commit as in step 5 and check the archive against the attestation, which needs only the GitHub CLI:
+
+   ```sh
+   gh attestation verify zap/build/distributions/ZAP_*_Linux.tar.gz --repo YurilLAB/WireZap \
+       --signer-workflow YurilLAB/WireZap/.github/workflows/ci.yml --source-ref refs/heads/main
+   gh attestation verify zap/build/distributions/ZAP_*_Linux.tar.gz --repo YurilLAB/WireZap \
+       --predicate-type https://cyclonedx.org/bom
+   ```
+
+   A pass means CI built the same bytes from that commit; the archive's own build environment (JDK, Gradle cache) must match closely enough to reproduce them. The attestations are public: they go to the Sigstore transparency log, which keeps them.
+7. Check the Java CI results for that commit. Download `wirezap-linux-inventory` and `wirezap-embedded-sboms` from the run’s **Artifacts** section. The Linux job checks installed add-ons, exported HTTP evidence and both packaged spiders. Record the archive filename, SHA-256 and workflow run alongside the preview. [Java CI](.github/workflows/ci.yml)
+8. Before publishing, confirm the WireZap destination, whether the attestations above are the signing you want for published files, and supported platforms. The inherited upstream publishing workflows are repository-guarded.
 
 For other package formats and their platform requirements, see [Building WireZap](BUILDING.md).

@@ -28,13 +28,16 @@ import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.links;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.page;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.typed;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -169,7 +172,9 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
 
     private CrawlConfig.Builder withBrowser() {
         assumeTrue(program != null, "no Chrome, Chromium or Edge to test with");
-        return config().actionPolicy(ActionPolicy.DEFAULT).browser(BrowserOptions.of(program));
+        // The lab runs these as root: they test the crawl, not where the sandbox can run.
+        return config().actionPolicy(ActionPolicy.DEFAULT)
+                .browser(BrowserOptions.of(program).withNoSandboxAllowed());
     }
 
     private static List<String> arrivals(FixtureSite site) {
@@ -231,6 +236,60 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
         assertThat((Integer) stats.get("navigations"), greaterThanOrEqualTo(1));
         assertThat((Integer) stats.get("outOfScope"), greaterThanOrEqualTo(1));
         assertThat(stats.get("stopped"), is(""));
+        assertThat(c.getStopReason(), is(Crawler.StopReason.FINISHED));
+    }
+
+    @Test
+    void controlsAClickRemovedAreReachedByLoadingThePageAgain() {
+        // On the home page the first button replaces the panel that holds the second. On the
+        // tools page the lost button is in a menu that a first click opens: two steps.
+        // The links are only in base64, so no reading of the scripts finds them.
+        String show =
+                "<script>function show(html) {"
+                        + " document.getElementById('app').innerHTML = html; }</script>";
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                show
+                                                        + "<div id=app>"
+                                                        + "<button onclick=\"show('<p>Overview</p>')\">"
+                                                        + "Overview</button>"
+                                                        + "<button onclick=\"show('<a href=' +"
+                                                        + " atob('L3JlcG9ydHMvbW9udGhseQ==') + '>Monthly</a>')\">"
+                                                        + "Reports</button>"
+                                                        + "</div><a href=/tools>Tools</a>"))
+                        .route(
+                                "site.test/tools",
+                                r ->
+                                        page(
+                                                "Tools",
+                                                show
+                                                        + "<script>function menu() {"
+                                                        + " const m = document.createElement('span');"
+                                                        + " m.innerHTML = '<button onclick=\"archive()\">"
+                                                        + "Archive</button><button onclick=\"exportIt()\">"
+                                                        + "Export</button>';"
+                                                        + " document.getElementById('app').appendChild(m); }"
+                                                        + " function archive() { show('<p>Archived</p>'); }"
+                                                        + " function exportIt() {"
+                                                        + " show('<a href=' + atob('L2RlZXAvZXhwb3J0')"
+                                                        + " + '>Export</a>'); }"
+                                                        + "</script><div id=app>"
+                                                        + "<button onclick=\"menu()\">Menu</button></div>"))
+                        .prefix("site.test/", r -> page("Page", "<p>p</p>"));
+        Crawler c = crawl(site, HOST + "/", withBrowser());
+        assertThat(site.arrivals(), hasItem("GET http://site.test/reports/monthly"));
+        assertThat(site.arrivals(), hasItem("GET http://site.test/deep/export"));
+        // The pages loaded again were answered from what the crawl had: no second request.
+        assertThat(
+                site.arrivals().stream().filter("GET http://site.test/"::equals).count(), is(1L));
+        assertThat(
+                site.arrivals().stream().filter("GET http://site.test/tools"::equals).count(),
+                is(1L));
         assertThat(c.getStopReason(), is(Crawler.StopReason.FINISHED));
     }
 
@@ -520,6 +579,82 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void theBrowserDoesNotStartWithoutItsSandboxUnlessAllowed() throws Exception {
+        List<Boolean> started = new ArrayList<>();
+        BrowserSource.Starter starter =
+                noSandbox -> {
+                    started.add(noSandbox);
+                    return null;
+                };
+        // As root on Linux the sandbox cannot run: without the option nothing starts.
+        IOException e =
+                assertThrows(IOException.class, () -> BrowserSource.launch(true, false, starter));
+        assertThat(e.getMessage(), containsString("adaptiveSpider.browser.allowNoSandbox"));
+        assertThat(started, is(empty()));
+        BrowserSource.launch(true, true, starter);
+        assertThat(started, is(List.of(true)));
+        // Elsewhere it starts in its sandbox.
+        started.clear();
+        BrowserSource.launch(false, false, starter);
+        assertThat(started, is(List.of(false)));
+        // A sandbox that cannot start is not dropped without the option.
+        BrowserSource.Starter noUsableSandbox =
+                noSandbox -> {
+                    started.add(noSandbox);
+                    if (!noSandbox) {
+                        throw new IOException("No usable sandbox!");
+                    }
+                    return null;
+                };
+        started.clear();
+        e =
+                assertThrows(
+                        IOException.class,
+                        () -> BrowserSource.launch(false, false, noUsableSandbox));
+        assertThat(e.getMessage(), containsString("No usable sandbox!"));
+        assertThat(e.getMessage(), containsString("adaptiveSpider.browser.allowNoSandbox"));
+        assertThat(started, is(List.of(false)));
+        started.clear();
+        BrowserSource.launch(false, true, noUsableSandbox);
+        assertThat(started, is(List.of(false, true)));
+        // Another failure is not taken for the sandbox's.
+        BrowserSource.Starter broken =
+                noSandbox -> {
+                    throw new IOException("no such program");
+                };
+        e = assertThrows(IOException.class, () -> BrowserSource.launch(false, true, broken));
+        assertThat(e.getMessage(), is("no such program"));
+        // The options keep the browser in its sandbox by default.
+        assertThat(BrowserOptions.of("chrome").allowNoSandbox(), is(false));
+        assertThat(BrowserOptions.of("chrome").withNoSandboxAllowed().allowNoSandbox(), is(true));
+    }
+
+    @Test
+    void aBrowserWithoutItsSandboxIsReportedAsARisk() {
+        // The crawl's report says so, not only the log.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r -> page("Home", "<script>document.title = 'x';</script>"));
+        Crawler c = crawl(site, HOST + "/", withBrowser());
+        boolean unsandboxed =
+                c.getEvidence().getGaps().stream()
+                        .anyMatch(
+                                g ->
+                                        g.kind().equals("risk")
+                                                && g.reason().contains("without its sandbox"));
+        boolean root =
+                System.getProperty("os.name", "")
+                                .toLowerCase(java.util.Locale.ROOT)
+                                .contains("linux")
+                        && "root".equals(System.getProperty("user.name"));
+        if (root) {
+            assertThat(unsandboxed, is(true));
+        }
+    }
+
+    @Test
     void pollingIsToldFromRecordsByTheNameThatChanges() {
         assertThat(
                 BrowserSource.namesIdentifyARecord(
@@ -570,6 +705,24 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
                 "(() => { const f = document.createElement('iframe');"
                         + " document.body.appendChild(f);"
                         + " return f.contentWindow.RTCPeerConnection; })()");
+    }
+
+    @Test
+    void webRtcOfAnotherRealmOfThePageSendsNothing() throws Exception {
+        // The other ways a page could reach a WebRTC constructor: a window it opens, a frame
+        // written from a string, and a frame inside a frame.
+        assertWebRtcSendsNothing(
+                "(() => { const w = window.open('about:blank'); return w && w.RTCPeerConnection; })()");
+        assertWebRtcSendsNothing(
+                "(() => { const f = document.createElement('iframe'); f.srcdoc = '<p>x</p>';"
+                        + " document.body.appendChild(f); return f.contentWindow.RTCPeerConnection;"
+                        + " })()");
+        assertWebRtcSendsNothing(
+                "(() => { const f = document.createElement('iframe');"
+                        + " document.body.appendChild(f);"
+                        + " const g = f.contentDocument.createElement('iframe');"
+                        + " f.contentDocument.body.appendChild(g);"
+                        + " return g.contentWindow.RTCPeerConnection; })()");
     }
 
     private void assertWebRtcSendsNothing(String constructor) throws Exception {
@@ -763,7 +916,7 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
         Crawler c =
                 new Crawler(
                         config().actionPolicy(ActionPolicy.DEFAULT)
-                                .browser(BrowserOptions.of(program))
+                                .browser(BrowserOptions.of(program).withNoSandboxAllowed())
                                 .build(),
                         url(HOST + "/"),
                         ScopePolicy.origin(url(HOST + "/")),
@@ -870,7 +1023,7 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
         Crawler c =
                 new Crawler(
                         config().actionPolicy(ActionPolicy.DEFAULT)
-                                .browser(BrowserOptions.of(program))
+                                .browser(BrowserOptions.of(program).withNoSandboxAllowed())
                                 .build(),
                         url(HOST + "/"),
                         ScopePolicy.origin(url(HOST + "/")),
@@ -968,7 +1121,7 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
         Crawler c =
                 new Crawler(
                         config().actionPolicy(ActionPolicy.DEFAULT)
-                                .browser(BrowserOptions.of(program))
+                                .browser(BrowserOptions.of(program).withNoSandboxAllowed())
                                 .build(),
                         url(HOST + "/"),
                         ScopePolicy.origin(url(HOST + "/")),
@@ -1006,7 +1159,8 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
     void aBrowserLeftRunningWhenZapEndsIsStoppedAndItsProfileRemoved() throws Exception {
         // B3: what the shutdown hook does when ZAP exits without closing the browser.
         assumeTrue(program != null, "no Chrome, Chromium or Edge to test with");
-        CdpBrowser browser = BrowserSource.launch(program);
+        CdpBrowser browser =
+                BrowserSource.launch(BrowserOptions.of(program).withNoSandboxAllowed());
         Path profile = browser.profile();
         ProcessHandle process = browser.processHandle();
         assertThat(Files.isDirectory(profile), is(true));
@@ -1021,9 +1175,71 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void browsersLeftByAKilledZapAreStoppedAndTheirProfilesRemoved(
+            @org.junit.jupiter.api.io.TempDir Path tmp) throws Exception {
+        // No shutdown hook runs when ZAP is killed: the next launch removes what it left.
+        assumeTrue(Files.isExecutable(Path.of("/bin/sh")), "a POSIX shell to stand in for one");
+        Path stale = Files.createDirectory(tmp.resolve(CdpBrowser.PROFILE_PREFIX + "stale"));
+        Files.writeString(stale.resolve(CdpBrowser.OWNER_FILE), "2147483646 1");
+        Path live = Files.createDirectory(tmp.resolve(CdpBrowser.PROFILE_PREFIX + "live"));
+        Files.writeString(
+                live.resolve(CdpBrowser.OWNER_FILE), CdpBrowser.owner(ProcessHandle.current()));
+        Path unowned = Files.createDirectory(tmp.resolve(CdpBrowser.PROFILE_PREFIX + "unowned"));
+        Process left =
+                new ProcessBuilder(
+                                "/bin/sh",
+                                "-c",
+                                "sleep 60; true",
+                                "--user-data-dir=" + stale.toAbsolutePath())
+                        .start();
+        Process kept =
+                new ProcessBuilder(
+                                "/bin/sh",
+                                "-c",
+                                "sleep 60; true",
+                                "--user-data-dir=" + live.toAbsolutePath())
+                        .start();
+        try {
+            assertThat(CdpBrowser.sweepStale(tmp), is(1));
+            assertThat(left.waitFor(5, java.util.concurrent.TimeUnit.SECONDS), is(true));
+            assertThat(Files.exists(stale), is(false));
+            // A live ZAP's browser and a profile nobody owns are left alone.
+            assertThat(kept.isAlive(), is(true));
+            assertThat(Files.exists(live), is(true));
+            assertThat(Files.exists(unowned), is(true));
+        } finally {
+            left.destroyForcibly();
+            kept.destroyForcibly();
+        }
+    }
+
+    @Test
+    void aBrowserLaunchRemovesWhatAKilledZapLeftAndMarksItsOwnProfile() throws Exception {
+        assumeTrue(program != null, "no Chrome, Chromium or Edge to test with");
+        Path stale =
+                Files.createDirectory(
+                        Path.of(System.getProperty("java.io.tmpdir"))
+                                .resolve(CdpBrowser.PROFILE_PREFIX + "test-" + System.nanoTime()));
+        Files.writeString(stale.resolve(CdpBrowser.OWNER_FILE), "2147483646 1");
+        CdpBrowser browser =
+                BrowserSource.launch(BrowserOptions.of(program).withNoSandboxAllowed());
+        try {
+            assertThat(Files.exists(stale), is(false));
+            assertThat(
+                    Files.readString(browser.profile().resolve(CdpBrowser.OWNER_FILE)),
+                    is(CdpBrowser.owner(ProcessHandle.current())));
+        } finally {
+            browser.close();
+            Files.deleteIfExists(stale.resolve(CdpBrowser.OWNER_FILE));
+            Files.deleteIfExists(stale);
+        }
+    }
+
+    @Test
     void aBrowserClosedNormallyLeavesNoShutdownHook() throws Exception {
         assumeTrue(program != null, "no Chrome, Chromium or Edge to test with");
-        CdpBrowser browser = BrowserSource.launch(program);
+        CdpBrowser browser =
+                BrowserSource.launch(BrowserOptions.of(program).withNoSandboxAllowed());
         Thread hook = browser.shutdownHook();
         // When
         browser.close();
@@ -1058,7 +1274,7 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
         Crawler c =
                 new Crawler(
                         config().actionPolicy(ActionPolicy.DEFAULT)
-                                .browser(BrowserOptions.of(program))
+                                .browser(BrowserOptions.of(program).withNoSandboxAllowed())
                                 .build(),
                         url(HOST + "/"),
                         ScopePolicy.origin(url(HOST + "/")),
@@ -1118,7 +1334,7 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
         Crawler c =
                 new Crawler(
                         config().actionPolicy(ActionPolicy.DEFAULT)
-                                .browser(BrowserOptions.of(program))
+                                .browser(BrowserOptions.of(program).withNoSandboxAllowed())
                                 .maxRequests(45)
                                 .maxDurationMillis(600_000)
                                 .build(),
@@ -1232,7 +1448,9 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
                             site,
                             HOST + "/",
                             config().actionPolicy(ActionPolicy.DEFAULT)
-                                    .browser(BrowserOptions.of(notABrowser.toString())));
+                                    .browser(
+                                            BrowserOptions.of(notABrowser.toString())
+                                                    .withNoSandboxAllowed()));
             assertThat(c.getStopReason(), is(Crawler.StopReason.FINISHED));
             assertThat(arrivals(site), hasItem("GET http://site.test/about"));
             assertThat((String) c.getBrowserStats().get("stopped"), containsString("exit"));

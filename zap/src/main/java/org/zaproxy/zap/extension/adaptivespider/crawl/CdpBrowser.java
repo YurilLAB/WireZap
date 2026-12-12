@@ -176,6 +176,90 @@ final class CdpBrowser implements AutoCloseable {
         return shutdownHook;
     }
 
+    static final String PROFILE_PREFIX = "wirezap-browser-";
+
+    /** In a profile: the process that started its browser, as "pid start-millis". */
+    static final String OWNER_FILE = "wirezap-owner";
+
+    static String owner(ProcessHandle process) {
+        return process.pid()
+                + " "
+                + process.info().startInstant().map(java.time.Instant::toEpochMilli).orElse(0L);
+    }
+
+    /**
+     * Removes the browser profiles in {@code dir} whose owner has ended without removing them (a
+     * killed ZAP), and stops the browser processes still using them. Only processes started with
+     * that exact {@code --user-data-dir} are stopped; a profile without an owner is left alone.
+     *
+     * @return the profiles removed.
+     */
+    static int sweepStale(Path dir) {
+        int removed = 0;
+        try (java.util.stream.Stream<Path> entries = Files.list(dir)) {
+            for (Path profile :
+                    entries.filter(
+                                    p ->
+                                            p.getFileName().toString().startsWith(PROFILE_PREFIX)
+                                                    && Files.isDirectory(p))
+                            .collect(java.util.stream.Collectors.toList())) {
+                String owner;
+                try {
+                    owner = Files.readString(profile.resolve(OWNER_FILE)).trim();
+                } catch (IOException e) {
+                    continue;
+                }
+                if (ownerAlive(owner)) {
+                    continue;
+                }
+                String flag = "--user-data-dir=" + profile.toAbsolutePath();
+                List<ProcessHandle> left =
+                        ProcessHandle.allProcesses()
+                                .filter(
+                                        ph ->
+                                                ph.info()
+                                                        .arguments()
+                                                        .map(a -> List.of(a).contains(flag))
+                                                        .orElse(false))
+                                .collect(java.util.stream.Collectors.toList());
+                for (ProcessHandle ph : left) {
+                    ph.descendants().forEach(ProcessHandle::destroyForcibly);
+                    ph.destroyForcibly();
+                }
+                for (ProcessHandle ph : left) {
+                    try {
+                        ph.onExit().get(2, TimeUnit.SECONDS);
+                    } catch (Exception e) {
+                        // Removed as far as it can be.
+                    }
+                }
+                deleteTree(profile);
+                removed++;
+                LOGGER.info(
+                        "Removed the browser profile {} left by an ended ZAP ({} processes stopped).",
+                        profile,
+                        left.size());
+            }
+        } catch (IOException | RuntimeException e) {
+            LOGGER.debug("Browser profiles in {} not checked: {}", dir, e.toString());
+        }
+        return removed;
+    }
+
+    private static boolean ownerAlive(String owner) {
+        String[] parts = owner.split(" ");
+        try {
+            long pid = Long.parseLong(parts[0]);
+            long started = parts.length > 1 ? Long.parseLong(parts[1]) : 0;
+            return ProcessHandle.of(pid)
+                    .map(ph -> started == 0 || owner(ph).equals(owner))
+                    .orElse(false);
+        } catch (NumberFormatException e) {
+            // Not written by this code: not ours to remove.
+            return true;
+        }
+    }
+
     /** For tests: the browser's profile directory. */
     Path profile() {
         return profile;
@@ -201,10 +285,14 @@ final class CdpBrowser implements AutoCloseable {
      */
     static CdpBrowser launch(String executable, boolean noSandbox, long timeoutMillis)
             throws IOException {
+        // A ZAP that was killed (no shutdown hook runs then) left its browser and profile: they
+        // go now.
+        sweepStale(Path.of(System.getProperty("java.io.tmpdir")));
         ServerSocket proxy = refusingProxy();
         Path profile;
         try {
-            profile = Files.createTempDirectory("wirezap-browser-");
+            profile = Files.createTempDirectory(PROFILE_PREFIX);
+            Files.writeString(profile.resolve(OWNER_FILE), owner(ProcessHandle.current()));
         } catch (IOException | RuntimeException e) {
             closeQuietly(proxy);
             throw e;

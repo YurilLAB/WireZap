@@ -784,16 +784,33 @@ class AdaptiveSpiderReviewUnitTest extends CrawlTestBase {
     }
 
     @Test
-    void aFormSentInASessionThatEndedSilentlyIsSentAgainFromAFreshPage() {
-        // The session ends silently when the feedback form page is served: the first time (the
-        // fresh copy before the POST is the guest's view), or the second (the POST lands in the
-        // ended session and the site takes it as the guest's: 303 to a thanks page). Signed in
-        // again, the form is fetched afresh and sent again as the member.
-        formSentInAnEndedSession(1);
-        formSentInAnEndedSession(2);
+    void aFormIsSentAtMostOnceWhenTheSessionEndsSilently() {
+        // The session ends silently when the feedback form page is served. The first time, the
+        // fresh copy before the POST is the guest's view: nothing was sent, so signed in again the
+        // form is fetched afresh and sent, once, as the member.
+        Crawler first = formSentInAnEndedSession(1, 1);
+        // The second time, the POST lands in the ended session (303 to a thanks page, as a
+        // member's would). The site may have taken the change: it is not sent again.
+        Crawler second = formSentInAnEndedSession(2, 0);
+        assertThat(
+                second.getEvidence().getSkippedActions().stream()
+                        .map(
+                                s ->
+                                        s.riskClass()
+                                                + " "
+                                                + s.method()
+                                                + " "
+                                                + s.url()
+                                                + " "
+                                                + s.reason())
+                        .collect(Collectors.toList()),
+                hasItem(
+                        "END_SESSION POST http://site.test/feedback the session ended with it or"
+                                + " after it: not sent again (it may have made its change)"));
+        assertThat(first.getStopReason(), is(Crawler.StopReason.FINISHED));
     }
 
-    private void formSentInAnEndedSession(int endOnServe) {
+    private Crawler formSentInAnEndedSession(int endOnServe, int memberPostsExpected) {
         // The session ends silently when the feedback form page is served; the POST lands in the
         // ended session and the site takes it as the guest's (303 to a thanks page). Signed in
         // again, the form is fetched afresh and sent again as the member.
@@ -856,7 +873,10 @@ class AdaptiveSpiderReviewUnitTest extends CrawlTestBase {
         assertThat(
                 endOnServe + " " + gaps(c) + " " + c.getRequestLog(),
                 memberPosts.get(),
-                greaterThanOrEqualTo(1));
+                is(memberPostsExpected));
+        // Never twice: the change is made at most once.
+        assertThat(site.count("POST http://site.test/feedback"), is(1L));
+        return c;
     }
 
     @Test

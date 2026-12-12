@@ -44,8 +44,9 @@ def measure(installation, browser_path, arm, *, minutes=2, seed=7, keep=None, ho
     with browser_shop(hold=hold) as site, TemporaryDirectory() as tmp:
         work = Path(tmp)
         started = time.monotonic()
-        config = ["adaptiveSpider.browser.byDefault=true",
-                  f"adaptiveSpider.browser.path={browser_path}"] if browser else []
+        # The lab may run as root or in a container, where Chrome has no sandbox: the crawl is measured here.
+        config = ["adaptiveSpider.browser.byDefault=true", f"adaptiveSpider.browser.path={browser_path}",
+                  "adaptiveSpider.browser.allowNoSandbox=true"] if browser else []
         with (work / "zap.log").open("wb") as log:
             result = run_adaptive(installation, work, site.base + "/", [re.escape(site.base) + r"(?:/.*)?"],
                                   har_bases=[site.base + "/"], minutes=minutes, seed=seed, stdout=log,

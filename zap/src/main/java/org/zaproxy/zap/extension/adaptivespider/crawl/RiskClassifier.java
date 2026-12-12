@@ -834,6 +834,80 @@ public final class RiskClassifier {
                     "empty");
 
     /**
+     * Verbs that, opening a path segment that acts on something, make a GET a change: {@code
+     * /invoices/27/duplicate}, {@code /discussion/bookmark/77/...}, {@code /basket/add/?sku=...}.
+     */
+    private static final List<String> PATH_CHANGE_VERBS;
+
+    static {
+        List<String> verbs = new ArrayList<>(CHANGE_PARAM_VERBS);
+        verbs.addAll(List.of("duplicate", "clone", "generate", "spawn"));
+        PATH_CHANGE_VERBS = List.copyOf(verbs);
+    }
+
+    /**
+     * A one-time value written into a path segment: {@code admin-nonce:3d9f...}, {@code csrf=...}.
+     */
+    private static final java.util.regex.Pattern PATH_ONE_TIME =
+            java.util.regex.Pattern.compile(
+                    "(?i)(?:^|[^a-z])(?:nonce|csrf|xsrf|token)[:=]([A-Za-z0-9._~+/=-]+)");
+
+    /** Verbs that make a GET a change whatever segment follows them: {@code /hub/spawn/alice}. */
+    private static final Set<String> PATH_ALWAYS_VERBS = Set.of("duplicate", "clone", "spawn");
+
+    /** A query value that names an object: an ID, or a short code with a digit (an SKU). */
+    private static final java.util.regex.Pattern OBJECT_CODE =
+            java.util.regex.Pattern.compile("(?=[^0-9]*[0-9])[A-Za-z0-9._-]{1,64}");
+
+    /**
+     * Why a GET's path makes it a change, or {@code null}: a one-time value in a segment, or a
+     * segment that opens with a change verb and acts on an object. The object is an ID right after
+     * it (the segment at most three words: {@code /bookmark/77/...}, {@code
+     * /generate_auth_token/1}), or, for the verb alone, an ID right before it ({@code
+     * /invoices/27/duplicate}) or an object in the query ({@code /basket/add/?sku=8CF08E5}). A verb
+     * alone that ends the path shows a form ({@code /users/add}), a verb followed by a word is a
+     * page about it ({@code /install/linux/}), and a longer slug after a date is a post ({@code
+     * /2026/12/update-on-the-project/}).
+     */
+    static String pathActionRefusal(CanonicalUrl url) {
+        List<String> segments = new ArrayList<>();
+        for (String s : url.getPath().split("/")) {
+            if (!s.isEmpty()) {
+                segments.add(s);
+            }
+        }
+        for (String s : segments) {
+            java.util.regex.Matcher m = PATH_ONE_TIME.matcher(percentDecoded(s));
+            if (m.find() && oneTimeValue(m.group(1))) {
+                return "a GET with a one-time token in its path is an action: " + s;
+            }
+        }
+        boolean objectInQuery = false;
+        for (CanonicalUrl.Param p : url.getParams()) {
+            String v = p.value() == null ? "" : percentDecoded(p.value());
+            objectInQuery |= ValueClass.of(v) != null || OBJECT_CODE.matcher(v).matches();
+        }
+        for (int i = 0; i < segments.size(); i++) {
+            List<String> w = words(percentDecoded(segments.get(i)));
+            if (w.isEmpty() || !PATH_CHANGE_VERBS.contains(w.get(0))) {
+                continue;
+            }
+            boolean verbAlone = w.size() == 1;
+            boolean idBefore = i > 0 && ValueClass.of(segments.get(i - 1)) != null;
+            boolean idAfter = i + 1 < segments.size() && ValueClass.of(segments.get(i + 1)) != null;
+            boolean anyAfter = i + 1 < segments.size();
+            if ((idAfter && w.size() <= 3)
+                    || (verbAlone
+                            && (idBefore
+                                    || objectInQuery
+                                    || (anyAfter && PATH_ALWAYS_VERBS.contains(w.get(0)))))) {
+                return "a GET whose path names a change: " + segments.get(i);
+            }
+        }
+        return null;
+    }
+
+    /**
      * Names of one-time values that protect a GET action in many applications (Bugzilla's {@code
      * token}, phpBB's {@code hash}). Alone they also make capability links (a share or download
      * link), so a read-only crawl refuses them only next to other parameters.
@@ -902,6 +976,10 @@ public final class RiskClassifier {
                 return "a GET path that names a toggle: " + w;
             }
         }
+        String inPath = pathActionRefusal(url);
+        if (inPath != null) {
+            return inPath;
+        }
         List<CanonicalUrl.Param> params = url.getParams();
         for (CanonicalUrl.Param p : params) {
             String value = p.value() == null ? "" : p.value().trim();
@@ -921,6 +999,14 @@ public final class RiskClassifier {
                     return "a GET that names an action: " + p.name() + "=" + value;
                 }
                 continue;
+            }
+            if (name.equals("a")) {
+                // A one-letter action parameter (WHMCS's cart.php?a=add): only a change verb, as
+                // "a" names other things too.
+                List<String> valueWords = words(value);
+                if (!valueWords.isEmpty() && CHANGE_PARAM_VERBS.contains(valueWords.get(0))) {
+                    return "a GET that names an action: " + p.name() + "=" + value;
+                }
             }
             if (crawlInputs.contains(p.name())) {
                 continue;

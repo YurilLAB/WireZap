@@ -930,7 +930,8 @@ class AdaptiveSpiderCrawlUnitTest extends CrawlTestBase {
     @Test
     void theSessionIsCheckedAfterEveryMutatingAction() {
         // Rule 9. Saving the preferences silently ends the session (303 to a public page). Only the
-        // check after the mutating action can tell; it is retried once, then marked END_SESSION.
+        // check after the mutating action can tell. The save may have been made: it is not sent
+        // again (it could be made twice) and is marked END_SESSION.
         FixtureSite site = memberSite(List.of("alpha"));
         site.route(
                 "site.test/c/prefs",
@@ -956,7 +957,7 @@ class AdaptiveSpiderCrawlUnitTest extends CrawlTestBase {
                                                 + links("/c/alpha", "/c/prefs")));
         TestIdentity customer = new TestIdentity("customer", site);
         Crawler c = crawl(site, HOST + "/", config(), Identity.guest(), customer);
-        assertThat(site.count("POST http://site.test/c/prefs"), is(2L));
+        assertThat(site.count("POST http://site.test/c/prefs"), is(1L));
         assertThat(
                 c.getEvidence().getSkippedActions().stream()
                         .map(s -> s.riskClass() + " " + s.method() + " " + s.url())

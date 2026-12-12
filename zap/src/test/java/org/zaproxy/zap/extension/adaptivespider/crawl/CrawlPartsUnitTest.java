@@ -73,6 +73,71 @@ class CrawlPartsUnitTest {
     }
 
     @Test
+    void secretsAreMaskedInWhatIsRecordedOfARequest() {
+        // Names that hold a secret, and some that do not.
+        for (String name :
+                List.of(
+                        "password",
+                        "user_password",
+                        "pwd",
+                        "api_key",
+                        "apiKey",
+                        "accessToken",
+                        "csrf_token",
+                        "_wpnonce",
+                        "PHPSESSID",
+                        "sid",
+                        "key",
+                        "client_secret")) {
+            assertThat(name, Redactor.isSecretName(name), is(true));
+        }
+        for (String name : List.of("username", "q", "page", "id", "author", "keyword", "sortKey")) {
+            assertThat(name, Redactor.isSecretName(name), is(false));
+        }
+        // A URL: query values, path parameters and tokens in the path.
+        assertThat(
+                Redactor.url("http://a.test/p?user=al&password=s3cret&token=abc123def"),
+                is("http://a.test/p?user=al&password=[redacted]&token=[redacted]"));
+        assertThat(
+                Redactor.url("http://a.test/cart;jsessionid=9F2A7C?x=1"),
+                is("http://a.test/cart;jsessionid=[redacted]?x=1"));
+        assertThat(
+                Redactor.url("http://a.test/admin/pages/task:copy/admin-nonce:3d9f0b2a7c1e"),
+                is("http://a.test/admin/pages/task:copy/admin-nonce:[redacted]"));
+        assertThat(
+                Redactor.url("GET http://a.test/r?next=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig1"),
+                is("GET http://a.test/r?next=[redacted]"));
+        // An empty value shows the field is there and stays.
+        assertThat(
+                Redactor.url("http://a.test/login?user=&password="),
+                is("http://a.test/login?user=&password="));
+        // Bodies, by their media type.
+        assertThat(
+                Redactor.body(
+                        "application/x-www-form-urlencoded", "name=al&csrf_token=xyz&pwd=&n=2"),
+                is("name=al&csrf_token=[redacted]&pwd=&n=2"));
+        assertThat(
+                Redactor.body(
+                        "application/json; charset=utf-8",
+                        "{\"user\":\"al\",\"apiKey\":\"k-123\",\"nested\":{\"password\":\"p\","
+                                + "\"count\":3},\"token\":12345}"),
+                is(
+                        "{\"user\":\"al\",\"apiKey\":\"[redacted]\",\"nested\":{\"password\":"
+                                + "\"[redacted]\",\"count\":3},\"token\":\"[redacted]\"}"));
+        assertThat(
+                Redactor.body(
+                        "multipart/form-data; boundary=b",
+                        "--b\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\nal\r\n"
+                                + "--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n"
+                                + "hunter2\r\n--b--\r\n"),
+                is(
+                        "--b\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\nal\r\n"
+                                + "--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n"
+                                + "[redacted]\r\n--b--\r\n"));
+        assertThat(Redactor.body("text/plain", "password=hunter2"), is("password=hunter2"));
+    }
+
+    @Test
     void aRetriedLeadKeepsItsPlaceInTheFrontier() throws Exception {
         // A request that timed out is sent again before the instances of templates already
         // fetched, as the first time: its own template still has none.
@@ -558,6 +623,39 @@ class CrawlPartsUnitTest {
                         new FormModel.Submit("", "", "Add to cart", ""),
                         input("hidden", "product", "5")),
                 is(RiskClass.CHANGE));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        // A change verb opening a segment that acts on an object.
+        "/1/sales/invoices/27/duplicate, true",
+        "/admin/shaare/412/pin?token=6f1c2b9a0e4d7f38c5a1, true",
+        "/discussion/bookmark/77/Kq2Jx7Vh9PbW, true",
+        "/kobo_auth/generate_auth_token/1, true",
+        "/basket/add/?sku=8CF08E5, true",
+        "/hub/spawn/alice, true",
+        // A one-time value in the path, and a one-letter action parameter.
+        "/admin/pages/blog/trip/task:copy/admin-nonce:3d9f0b2a7c1e4d5869ab, true",
+        "/cart.php?a=add&pid=3, true",
+        // Reads: a form, a page about the verb, a post, an add-on list, a version.
+        "/users/add, false",
+        "/install/linux/, false",
+        "/docs/add-ons/install, false",
+        "/2026/12/12/update-on-the-project/, false",
+        "/switch/games, false",
+        "/install/?os=linux, false",
+        "/cart.php?a=view, false",
+        "/blog/tag/token:list, false",
+        "/news/save-the-date-for-the-launch/2, false"
+    })
+    void aReadOnlyCrawlRefusesGetsWhosePathActsOnSomething(String path, boolean refused)
+            throws Exception {
+        CanonicalUrl url = canon.canonicalize("http://e.test" + path);
+        assertThat(path, RiskClassifier.readOnlyRefusal(url) != null, is(refused));
+        // The path rule alone: the one-letter action parameter is a rule of the query.
+        assertThat(
+                RiskClassifier.pathActionRefusal(url) != null,
+                is(refused && !path.contains("?a=")));
     }
 
     @Test

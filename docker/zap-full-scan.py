@@ -302,6 +302,7 @@ def _run_authenticated(argv, resources, deadlines, api_key):
             install_options.extend(['-addoninstall', 'pscanrulesAlpha', '-addoninstall', 'ascanrulesAlpha'])
 
     deadlines.enter_context(packaged_job_deadline(packaged_job_seconds()))
+    report_mode()
     if running_in_docker():
         try:
             params = ['-config', 'spider.maxDuration=' + str(mins), '-config', 'stats.pkg.fullscan-api=1']
