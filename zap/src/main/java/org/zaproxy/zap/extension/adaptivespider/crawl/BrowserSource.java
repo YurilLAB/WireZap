@@ -120,6 +120,16 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
     static final String HOOKS =
             """
             (() => {
+              // WebRTC reaches the network over UDP, past the interception and the proxy: the
+              // page gets none. (Chrome's --force-webrtc-ip-handling-policy switch did not stop
+              // STUN packets to a local server in a test; taking the API away does.)
+              for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection',
+                  'RTCDataChannel', 'RTCRtpSender', 'RTCRtpReceiver', 'RTCIceCandidate']) {
+                try {
+                  Object.defineProperty(window, name,
+                      {value: undefined, writable: false, configurable: false});
+                } catch (e) {}
+              }
               if (window.__wzState) { return; }
               const handlers = [];
               const known = new WeakSet();
@@ -513,6 +523,9 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
             }
         } finally {
             load = null;
+            // Every page ends with its tab (B1): a timer, a meta refresh or a poll of this page
+            // must not run on, and an event it left behind is of a session no page answers.
+            closeTarget();
             busy = false;
         }
     }
@@ -964,6 +977,12 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
         }
         boolean mainFrameDocument =
                 "Document".equals(type) && frame != null && frame.equals(mainFrame);
+        if (mainFrameDocument && l.awaitingDocument && !isPageDocument(l, url)) {
+            // A navigation the page before started (a timer, a refresh), not this page's.
+            blocked++;
+            fail(sessionId, requestId, "BlockedByClient");
+            return;
+        }
         if (mainFrameDocument && l.awaitingDocument) {
             l.awaitingDocument = false;
             fulfil(
@@ -1025,7 +1044,7 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
         answered++;
         if (fresh && !"Document".equals(type)) {
             // A URL asked again is answered from what was fetched: only new URLs can be polling.
-            noteAnswer(l, shape, a);
+            noteAnswer(l, shape, url, a);
         }
         fulfil(sessionId, requestId, a.status(), a.headers(), a.body());
         if (fresh) {
@@ -1036,8 +1055,15 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
     }
 
     /** Counts a shape's answers that repeat the one before; marks the shape polled at the cap. */
-    private static void noteAnswer(Load l, String shape, DiscoverySource.Answer a) {
+    private static void noteAnswer(Load l, String shape, String url, DiscoverySource.Answer a) {
         if (l.lastAnswer.size() >= 10_000 && !l.lastAnswer.containsKey(shape)) {
+            return;
+        }
+        String before = l.lastUrl.put(shape, url);
+        if (before != null && namesIdentifyARecord(before, url)) {
+            // B4: only a record's ID changed (detail?id=1, 2, 3): records alike are not a poll.
+            l.lastAnswer.remove(shape);
+            l.sameAnswers.remove(shape);
             return;
         }
         String digest =
@@ -1089,6 +1115,69 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
     }
 
     /** A request's shape: method, URL without query, and its parameter names, sorted. */
+    /** Names of a parameter that picks a record rather than a moment (an ID, a slug, a page). */
+    private static final Set<String> RECORD_NAMES =
+            Set.of(
+                    "id",
+                    "ids",
+                    "slug",
+                    "sku",
+                    "item",
+                    "product",
+                    "page",
+                    "category",
+                    "tag",
+                    "user");
+
+    /**
+     * Whether two requests of one shape differ only in parameters that name a record ({@code id},
+     * {@code productId}, {@code item_id}, {@code slug}): a page reading records one by one, which
+     * may well get the same answer for several, not a page polling (a counter, a time, a buster).
+     */
+    static boolean namesIdentifyARecord(String before, String now) {
+        Map<String, String> a = queryValues(before);
+        Map<String, String> b = queryValues(now);
+        boolean differ = false;
+        for (Map.Entry<String, String> e : b.entrySet()) {
+            if (!e.getValue().equals(a.get(e.getKey()))) {
+                if (!isRecordName(e.getKey())) {
+                    return false;
+                }
+                differ = true;
+            }
+        }
+        return differ;
+    }
+
+    private static boolean isRecordName(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return RECORD_NAMES.contains(lower)
+                || lower.endsWith("_id")
+                || lower.endsWith("-id")
+                || (name.length() > 2
+                        && name.endsWith("Id")
+                        && Character.isLowerCase(name.charAt(name.length() - 3)))
+                || (name.length() > 2
+                        && name.endsWith("ID")
+                        && Character.isLowerCase(name.charAt(name.length() - 3)));
+    }
+
+    private static Map<String, String> queryValues(String url) {
+        String u = withoutFragment(url);
+        int q = u.indexOf('?');
+        Map<String, String> values = new HashMap<>();
+        if (q >= 0) {
+            for (String pair : u.substring(q + 1).split("&", 101)) {
+                int eq = pair.indexOf('=');
+                values.merge(
+                        eq < 0 ? pair : pair.substring(0, eq),
+                        eq < 0 ? "" : pair.substring(eq + 1),
+                        (x, y) -> x + "&" + y);
+            }
+        }
+        return values;
+    }
+
     static String shape(String method, String url) {
         String u = withoutFragment(url);
         int q = u.indexOf('?');
@@ -1238,6 +1327,15 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
 
     // ---------------------------------------------------------------- lifecycle
 
+    /** Whether a main-frame document request is for the page being loaded. */
+    private boolean isPageDocument(Load l, String url) {
+        try {
+            return canonicalizer.canonicalize(url).getDedupKey().equals(l.url.getDedupKey());
+        } catch (Canonicalizer.RejectedUrlException | RuntimeException e) {
+            return withoutFragment(url).equals(withoutFragment(l.url.getRequestUrl()));
+        }
+    }
+
     private void closeTarget() {
         if (targetId != null && browser != null && !browser.isClosed()) {
             try {
@@ -1322,6 +1420,9 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
 
         /** How many answers in a row repeated the one before, per shape. */
         final Map<String, Integer> sameAnswers = new HashMap<>();
+
+        /** Each request shape's last URL. */
+        final Map<String, String> lastUrl = new HashMap<>();
 
         /** The shapes the page polls: refused from now on. */
         final Set<String> polled = new HashSet<>();

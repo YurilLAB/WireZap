@@ -40,6 +40,9 @@ public final class HttpSources {
                     "(?i)(?:https?://[^\\s\"'<>]+|(?<![\\w/<])/[A-Za-z0-9_\\-.~%/]+(?:\\?[^\\s\"'<>]*)?)");
     private static final int MAX_LOC_LENGTH = 2048;
 
+    /** A gzipped sitemap is inflated up to this many bytes, never more (untrusted input). */
+    static final int MAX_GUNZIPPED_SITEMAP_BYTES = 10 * 1024 * 1024;
+
     /**
      * A path in page text under a Unix file system root that is almost never a web route (/etc/,
      * /usr/, /var/lib/ ...): the server naming its own files, not a page.
@@ -385,6 +388,48 @@ public final class HttpSources {
         }
     }
 
+    /** What a gzipped body inflated to, up to a limit. */
+    record Gunzipped(String text, boolean overLimit, String broken) {}
+
+    static boolean isGzip(byte[] bytes) {
+        return bytes != null
+                && bytes.length >= 2
+                && bytes[0] == (byte) 0x1f
+                && bytes[1] == (byte) 0x8b;
+    }
+
+    /**
+     * Inflates a gzip body, reading in a loop that stops at {@code limit} bytes of output: a small
+     * body can inflate to gigabytes, so it is never inflated without the limit.
+     */
+    static Gunzipped gunzip(byte[] bytes, int limit) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        boolean over = false;
+        String broken = null;
+        try (java.util.zip.GZIPInputStream in =
+                new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(bytes), 8192)) {
+            byte[] buf = new byte[8192];
+            while (true) {
+                int room = limit - out.size();
+                if (room <= 0) {
+                    over = in.read() != -1;
+                    break;
+                }
+                int n = in.read(buf, 0, Math.min(buf.length, room));
+                if (n < 0) {
+                    break;
+                }
+                out.write(buf, 0, n);
+            }
+        } catch (java.io.IOException | RuntimeException e) {
+            broken = e.getClass().getSimpleName();
+        }
+        return new Gunzipped(
+                new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8),
+                over,
+                broken);
+    }
+
     static final class Sitemap implements DiscoverySource {
         @Override
         public String getName() {
@@ -396,15 +441,43 @@ public final class HttpSources {
             if (page.getHtml() != null) {
                 return false;
             }
-            String body = page.getBody();
+            String body;
+            if (isGzip(page.getResponseBytes())) {
+                // Only the start is inflated to decide.
+                body = gunzip(page.getResponseBytes(), 2048).text();
+            } else {
+                body = page.getBody();
+            }
             String head = body.substring(0, Math.min(body.length(), 2048));
             return head.contains("<urlset") || head.contains("<sitemapindex");
         }
 
         @Override
         public void discover(Page page, Sink sink) {
+            String body;
+            byte[] bytes = page.getResponseBytes();
+            if (isGzip(bytes)) {
+                Gunzipped g = gunzip(bytes, MAX_GUNZIPPED_SITEMAP_BYTES);
+                body = g.text();
+                if (g.overLimit()) {
+                    sink.gap(
+                            "cap",
+                            page.getUrl().getRequestUrl(),
+                            "gzipped sitemap: inflated to "
+                                    + MAX_GUNZIPPED_SITEMAP_BYTES
+                                    + " bytes, the rest not read");
+                } else if (g.broken() != null) {
+                    sink.gap(
+                            "error",
+                            page.getUrl().getRequestUrl(),
+                            "gzipped sitemap: broken ("
+                                    + g.broken()
+                                    + "), what was inflated is read");
+                }
+            } else {
+                body = page.getBody();
+            }
             // indexOf, not a regex: linear on any input.
-            String body = page.getBody();
             int from = 0;
             int n = 0;
             int oversized = 0;

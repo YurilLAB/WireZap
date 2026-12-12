@@ -71,6 +71,21 @@ class PolicyManagerUnitTest extends WithConfigsTest {
     }
 
     @Test
+    void shouldNameTheDefaultPolicyWhenTheMessagesKnowNoName() throws Exception {
+        // M3: a test that left a stand-in for the messages (which knows no name) made the default
+        // policy null for the rest of the run, and sorting the names then failed.
+        org.zaproxy.zap.utils.I18N messages = Constant.messages;
+        try {
+            Constant.messages = org.mockito.Mockito.mock(org.zaproxy.zap.utils.I18N.class);
+            assertEquals("Default Policy", PolicyManager.defaultPolicyName());
+            Constant.messages = null;
+            assertEquals("Default Policy", PolicyManager.defaultPolicyName());
+        } finally {
+            Constant.messages = messages;
+        }
+    }
+
+    @Test
     void shouldChangePolicyFileNameIfModifyingPolicyName() throws Exception {
         // Given
         ExtensionActiveScan activeScan = new ExtensionActiveScan();

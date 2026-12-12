@@ -105,6 +105,12 @@ public final class Evidence {
     private final Map<String, String[]> gapKeys = new LinkedHashMap<>();
     private final Map<String, SkippedAction> skipped = new LinkedHashMap<>();
     private final Map<Long, Observed> observed = new LinkedHashMap<>();
+    private final java.util.Set<String> observedKeys = new java.util.HashSet<>();
+    private final Map<String, Integer> gapKeysPerKind = new java.util.HashMap<>();
+    private final Map<String, Integer> droppedGapsPerKind = new LinkedHashMap<>();
+    private int recordCap = Integer.MAX_VALUE;
+    private int droppedSkipped;
+    private int droppedObserved;
     private final Map<Long, Authorised> authorised = new LinkedHashMap<>();
     private final Map<String, Map<String, String>> matrix = new LinkedHashMap<>();
     private long nextId = 1;
@@ -120,6 +126,56 @@ public final class Evidence {
 
     synchronized int getDroppedNodes() {
         return droppedNodes;
+    }
+
+    /**
+     * At most this many refused actions, observed requests and distinct gaps of each kind are kept;
+     * the rest are counted, and {@link #reportDropped(String)} names the counts.
+     */
+    synchronized void setRecordCap(int cap) {
+        this.recordCap = cap;
+    }
+
+    /**
+     * Records, as gaps of kind {@code cap}, how many refused actions, observed requests and gaps
+     * were not kept because of the record cap. These gaps are never capped themselves.
+     */
+    synchronized void reportDropped(String target) {
+        if (droppedSkipped > 0) {
+            putGap(
+                    "cap",
+                    "",
+                    target,
+                    droppedSkipped + " more refused actions not recorded (cap " + recordCap + ")");
+        }
+        if (droppedObserved > 0) {
+            putGap(
+                    "cap",
+                    "",
+                    target,
+                    droppedObserved
+                            + " more observed requests not recorded (cap "
+                            + recordCap
+                            + ")");
+        }
+        for (Map.Entry<String, Integer> e : droppedGapsPerKind.entrySet()) {
+            putGap(
+                    "cap",
+                    "",
+                    target,
+                    e.getValue()
+                            + " more gaps of kind "
+                            + e.getKey()
+                            + " not recorded (cap "
+                            + recordCap
+                            + " a kind)");
+        }
+    }
+
+    private void putGap(String kind, String identity, String target, String reason) {
+        String key = kind + "\u0000" + identity + "\u0000" + target + "\u0000" + reason;
+        gapKeys.putIfAbsent(key, new String[] {kind, identity, target, reason});
+        gapCounts.computeIfAbsent(key, k -> new int[1])[0]++;
     }
 
     synchronized void addNode(Node node) {
@@ -166,8 +222,19 @@ public final class Evidence {
 
     synchronized void gap(String kind, String identity, String target, String reason) {
         String key = kind + "\u0000" + identity + "\u0000" + target + "\u0000" + reason;
-        gapKeys.putIfAbsent(key, new String[] {kind, identity, target, reason});
-        gapCounts.computeIfAbsent(key, k -> new int[1])[0]++;
+        int[] count = gapCounts.get(key);
+        if (count == null) {
+            int ofKind = gapKeysPerKind.getOrDefault(kind, 0);
+            if (ofKind >= recordCap) {
+                droppedGapsPerKind.merge(kind, 1, Integer::sum);
+                return;
+            }
+            gapKeysPerKind.put(kind, ofKind + 1);
+            gapKeys.put(key, new String[] {kind, identity, target, reason});
+            count = new int[1];
+            gapCounts.put(key, count);
+        }
+        count[0]++;
     }
 
     /**
@@ -182,11 +249,27 @@ public final class Evidence {
                         + action.url()
                         + "\u0000"
                         + action.riskClass();
-        return skipped.putIfAbsent(key, action) == null;
+        if (skipped.containsKey(key)) {
+            return false;
+        }
+        if (skipped.size() >= recordCap) {
+            droppedSkipped++;
+            return false;
+        }
+        skipped.put(key, action);
+        return true;
     }
 
-    /** Records an observed request under the next observed id (1, 2 ...; node ids are apart). */
+    /**
+     * Records an observed request under the next observed id (1, 2 ...; node ids are apart), once
+     * for each key.
+     *
+     * @param key what makes two observed requests the same (the crawl's choice).
+     * @return the request recorded, or {@code null} if one with the key was recorded before or the
+     *     record cap is reached.
+     */
     synchronized Observed observe(
+            String key,
             String identity,
             String method,
             String url,
@@ -196,6 +279,14 @@ public final class Evidence {
             String reason,
             String foundOn,
             boolean form) {
+        if (observedKeys.contains(key)) {
+            return null;
+        }
+        if (observed.size() >= recordCap) {
+            droppedObserved++;
+            return null;
+        }
+        observedKeys.add(key);
         Observed request =
                 new Observed(
                         observed.size() + 1L,
@@ -274,7 +365,8 @@ public final class Evidence {
         return n;
     }
 
+    /** The number of refused actions, including those not kept because of the record cap. */
     public synchronized int getSkippedCount() {
-        return skipped.size();
+        return skipped.size() + droppedSkipped;
     }
 }

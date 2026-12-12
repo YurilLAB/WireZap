@@ -29,6 +29,7 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.links;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.page;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.typed;
 
@@ -36,6 +37,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -411,6 +414,212 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void aPageThatNavigatesLaterIsNotTakenForTheNextPage() {
+        // B1: page A leaves for /x-after 1.5 s after it settled. Page B runs in the browser after
+        // a slow page, by when A's navigation waits in the queue: it must not be answered with B,
+        // nor B read at A's address. B's script builds a link from where it is.
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/a")))
+                        .route(
+                                "site.test/a",
+                                r ->
+                                        page(
+                                                "A",
+                                                "<script>setTimeout(() => fetch('/late-' +"
+                                                        + " 'from-a'), 1200); setTimeout(() =>"
+                                                        + " location.href = '/x-' + 'after',"
+                                                        + " 1500);</script>"
+                                                        + links("/slow")))
+                        .route(
+                                "site.test/slow",
+                                r -> {
+                                    try {
+                                        Thread.sleep(2500);
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                    return page("Slow", links("/b"));
+                                })
+                        .route(
+                                "site.test/b",
+                                r ->
+                                        page(
+                                                "B",
+                                                "<div id=\"x\"></div><script>const a ="
+                                                        + " document.createElement('a'); a.href ="
+                                                        + " location.pathname + '/ch' + 'ild';"
+                                                        + " document.getElementById('x')"
+                                                        + ".appendChild(a);</script>"))
+                        .prefix("site.test/b/", r -> page("Child", "<p>child</p>"))
+                        .prefix("site.test/x-after", r -> page("After", "<p>after</p>"));
+        Crawler c = crawl(site, HOST + "/", withBrowser().threadsPerHost(1));
+        List<String> arrived = arrivals(site);
+        assertThat(arrived, hasItem("GET http://site.test/b/child"));
+        assertThat(arrived.stream().noneMatch(a -> a.contains("/x-after/child")), is(true));
+        assertThat(arrived.stream().noneMatch(a -> a.contains("/late-from-a")), is(true));
+        assertThat((Integer) c.getBrowserStats().get("pages"), greaterThanOrEqualTo(2));
+    }
+
+    @Test
+    void recordsAskedForOneByOneAreNotTakenForPolling() {
+        // B4: the page reads six records in turn; the first three are denied alike. Only the
+        // record ID changes: that is not a poll, so the rest are still asked for.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<div id=\"x\"></div><script>(async () => {"
+                                                        + " for (let id = 1; id <= 6; id++) {"
+                                                        + " await fetch('/api/' + 'detail?id=' + id); }"
+                                                        + " const a = document.createElement('a');"
+                                                        + " a.href = '/after-' + 'details';"
+                                                        + " document.getElementById('x').appendChild(a);"
+                                                        + " })();</script>"))
+                        .prefix(
+                                "site.test/api/detail",
+                                r ->
+                                        r.params.get("id") != null
+                                                        && Integer.parseInt(r.params.get("id")) <= 3
+                                                ? FixtureSite.status(403, "{}")
+                                                : typed("application/json", "{\"id\": 1}"))
+                        .route("site.test/after-details", r -> page("After", "<p>after</p>"));
+        crawl(site, HOST + "/", withBrowser());
+        List<String> arrived = arrivals(site);
+        for (int id = 1; id <= 6; id++) {
+            assertThat(arrived, hasItem("GET http://site.test/api/detail?id=" + id));
+        }
+        assertThat(arrived, hasItem("GET http://site.test/after-details"));
+    }
+
+    @Test
+    void pollingIsToldFromRecordsByTheNameThatChanges() {
+        assertThat(
+                BrowserSource.namesIdentifyARecord(
+                        "http://a.test/api/detail?id=1", "http://a.test/api/detail?id=2"),
+                is(true));
+        assertThat(
+                BrowserSource.namesIdentifyARecord(
+                        "http://a.test/p?productId=1&x=a", "http://a.test/p?productId=2&x=a"),
+                is(true));
+        assertThat(
+                BrowserSource.namesIdentifyARecord(
+                        "http://a.test/p?item_id=1", "http://a.test/p?item_id=9"),
+                is(true));
+        assertThat(
+                BrowserSource.namesIdentifyARecord(
+                        "http://a.test/p?slug=a", "http://a.test/p?slug=b"),
+                is(true));
+        // A counter, a time or a buster is a poll's.
+        assertThat(
+                BrowserSource.namesIdentifyARecord(
+                        "http://a.test/api/ping?t=1", "http://a.test/api/ping?t=2"),
+                is(false));
+        assertThat(
+                BrowserSource.namesIdentifyARecord(
+                        "http://a.test/s?id=5&_=1", "http://a.test/s?id=5&_=2"),
+                is(false));
+        assertThat(
+                BrowserSource.namesIdentifyARecord(
+                        "http://a.test/s?id=1&t=1", "http://a.test/s?id=2&t=2"),
+                is(false));
+        assertThat(
+                BrowserSource.namesIdentifyARecord(
+                        "http://a.test/s?paid=1", "http://a.test/s?paid=2"),
+                is(false));
+    }
+
+    @Test
+    void webRtcSendsNothingPastTheInterception() throws Exception {
+        // B2: STUN goes over UDP, past the request interception and the refusing proxy.
+        assertWebRtcSendsNothing("window.RTCPeerConnection || window.webkitRTCPeerConnection");
+    }
+
+    @Test
+    void webRtcOfAFrameMadeByTheScriptSendsNothingEither() throws Exception {
+        // The constructor taken from a frame the script just made, before that frame loaded
+        // anything: a known way past scripts that are added to each new document.
+        assertWebRtcSendsNothing(
+                "(() => { const f = document.createElement('iframe');"
+                        + " document.body.appendChild(f);"
+                        + " return f.contentWindow.RTCPeerConnection; })()");
+    }
+
+    private void assertWebRtcSendsNothing(String constructor) throws Exception {
+        // B2: STUN goes over UDP, past the request interception and the refusing proxy.
+        try (java.net.DatagramSocket stun = new java.net.DatagramSocket(0)) {
+            stun.setSoTimeout(300);
+            int port = stun.getLocalPort();
+            List<String> servers = new java.util.ArrayList<>();
+            servers.add("stun:127.0.0.1:" + port);
+            for (java.net.NetworkInterface nic :
+                    java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+                for (java.net.InetAddress a : java.util.Collections.list(nic.getInetAddresses())) {
+                    if (a instanceof java.net.Inet4Address && !a.isLoopbackAddress()) {
+                        servers.add("stun:" + a.getHostAddress() + ":" + port);
+                    }
+                }
+            }
+            String ice =
+                    servers.stream()
+                            .map(s -> "{urls: '" + s + "'}")
+                            .collect(Collectors.joining(","));
+            java.util.concurrent.atomic.AtomicInteger datagrams =
+                    new java.util.concurrent.atomic.AtomicInteger();
+            Thread receiver =
+                    new Thread(
+                            () -> {
+                                byte[] buf = new byte[1500];
+                                while (!stun.isClosed()) {
+                                    try {
+                                        stun.receive(new java.net.DatagramPacket(buf, buf.length));
+                                        datagrams.incrementAndGet();
+                                    } catch (java.io.IOException e) {
+                                        // Timeout or closed.
+                                    }
+                                }
+                            });
+            receiver.setDaemon(true);
+            receiver.start();
+            FixtureSite site =
+                    new FixtureSite()
+                            .route(
+                                    "site.test/",
+                                    r ->
+                                            page(
+                                                    "Home",
+                                                    "<script>try {"
+                                                            + "const pc = new ("
+                                                            + constructor
+                                                            + ")({iceServers: ["
+                                                            + ice
+                                                            + "]});"
+                                                            + "pc.createDataChannel('x');"
+                                                            + "pc.createOffer().then(o =>"
+                                                            + " pc.setLocalDescription(o));"
+                                                            + "} catch (e) {}"
+                                                            + "fetch('/sl' + 'ow');</script>"))
+                            .route(
+                                    "site.test/slow",
+                                    r -> {
+                                        try {
+                                            Thread.sleep(2000);
+                                        } catch (InterruptedException e) {
+                                            Thread.currentThread().interrupt();
+                                        }
+                                        return typed("application/json", "{}");
+                                    });
+            Crawler c = crawl(site, HOST + "/", withBrowser());
+            Thread.sleep(1000);
+            assertThat(c.getBrowserStats().get("pages"), is(1));
+            assertThat(datagrams.get(), is(0));
+        }
+    }
+
+    @Test
     void aLinkThePageConfirmsBeforeFollowingIsNotSentAfterTheBrowserClicksIt() {
         FixtureSite site =
                 new FixtureSite()
@@ -561,6 +770,242 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
                 is(true));
         assertThat(c.getBrowserStats().get("pages"), is(names.size()));
         assertThat(c.getStopReason(), is(Crawler.StopReason.FINISHED));
+    }
+
+    @Test
+    void aStopWhileTheBrowserCatchesUpIsReportedAsAStop() {
+        assumeTrue(program != null, "no Chrome, Chromium or Edge to test with");
+        List<String> names = List.of("alpha", "beta", "gamma", "delta", "epsilon", "zeta");
+        AtomicReference<Crawler> crawler = new AtomicReference<>();
+        FixtureSite site =
+                new FixtureSite()
+                        // The home page keeps the browser busy, so the pages it links to wait
+                        // for the browser until the crawl over HTTP is done.
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<script>fetch('/sl' + 'ow');</script>"
+                                                        + names.stream()
+                                                                .map(
+                                                                        n ->
+                                                                                "<a href=\"/"
+                                                                                        + n
+                                                                                        + "\">"
+                                                                                        + n
+                                                                                        + "</a>")
+                                                                .collect(Collectors.joining())))
+                        .route(
+                                "site.test/slow",
+                                r -> {
+                                    try {
+                                        Thread.sleep(1500);
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                    return typed("application/json", "{}");
+                                });
+        AtomicBoolean stopping = new AtomicBoolean();
+        for (String n : names) {
+            // Each page's script asks for data and finds no link. The first such request has the
+            // crawl stopped shortly after it is answered, while the browser waits for the page to
+            // be quiet (as a user's Stop arrives, between requests).
+            site.route(
+                    "site.test/" + n,
+                    r ->
+                            page(
+                                    n,
+                                    "<script>fetch('/pi' + 'ng-"
+                                            + n
+                                            + "');</script><p>"
+                                            + n
+                                            + "</p>"));
+            site.route(
+                    "site.test/ping-" + n,
+                    r -> {
+                        if (stopping.compareAndSet(false, true)) {
+                            Thread stopper =
+                                    new Thread(
+                                            () -> {
+                                                try {
+                                                    Thread.sleep(50);
+                                                } catch (InterruptedException e) {
+                                                    Thread.currentThread().interrupt();
+                                                }
+                                                crawler.get().stop();
+                                            });
+                            stopper.setDaemon(true);
+                            stopper.start();
+                        }
+                        return typed("application/json", "{}");
+                    });
+        }
+        setMessageHandler(site);
+        counters = new Counters();
+        Crawler c =
+                new Crawler(
+                        config().actionPolicy(ActionPolicy.DEFAULT)
+                                .browser(BrowserOptions.of(program))
+                                .build(),
+                        url(HOST + "/"),
+                        ScopePolicy.origin(url(HOST + "/")),
+                        new Canonicalizer(),
+                        List.of(Identity.guest()),
+                        Transport.httpSender(),
+                        msg -> 1,
+                        CrawlClock.SYSTEM,
+                        42L,
+                        counters::inc);
+        crawler.set(c);
+        c.run();
+        assertThat(arrivals(site).stream().anyMatch(a -> a.contains("/ping-")), is(true));
+        assertThat(c.getStopReason(), is(Crawler.StopReason.STOPPED));
+        List<String> left =
+                c.getEvidence().getGaps().stream()
+                        .map(Evidence.Gap::reason)
+                        .filter(g -> g.contains("pages read without the browser"))
+                        .collect(Collectors.toList());
+        assertThat(left.size(), is(1));
+        assertThat(left.get(0), containsString("the crawl was stopped"));
+    }
+
+    @Test
+    void aStopWhileTheBrowserCatchesUpLeavesTheNextIdentityUncrawled() {
+        assumeTrue(program != null, "no Chrome, Chromium or Edge to test with");
+        List<String> names = List.of("alpha", "beta", "gamma", "delta", "epsilon", "zeta");
+        AtomicReference<Crawler> crawler = new AtomicReference<>();
+        FixtureSite site =
+                new FixtureSite()
+                        // The home page keeps the browser busy, so the pages it links to wait
+                        // for the browser until the crawl over HTTP is done.
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<script>fetch('/sl' + 'ow');</script>"
+                                                        + names.stream()
+                                                                .map(
+                                                                        n ->
+                                                                                "<a href=\"/"
+                                                                                        + n
+                                                                                        + "\">"
+                                                                                        + n
+                                                                                        + "</a>")
+                                                                .collect(Collectors.joining())))
+                        .route(
+                                "site.test/slow",
+                                r -> {
+                                    try {
+                                        Thread.sleep(1500);
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                    return typed("application/json", "{}");
+                                });
+        AtomicBoolean stopping = new AtomicBoolean();
+        for (String n : names) {
+            // Each page's script asks for data and finds no link. The first such request has the
+            // crawl stopped shortly after it is answered, while the browser waits for the page to
+            // be quiet (as a user's Stop arrives, between requests).
+            site.route(
+                    "site.test/" + n,
+                    r ->
+                            page(
+                                    n,
+                                    "<script>fetch('/pi' + 'ng-"
+                                            + n
+                                            + "');</script><p>"
+                                            + n
+                                            + "</p>"));
+            site.route(
+                    "site.test/ping-" + n,
+                    r -> {
+                        if (stopping.compareAndSet(false, true)) {
+                            Thread stopper =
+                                    new Thread(
+                                            () -> {
+                                                try {
+                                                    Thread.sleep(50);
+                                                } catch (InterruptedException e) {
+                                                    Thread.currentThread().interrupt();
+                                                }
+                                                crawler.get().stop();
+                                            });
+                            stopper.setDaemon(true);
+                            stopper.start();
+                        }
+                        return typed("application/json", "{}");
+                    });
+        }
+        setMessageHandler(site);
+        counters = new Counters();
+        Crawler c =
+                new Crawler(
+                        config().actionPolicy(ActionPolicy.DEFAULT)
+                                .browser(BrowserOptions.of(program))
+                                .build(),
+                        url(HOST + "/"),
+                        ScopePolicy.origin(url(HOST + "/")),
+                        new Canonicalizer(),
+                        List.of(Identity.guest(), new TestIdentity("customer", site)),
+                        Transport.httpSender(),
+                        msg -> 1,
+                        CrawlClock.SYSTEM,
+                        42L,
+                        counters::inc);
+        crawler.set(c);
+        c.run();
+        assertThat(arrivals(site).stream().anyMatch(a -> a.contains("/ping-")), is(true));
+        assertThat(c.getStopReason(), is(Crawler.StopReason.STOPPED));
+        List<String> left =
+                c.getEvidence().getGaps().stream()
+                        .map(Evidence.Gap::reason)
+                        .filter(g -> g.contains("pages read without the browser"))
+                        .collect(Collectors.toList());
+        assertThat(left.size(), is(1));
+        assertThat(left.get(0), containsString("the crawl was stopped"));
+        // The stop ends the crawl: the next identity is reported as not crawled, and sends nothing.
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .anyMatch(
+                                g ->
+                                        g.identity().equals("customer")
+                                                && g.reason()
+                                                        .equals("identity not crawled (stopped)")),
+                is(true));
+        assertThat(site.requests().stream().noneMatch(r -> "customer".equals(r.user)), is(true));
+    }
+
+    @Test
+    void aBrowserLeftRunningWhenZapEndsIsStoppedAndItsProfileRemoved() throws Exception {
+        // B3: what the shutdown hook does when ZAP exits without closing the browser.
+        assumeTrue(program != null, "no Chrome, Chromium or Edge to test with");
+        CdpBrowser browser = BrowserSource.launch(program);
+        Path profile = browser.profile();
+        ProcessHandle process = browser.processHandle();
+        assertThat(Files.isDirectory(profile), is(true));
+        assertThat(process.isAlive(), is(true));
+        // When
+        browser.shutdownHook().run();
+        // Then
+        assertThat(process.isAlive(), is(false));
+        assertThat(process.descendants().anyMatch(ProcessHandle::isAlive), is(false));
+        assertThat(Files.exists(profile), is(false));
+        browser.close();
+    }
+
+    @Test
+    void aBrowserClosedNormallyLeavesNoShutdownHook() throws Exception {
+        assumeTrue(program != null, "no Chrome, Chromium or Edge to test with");
+        CdpBrowser browser = BrowserSource.launch(program);
+        Thread hook = browser.shutdownHook();
+        // When
+        browser.close();
+        // Then: it was registered, and close() took it away.
+        assertThat(Runtime.getRuntime().removeShutdownHook(hook), is(false));
+        assertThat(Files.exists(browser.profile()), is(false));
     }
 
     @Test

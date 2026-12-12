@@ -70,12 +70,17 @@ class HttpSenderUnitTest {
 
     private HttpMessage msg;
     private HttpSenderImpl<HttpSenderContext> impl;
+    private org.zaproxy.zap.utils.I18N messages;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setup() {
         impl = mock(HttpSenderImpl.class);
         HttpSender.setImpl(impl);
+        // The crawl inventory reads the session, which a test before may have left without the
+        // messages it is built with: each test has its own.
+        messages = org.parosproxy.paros.Constant.messages;
+        org.zaproxy.zap.WithConfigsTest.setUpConstantMessages();
     }
 
     @Test
@@ -163,6 +168,45 @@ class HttpSenderUnitTest {
         assertThat(navigations[1].getResponseBody().toString(), is("page"));
         assertThat(navigations[1].isResponseFromTargetHost(), is(false));
         assertThat(navigations[2].isResponseFromTargetHost(), is(true));
+    }
+
+    @Test
+    void shouldNotGiveAResponseToASenderWithAnotherCookieJar() throws Exception {
+        // A3: the Spider add-on gives each scan a cookie jar of its own (global state off, cookies
+        // accepted). The jar's cookies are added when sent, so they are not in the request seen
+        // here: a response one scan received must not answer another scan.
+        FakeImpl fake = useFake();
+        fake.explicitLifetime = true;
+        String url = url();
+        HttpSender first = new HttpSender(HttpSender.SPIDER_INITIATOR);
+        first.setUseGlobalState(false);
+        HttpSender second = new HttpSender(HttpSender.SPIDER_INITIATOR);
+        second.setUseGlobalState(false);
+        first.sendAndReceive(navigation(url));
+        // When
+        second.sendAndReceive(navigation(url));
+        // Then
+        assertThat(fake.sent.get(), is(2));
+        // Each still reuses what it received itself.
+        first.sendAndReceive(navigation(url));
+        second.sendAndReceive(navigation(url));
+        assertThat(fake.sent.get(), is(2));
+    }
+
+    @Test
+    void shouldShareResponsesBetweenSendersThatAddNoCookies() throws Exception {
+        FakeImpl fake = useFake();
+        fake.explicitLifetime = true;
+        String url = url();
+        HttpSender first = new HttpSender(HttpSender.SPIDER_INITIATOR);
+        HttpSender second = new HttpSender(HttpSender.SPIDER_INITIATOR);
+        second.setUseGlobalState(false);
+        second.setUseCookies(false);
+        first.sendAndReceive(navigation(url));
+        // When
+        second.sendAndReceive(navigation(url));
+        // Then
+        assertThat(fake.sent.get(), is(1));
     }
 
     @Test
@@ -886,6 +930,7 @@ class HttpSenderUnitTest {
 
     @AfterEach
     void cleanUp() {
+        org.parosproxy.paros.Constant.messages = messages;
         HttpSender.setImpl(null);
         CrawlResponseReuse.getInstance().clear();
         SpiderSignInWatch.getInstance().clear();

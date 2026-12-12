@@ -78,6 +78,91 @@ class AdaptiveSpiderHardeningUnitTest extends CrawlTestBase {
 
     // ---------------------------------------------------------------- C1
 
+    private static String manyLinks(String prefix, int n) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            sb.append("<a href=\"").append(prefix).append(i).append("\">x</a>");
+        }
+        return sb.toString();
+    }
+
+    @Test
+    void refusedLinksAreRecordedUpToACapAndTheRestCounted() {
+        // The cap is max(10,000, 2 x the frontier cap); the frontier cap is 5,000 here.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r -> page("Home", manyLinks("/logout?n=", 30_000) + links("/real")))
+                        .route("site.test/real", r -> page("Real", "<p>real</p>"));
+        Crawler c = crawl(site, HOST + "/", config().maxRequests(50));
+        assertThat(site.arrivals(), hasItem("GET http://site.test/real"));
+        assertThat(site.count("GET http://site.test/logout"), is(0L));
+        assertThat(c.getEvidence().getSkippedActions().size(), is(10_000));
+        assertThat(c.getEvidence().getObserved().size(), is(10_000));
+        assertThat(c.getEvidence().getSkippedCount(), is(30_000));
+        List<Evidence.Gap> caps =
+                c.getEvidence().getGaps().stream()
+                        .filter(g -> g.reason().contains("refused actions not recorded"))
+                        .collect(Collectors.toList());
+        assertThat(caps.size(), is(1));
+        assertThat(caps.get(0).kind(), is("cap"));
+        assertThat(caps.get(0).reason(), containsString("20000 more refused actions"));
+        assertThat(c.getEvidence().getGaps().size(), lessThanOrEqualTo(10_010));
+    }
+
+    @Test
+    void outOfScopeLinksDoNotFillTheSetOfLeadsSeen() {
+        // 30,000 links to another site come before the one link in scope: they are noted up to
+        // a cap of their own, and never take the room of the leads.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                manyLinks("http://other.test/p/", 30_000)
+                                                        + links("/real")))
+                        .route("site.test/real", r -> page("Real", "<p>real</p>"));
+        Crawler c = crawl(site, HOST + "/", config().maxRequests(50));
+        assertThat(site.arrivals(), hasItem("GET http://site.test/real"));
+        assertThat(
+                c.getEvidence().getNodes().stream()
+                        .filter(n -> n.reason().startsWith("scope"))
+                        .count(),
+                lessThanOrEqualTo(10_000L));
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .noneMatch(g -> g.reason().contains("leads not queued")),
+                is(true));
+    }
+
+    @Test
+    void gapsOfOneKindAreRecordedUpToACap() {
+        StringBuilder hosts = new StringBuilder();
+        for (int i = 0; i < 30_000; i++) {
+            hosts.append("<a href=\"http://h").append(i).append(".other.test/\">x</a>");
+        }
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", hosts + links("/real")))
+                        .route("site.test/real", r -> page("Real", "<p>real</p>"));
+        Crawler c = crawl(site, HOST + "/", config().maxRequests(50));
+        List<Evidence.Gap> gaps = c.getEvidence().getGaps();
+        assertThat(
+                gaps.stream().filter(g -> g.kind().equals("scope")).count(),
+                lessThanOrEqualTo(10_000L));
+        assertThat(
+                gaps.stream()
+                        .anyMatch(
+                                g ->
+                                        g.kind().equals("cap")
+                                                && g.reason().contains("more gaps of kind scope")),
+                is(true));
+        assertThat(site.arrivals(), hasItem("GET http://site.test/real"));
+    }
+
     @Test
     void redirectTargetsAreRiskClassifiedBeforeTheyAreFollowed() {
         // C1. /go?to=3 looks harmless but redirects to /logout. Following redirects without

@@ -30,6 +30,7 @@ import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
@@ -47,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
@@ -831,6 +833,55 @@ class AdaptiveSpiderCrawlUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void aSessionThatKeepsEndingIsNotSignedIntoAgainAndAgain() {
+        // The customer's session ends every 3 requests. Each sign-in is a request the site sees
+        // (a locked account, an alarm): after a few, the identity stops with a gap.
+        List<String> pages = new ArrayList<>();
+        for (int i = 0; i < 60; i++) {
+            pages.add("page" + (char) ('a' + i / 26) + (char) ('a' + i % 26));
+        }
+        FixtureSite site = memberSite(pages);
+        site.expireSessionsAfter("customer", 3);
+        TestIdentity customer = new TestIdentity("customer", site);
+        Crawler c = crawl(site, HOST + "/", config(), customer);
+        // 20 free, one more per 50 requests fetched: about 21 here (it was 118).
+        assertThat(customer.reauths.get(), lessThanOrEqualTo(24));
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .anyMatch(
+                                g ->
+                                        g.kind().equals("error")
+                                                && g.reason().contains("session was lost")
+                                                && g.reason().contains("identity stopped")),
+                is(true));
+        // Each sign-in counts against the request budget (the fixture's sign-in is no request).
+        assertThat(
+                c.getRequestCount(),
+                greaterThanOrEqualTo(site.requests().size() + customer.reauths.get()));
+    }
+
+    @Test
+    void aSessionThatEndsNowAndThenIsSignedIntoAgainEachTime() {
+        // Every 25 requests: a long crawl may sign in again as often as that.
+        List<String> pages = new ArrayList<>();
+        for (int i = 0; i < 60; i++) {
+            pages.add("page" + (char) ('a' + i / 26) + (char) ('a' + i % 26));
+        }
+        FixtureSite site = memberSite(pages);
+        site.expireSessionsAfter("customer", 25);
+        TestIdentity customer = new TestIdentity("customer", site);
+        Crawler c = crawl(site, HOST + "/", config(), customer);
+        for (String p : pages) {
+            assertThat(p, verifiedUrls(c, "customer"), hasItem(HOST + "/c/" + p));
+        }
+        assertThat(customer.reauths.get(), greaterThanOrEqualTo(2));
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .noneMatch(g -> g.reason().contains("session was lost")),
+                is(true));
+    }
+
+    @Test
     void anActionThatEndsTheSessionTwiceIsMarkedEndSession() {
         // Rule 9. /bye has an innocent name but ends the session. It is sent, the loss is seen,
         // the identity signs in again and retries once; the second loss marks it END_SESSION and it
@@ -974,6 +1025,243 @@ class AdaptiveSpiderCrawlUnitTest extends CrawlTestBase {
         // One probe per directory, cached, once a second page under it is checked: "/" only
         // (/docs/ has one page).
         assertThat(site.arrivals().stream().filter(a -> a.endsWith("-wz")).count(), is(1L));
+    }
+
+    /** A home page that links 60 instances of /gone/N before one real page. */
+    private static FixtureSite deadInstances(
+            Function<FixtureSite.Request, FixtureSite.Response> dead) {
+        String[] hrefs = new String[61];
+        for (int i = 0; i < 60; i++) {
+            hrefs[i] = "/gone/" + (i + 1);
+        }
+        hrefs[60] = "/real/a";
+        return new FixtureSite()
+                .route("site.test/", r -> page("Home", links(hrefs)))
+                .prefix("site.test/gone/", dead)
+                .route("site.test/real/a", r -> page("Real", "<p>a real page</p>"))
+                .route("site.test/signin", r -> page("Sign in", "<p>sign in</p>"));
+    }
+
+    private static long beforeRealPage(FixtureSite site) {
+        List<String> arrived = site.arrivals();
+        int real = arrived.indexOf("GET http://site.test/real/a");
+        assertThat(real, greaterThanOrEqualTo(0));
+        return arrived.subList(0, real).stream()
+                .filter(a -> a.startsWith("GET http://site.test/gone/") && !a.endsWith("-wz"))
+                .count();
+    }
+
+    private static long gone(FixtureSite site) {
+        return site.arrivals().stream()
+                .filter(a -> a.startsWith("GET http://site.test/gone/") && !a.endsWith("-wz"))
+                .count();
+    }
+
+    @Test
+    void instancesThatAnswerNotFoundAreSampledOutLikeAnyOther() {
+        FixtureSite site = deadInstances(r -> FixtureSite.status(404, "<html>no</html>"));
+        crawl(site, HOST + "/", config().threadsPerHost(2).maxRequests(20));
+        // The real page comes after a few instances, not after all 60; budget left over then
+        // goes to the instances sampling left out.
+        assertThat(beforeRealPage(site), lessThanOrEqualTo(6L));
+    }
+
+    @Test
+    void instancesThatAreDeniedAreSampledOutLikeAnyOther() {
+        FixtureSite site = deadInstances(r -> FixtureSite.status(403, "<html>denied</html>"));
+        crawl(site, HOST + "/", config().threadsPerHost(2).maxRequests(20));
+        // The real page comes after a few instances, not after all 60; budget left over then
+        // goes to the instances sampling left out.
+        assertThat(beforeRealPage(site), lessThanOrEqualTo(6L));
+    }
+
+    @Test
+    void instancesThatRedirectToOnePageAreSampledOutLikeAnyOther() {
+        FixtureSite site =
+                deadInstances(
+                        r -> FixtureSite.redirect(302, "http://site.test/signin?next=" + r.path));
+        crawl(site, HOST + "/", config().threadsPerHost(2).maxRequests(20));
+        // The real page comes after a few instances, not after all 60; budget left over then
+        // goes to the instances sampling left out.
+        assertThat(beforeRealPage(site), lessThanOrEqualTo(6L));
+    }
+
+    @Test
+    void liveInstancesAfterDeadOnesAreStillCrawled() {
+        // The first two instances the crawl asks for are gone; every later one is a page with a
+        // link of its own. Two dead answers must not stop the template.
+        AtomicInteger asked = new AtomicInteger();
+        FixtureSite site =
+                deadInstances(
+                        r -> {
+                            if (r.path.endsWith("-wz")) {
+                                return FixtureSite.status(404, "<html>no</html>");
+                            }
+                            String n = r.path.substring("/gone/".length());
+                            return asked.incrementAndGet() <= 2
+                                    ? FixtureSite.status(404, "<html>no</html>")
+                                    : page("Item " + n, links("/detail/" + n));
+                        });
+        site.prefix("site.test/detail/", r -> page("Detail", "<p>detail</p>"));
+        crawl(site, HOST + "/", config().threadsPerHost(1).maxRequests(40));
+        assertThat(gone(site), greaterThanOrEqualTo(3L));
+        assertThat(
+                site.arrivals().stream()
+                        .anyMatch(a -> a.startsWith("GET http://site.test/detail/")),
+                is(true));
+        assertThat(site.arrivals(), hasItem("GET http://site.test/real/a"));
+    }
+
+    static byte[] gzip(String text) {
+        try {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            try (java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream(out)) {
+                gz.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            return out.toByteArray();
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    private static String urlset(String... locs) {
+        StringBuilder sb = new StringBuilder("<?xml version=\"1.0\"?><urlset>");
+        for (String loc : locs) {
+            sb.append("<url><loc>").append(loc).append("</loc></url>");
+        }
+        return sb.append("</urlset>").toString();
+    }
+
+    @Test
+    void aGzippedSitemapNamedInRobotsIsRead() {
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r -> page("Home", links("/about", "/files/old.tar.gz")))
+                        .route("site.test/about", r -> page("About", "<p>about us</p>"))
+                        .route(
+                                "site.test/robots.txt",
+                                r ->
+                                        typed(
+                                                "text/plain",
+                                                "User-agent: *\nSitemap: http://site.test/sitemap.xml.gz\n"))
+                        .route(
+                                "site.test/sitemap.xml.gz",
+                                r ->
+                                        FixtureSite.binary(
+                                                "application/x-gzip",
+                                                gzip(urlset("http://site.test/from-gz"))))
+                        .route(
+                                "site.test/from-gz",
+                                r -> page("Gz", "<p>Only in the gzipped map.</p>"))
+                        .route("site.test/files/old.tar.gz", r -> page("Archive", "<p>x</p>"));
+        crawl(site, HOST + "/", config().probeWellKnown(true));
+        assertThat(site.arrivals(), hasItem("GET http://site.test/sitemap.xml.gz"));
+        assertThat(site.arrivals(), hasItem("GET http://site.test/from-gz"));
+        // A .gz linked from a page is still a file, not a sitemap.
+        assertThat(site.count("GET http://site.test/files/old.tar.gz"), is(0L));
+    }
+
+    @Test
+    void aGzippedSitemapAnIndexNamesIsRead() {
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/about")))
+                        .route("site.test/about", r -> page("About", "<p>about us</p>"))
+                        .route(
+                                "site.test/robots.txt",
+                                r ->
+                                        typed(
+                                                "text/plain",
+                                                "User-agent: *\nSitemap: http://site.test/sitemap_index.xml\n"))
+                        .route(
+                                "site.test/sitemap_index.xml",
+                                r ->
+                                        typed(
+                                                "application/xml",
+                                                "<?xml version=\"1.0\"?><sitemapindex><sitemap>"
+                                                        + "<loc>http://site.test/posts-1.xml.gz</loc>"
+                                                        + "</sitemap><sitemap>"
+                                                        + "<loc>http://site.test/files/backup.tar.gz</loc>"
+                                                        + "</sitemap></sitemapindex>"))
+                        .route(
+                                "site.test/posts-1.xml.gz",
+                                r ->
+                                        FixtureSite.binary(
+                                                "application/octet-stream",
+                                                gzip(urlset("http://site.test/post/hello-world"))))
+                        .route(
+                                "site.test/post/hello-world",
+                                r -> page("Hello", "<p>The first post of the blog.</p>"));
+        crawl(site, HOST + "/", config().probeWellKnown(true));
+        assertThat(site.arrivals(), hasItem("GET http://site.test/posts-1.xml.gz"));
+        assertThat(site.arrivals(), hasItem("GET http://site.test/post/hello-world"));
+        assertThat(site.count("GET http://site.test/files/backup.tar.gz"), is(0L));
+    }
+
+    @Test
+    void aGzippedSitemapIsInflatedOnlyUpToALimit() {
+        // 12 MiB of blanks after one entry squeeze into a few kilobytes: never all inflated.
+        StringBuilder big =
+                new StringBuilder(urlset("http://site.test/first").replace("</urlset>", ""));
+        big.append(" ".repeat(12 * 1024 * 1024));
+        big.append("<url><loc>http://site.test/after-the-limit</loc></url></urlset>");
+        byte[] bomb = gzip(big.toString());
+        assertThat(bomb.length, lessThan(100_000));
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/about")))
+                        .route("site.test/about", r -> page("About", "<p>about us</p>"))
+                        .route(
+                                "site.test/robots.txt",
+                                r ->
+                                        typed(
+                                                "text/plain",
+                                                "User-agent: *\nSitemap: http://site.test/sitemap.xml.gz\n"))
+                        .route(
+                                "site.test/sitemap.xml.gz",
+                                r -> FixtureSite.binary("application/x-gzip", bomb))
+                        .route("site.test/first", r -> page("First", "<p>The first entry.</p>"))
+                        .route(
+                                "site.test/after-the-limit",
+                                r -> page("After", "<p>Past the limit.</p>"));
+        Crawler c = crawl(site, HOST + "/", config().probeWellKnown(true));
+        assertThat(site.arrivals(), hasItem("GET http://site.test/first"));
+        assertThat(site.count("GET http://site.test/after-the-limit"), is(0L));
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .anyMatch(
+                                g ->
+                                        g.kind().equals("cap")
+                                                && g.reason().contains("gzipped sitemap")),
+                is(true));
+    }
+
+    @Test
+    void aBrokenGzippedSitemapIsAGap() {
+        byte[] whole = gzip(urlset("http://site.test/first", "http://site.test/second"));
+        byte[] cut = java.util.Arrays.copyOf(whole, whole.length - 12);
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/about")))
+                        .route("site.test/about", r -> page("About", "<p>about us</p>"))
+                        .route(
+                                "site.test/robots.txt",
+                                r ->
+                                        typed(
+                                                "text/plain",
+                                                "User-agent: *\nSitemap: http://site.test/sitemap.xml.gz\n"))
+                        .route(
+                                "site.test/sitemap.xml.gz",
+                                r -> FixtureSite.binary("application/x-gzip", cut))
+                        .route("site.test/first", r -> page("First", "<p>The first entry.</p>"))
+                        .route("site.test/second", r -> page("Second", "<p>The second entry.</p>"));
+        Crawler c = crawl(site, HOST + "/", config().probeWellKnown(true));
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .anyMatch(g -> g.reason().contains("gzipped sitemap")),
+                is(true));
     }
 
     // ------------------------------------------------------------------ rule 12

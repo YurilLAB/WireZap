@@ -220,7 +220,7 @@ def publish_af_reports(reports):
                 raise OSError('The Automation Framework produced an invalid report file.')
             copies.append((source, destination / (final_name or files[0].name)))
         for source, destination in copies:
-            with publish_wrapper_output(destination) as output:
+            with publish_wrapper_output(destination, shared=True) as output:
                 copyfileobj(source, output)
 
 
@@ -636,6 +636,7 @@ def _run(argv, resources, deadlines, api_key):
                 advice = af_spider_signin_advice(out)
                 if advice:
                     logging.warning('WARNING %s', advice)
+                report_af_spider_time_limit(out, mins)
 
             except subprocess.CalledProcessError as error:
                 if error.stdout:

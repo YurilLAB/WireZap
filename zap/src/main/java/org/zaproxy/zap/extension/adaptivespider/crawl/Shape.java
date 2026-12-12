@@ -48,6 +48,14 @@ public final class Shape {
         this.statusClass = statusClass;
     }
 
+    /**
+     * The shape of an answer that is not a page (not found, denied, an error, a redirect, a soft
+     * 404): every answer with the same outcome has the same shape.
+     */
+    static Shape ofOutcome(String outcome, int status) {
+        return new Shape(java.util.List.of("outcome:" + outcome), 0, 0, status / 100);
+    }
+
     /** 16 hex digits identifying the exact feature set. */
     public String getId() {
         return id;

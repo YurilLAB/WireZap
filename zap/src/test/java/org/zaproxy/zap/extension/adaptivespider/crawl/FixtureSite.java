@@ -87,6 +87,10 @@ final class FixtureSite implements TestHttpSender.HttpMessageHandler {
         int status = 200;
         String contentType = "text/html; charset=UTF-8";
         String body = "";
+
+        /** The body as bytes, when it is not text (sent instead of {@link #body}). */
+        byte[] raw;
+
         final Map<String, String> headers = new LinkedHashMap<>();
         boolean timeout;
     }
@@ -209,7 +213,7 @@ final class FixtureSite implements TestHttpSender.HttpMessageHandler {
             if (r.timeout) {
                 throw new java.net.SocketTimeoutException("Read timed out");
             }
-            byte[] bytes = r.body.getBytes(StandardCharsets.UTF_8);
+            byte[] bytes = r.raw != null ? r.raw : r.body.getBytes(StandardCharsets.UTF_8);
             StringBuilder header = new StringBuilder();
             header.append("HTTP/1.1 ").append(r.status).append(' ').append(reason(r.status));
             header.append("\r\nContent-Type: ").append(r.contentType);
@@ -332,6 +336,13 @@ final class FixtureSite implements TestHttpSender.HttpMessageHandler {
     static Response redirect(int status, String location) {
         Response r = status(status, "");
         r.headers.put("Location", location);
+        return r;
+    }
+
+    static Response binary(String contentType, byte[] raw) {
+        Response r = new Response();
+        r.contentType = contentType;
+        r.raw = raw;
         return r;
     }
 

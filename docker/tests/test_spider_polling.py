@@ -444,6 +444,18 @@ class TestSpiderPolling(unittest.TestCase):
             with self.subTest(output=output):
                 self.assertIsNone(zap_common.af_spider_signin_advice(output))
 
+    def test_plan_output_tells_when_the_spider_job_ran_to_its_time_limit(self):
+        for output, mins, expected in (
+                ("Job spider finished, time taken: 00:01:00", 1, True),
+                ("Job spider finished, time taken: 00:02:03", 2, True),
+                ("Job spider finished, time taken: 01:00:00", 60, True),
+                ("Job spider finished, time taken: 00:00:59", 1, False),
+                ("Job spiderAjax finished, time taken: 00:01:00", 1, False),
+                ("Job spider finished, time taken: 00:05:00", 0, False),
+                ("", 1, False), (None, 1, False)):
+            with self.subTest(output=output, mins=mins):
+                self.assertEqual(expected, zap_common.af_spider_ran_to_time_limit(output, mins))
+
     def test_invalid_budget_stops_an_active_run(self):
         for name in ("spider", "clientSpider"):
             with self.subTest(name=name):

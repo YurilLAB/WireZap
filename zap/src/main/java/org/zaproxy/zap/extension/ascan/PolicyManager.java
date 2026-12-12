@@ -37,8 +37,21 @@ public class PolicyManager {
 
     public static final String POLICY_EXTENSION = ".policy";
 
-    private static final String DEFAULT_POLICY_NAME =
-            Constant.messages.getString("ascan.policymgr.default.name");
+    /** The name of the default policy if the messages give none. */
+    static final String FALLBACK_DEFAULT_POLICY_NAME = "Default Policy";
+
+    /**
+     * The default policy's name, read when needed: a name read once when the class loads keeps
+     * whatever the messages were then (in tests, a stand-in that knows no name).
+     */
+    static String defaultPolicyName() {
+        String name =
+                Constant.messages == null
+                        ? null
+                        : Constant.messages.getString("ascan.policymgr.default.name");
+        return name == null || name.isBlank() ? FALLBACK_DEFAULT_POLICY_NAME : name;
+    }
+
     public static final String ILLEGAL_POLICY_NAME_CHRS = "/`?*\\<>|\":\t\n\r";
 
     private List<String> allPolicyNames = null;
@@ -76,7 +89,7 @@ public class PolicyManager {
             if (allPolicyNames.isEmpty()) {
                 // No policies :( Create a default one
                 ScanPolicy defaultPolicy = new ScanPolicy();
-                defaultPolicy.setName(DEFAULT_POLICY_NAME);
+                defaultPolicy.setName(defaultPolicyName());
                 // Load from the 'old' configs
                 defaultPolicy
                         .getPluginFactory()
@@ -282,7 +295,7 @@ public class PolicyManager {
     private ScanPolicy loadPolicy(File file) throws ConfigurationException {
         File policyFile;
         try {
-            // Obtain the name of the file in correct case, for DEFAULT_POLICY_NAME it might not be
+            // Obtain the name of the file in correct case, for the default policy it might not be
             // exactly the same if the file
             // system is case insensitive, thus not matching with the name read directly from the
             // file system (method
@@ -369,7 +382,7 @@ public class PolicyManager {
                 return this.loadPolicy(policyName);
             }
             // No good, try the default name
-            policyName = DEFAULT_POLICY_NAME;
+            policyName = defaultPolicyName();
             if (hasPolicy(policyName)) {
                 LOGGER.debug("getDefaultScanPolicy (default name): {}", policyName);
                 return this.loadPolicy(policyName);
@@ -400,7 +413,7 @@ public class PolicyManager {
                 return this.loadPolicy(policyName);
             }
             // No good, try the default name
-            policyName = DEFAULT_POLICY_NAME;
+            policyName = defaultPolicyName();
             if (hasPolicy(policyName)) {
                 return this.loadPolicy(policyName);
             }

@@ -239,6 +239,17 @@ public class HttpSender {
 
     private final int initiator;
 
+    private static final java.util.concurrent.atomic.AtomicLong SENDER_IDS =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** Tells the cookie jar of this sender from another's, for crawl response reuse. */
+    private final long senderId = SENDER_IDS.incrementAndGet();
+
+    /** What this sender was last told, as its context cannot be asked. */
+    private volatile boolean usesGlobalState = true;
+
+    private volatile boolean usesCookies = true;
+
     private volatile BrowserRequestGuard browserRequestGuard;
 
     /** <strong>Note:</strong> Not part of the public API. */
@@ -355,6 +366,7 @@ public class HttpSender {
      */
     public void setUseGlobalState(boolean enableGlobalState) {
         getContext().setUseGlobalState(enableGlobalState);
+        usesGlobalState = enableGlobalState;
     }
 
     /**
@@ -377,6 +389,7 @@ public class HttpSender {
      */
     public void setUseCookies(boolean shouldUseCookies) {
         getContext().setUseCookies(shouldUseCookies);
+        usesCookies = shouldUseCookies;
     }
 
     /**
@@ -670,7 +683,11 @@ public class HttpSender {
         }
         boolean notify = requestConfig == null || requestConfig.isNotifyListeners();
         CrawlResponseReuse reuse = CrawlResponseReuse.getInstance();
-        // Cookies or credentials the sender adds itself are not visible here, so skip those.
+        // Cookies or credentials the sender adds itself are not visible here, so skip those: a
+        // user's, and those of the global HTTP state when it is on. A cookie jar of the sender's
+        // own (as the Spider add-on keeps for each scan) is not visible either: what this sender
+        // received then answers only this sender.
+        boolean ownJar = usesCookies && !usesGlobalState;
         CrawlResponseReuse.Request crawlRequest =
                 reuse.beforeSend(
                         initiator,
@@ -679,7 +696,8 @@ public class HttpSender {
                                 outer == null
                                         && file == null
                                         && getUser(message) == null
-                                        && !isGlobalStateEnabled());
+                                        && (!usesCookies || ownJar || !isGlobalStateEnabled()),
+                        ownJar ? "sender " + senderId : "");
         CrawlResponseReuse.Copy copy = reuse.lookup(crawlRequest);
         if (copy == null) {
             send(requestConfig, message, file, crawlRequest, outer);

@@ -135,6 +135,18 @@ public final class Crawler {
                             + "|m4a|webm|ogg|ogv|avi|mov|wav|flac|zip|gz|tgz|bz2|xz|7z|rar|tar|exe|dmg"
                             + "|iso|msi|apk|jar|woff)$");
 
+    /**
+     * Whether a URL robots.txt or a sitemap gives is a gzipped sitemap ({@code sitemap.xml.gz}, the
+     * usual layout of a large site's sitemap index), which the static-file filter would drop.
+     */
+    static boolean isGzippedSitemap(CanonicalUrl u, String source) {
+        if (!Lead.SOURCE_ROBOTS.equals(source) && !Lead.SOURCE_SITEMAP.equals(source)) {
+            return false;
+        }
+        String path = u.getPath().toLowerCase(Locale.ROOT);
+        return path.endsWith(".xml.gz") || (path.endsWith(".gz") && path.contains("sitemap"));
+    }
+
     private final CrawlConfig config;
     private final CanonicalUrl start;
     private final ScopePolicy scope;
@@ -225,9 +237,19 @@ public final class Crawler {
     private final int frontierCap;
     private final int seenCap;
 
+    /**
+     * The most refused actions, observed requests, distinct gaps of a kind, notes and refused GETs
+     * kept: max(10,000, 2 x the frontier cap). A hostile page may hold 40,000 link calls.
+     */
+    private final int recordCap;
+
     private final Object pauseLock = new Object();
 
     private volatile boolean stopRequested;
+
+    /** Set by {@link #stop()}, cleared when {@link #sendObserved} starts: ends a round of sends. */
+    private volatile boolean sendStopRequested;
+
     private volatile boolean paused;
     private volatile boolean finished;
     private volatile StopReason stopReason;
@@ -311,11 +333,21 @@ public final class Crawler {
         /** Leads not queued because the frontier or the seen set was full. */
         int capDropped;
 
+        /** Out-of-scope URLs, client-side routes, traps and notes recorded once (capped). */
+        final Set<String> noted = new HashSet<>();
+
+        int notesDropped;
+
         /** Queued leads by their key without one parameter (parameter NUL key). */
         final Set<String> shadow = new HashSet<>();
 
         int anchorTries;
         int authFailures;
+
+        /** Sign-ins after the first (the crawl's own and those ZAP made before a request). */
+        int reauths;
+
+        boolean signedInOnce;
         boolean apiProbes;
 
         /** Links to other paths added while the current page was discovered. */
@@ -442,6 +474,17 @@ public final class Crawler {
      * run wait for the end of the identity's crawl, so the crawl over HTTP keeps going.
      */
     static final double BROWSER_SHARE = 0.5;
+
+    /**
+     * Sign-ins an identity may make after its first without a reason (S5), one more for every
+     * {@link #REQUESTS_PER_REAUTH} requests it fetched, never more than {@link #MAX_REAUTHS}: a
+     * session that keeps ending would otherwise be signed into hundreds of times (a locked test
+     * account, a brute-force alarm).
+     */
+    static final int FREE_REAUTHS = 20;
+
+    static final int REQUESTS_PER_REAUTH = 50;
+    static final int MAX_REAUTHS = 100;
 
     static final int MAX_BROWSER_DEFERRED = 2_000;
 
@@ -603,6 +646,8 @@ public final class Crawler {
                                         Math.min(200_000, memCap),
                                         10L * this.config.getMaxRequests()));
         this.seenCap = 4 * frontierCap;
+        this.recordCap = (int) Math.max(10_000, 2L * frontierCap);
+        evidence.setRecordCap(recordCap);
         evidence.setNodeCap(
                 (int)
                         Math.max(
@@ -616,6 +661,7 @@ public final class Crawler {
 
     public void stop() {
         stopRequested = true;
+        sendStopRequested = true;
         synchronized (pauseLock) {
             pauseLock.notifyAll();
         }
@@ -823,6 +869,16 @@ public final class Crawler {
                 current = ic;
                 crawl(ic);
                 drainUnexplored(ic);
+                if (ic.notesDropped > 0) {
+                    gap(
+                            "cap",
+                            ic.name(),
+                            start.getOrigin(),
+                            ic.notesDropped
+                                    + " more out-of-scope URLs, routes or notes not recorded (cap "
+                                    + recordCap
+                                    + ")");
+                }
                 if (ic.capDropped > 0) {
                     gap(
                             "cap",
@@ -845,9 +901,13 @@ public final class Crawler {
                                 + ")");
             }
             identityIndex = identities.size();
+            if (stopRequested && stopReason == null) {
+                stopReason = StopReason.STOPPED;
+            }
             if (stopReason == null) {
                 accessMatrix();
             }
+            evidence.reportDropped(start.getOrigin());
             if (evidence.getDroppedNodes() > 0) {
                 gap(
                         "cap",
@@ -927,6 +987,9 @@ public final class Crawler {
                         || browserCatchUp(ic))) {
             crawlLoop(ic);
         }
+        if (stopRequested && stopReason == null) {
+            stopReason = StopReason.STOPPED;
+        }
         if (!ic.sessionOffered && !config.getSessionSeeds().isEmpty()) {
             gap(
                     "budget",
@@ -947,7 +1010,11 @@ public final class Crawler {
                     start.getOrigin(),
                     "browser: "
                             + left
-                            + " pages read without the browser (its share of the time was used)");
+                            + " pages read without the browser ("
+                            + (stopReason == StopReason.STOPPED
+                                    ? "the crawl was stopped"
+                                    : "its share of the time was used")
+                            + ")");
         }
     }
 
@@ -1009,11 +1076,11 @@ public final class Crawler {
         ic.browserCatchingUp = true;
         try {
             while (!ic.browserDeferred.isEmpty() && ic.frontier.isEmpty()) {
-                if (stopRequested
+                // The limits first: they turn a stop into the crawl's stop reason.
+                if (!checkLimits()
                         || ic.shareSpent
                         || requests.get() >= ic.requestLimit
-                        || clock.millis() - startMillis >= ic.deadline
-                        || !checkLimits()) {
+                        || clock.millis() - startMillis >= ic.deadline) {
                     return false;
                 }
                 DeferredPage d = ic.browserDeferred.pollFirst();
@@ -1279,8 +1346,17 @@ public final class Crawler {
     private boolean signInFirst(IdentityCrawl ic) throws InterruptedException {
         // Mid-crawl, ZAP finding the user signed out is a silent loss: what was answered since
         // the last check is redone once signed in.
+        boolean first = !ic.signedInOnce;
+        if (!first && reauthLimitReached(ic, start.getOrigin())) {
+            return false;
+        }
         List<Sent> lost = takeWindow(ic);
         reauthentications.incrementAndGet();
+        if (!first) {
+            ic.reauths++;
+        }
+        ic.signedInOnce = true;
+        requests.incrementAndGet();
         boolean ok = ic.identity.reauthenticate() && !ic.identity.needsSignIn();
         ic.epoch++;
         if (ok && ic.anchor != null) {
@@ -1374,9 +1450,12 @@ public final class Crawler {
         Map<String, Integer> perTemplate = new HashMap<>();
         Map<String, Integer> perHost = new HashMap<>();
         Map<String, Integer> perFamily = new HashMap<>();
+        // Origins that may not get another request in this batch: their leads stay in the
+        // frontier untouched (S3), so a paced host does not cost a poll of every lead per batch.
+        Set<String> closed = new HashSet<>();
         long now = clock.millis();
         while (batch.size() < config.getThreadsPerHost()) {
-            Lead lead = ic.frontier.poll(l -> isNovel(ic, l));
+            Lead lead = ic.frontier.poll(l -> isNovel(ic, l), closed);
             if (lead == null) {
                 break;
             }
@@ -1391,6 +1470,7 @@ public final class Crawler {
             }
             if (gate.notBefore > now || (gate.rate > 0 && gate.nextSlot > now)) {
                 heldBack.add(lead);
+                closed.add(lead.url.getOrigin());
                 continue;
             }
             if (ic.endSession.contains(lead.dedupKey())) {
@@ -1501,6 +1581,7 @@ public final class Crawler {
             if (perHost.getOrDefault(host, 0) >= config.getThreadsPerHost()
                     || (gate.rate > 0 && perHost.getOrDefault(host, 0) >= 1)) {
                 heldBack.add(lead);
+                closed.add(host);
                 continue;
             }
             if (gate.rate > 0) {
@@ -1778,6 +1859,8 @@ public final class Crawler {
             int prepared = ic.identity.getSignIns() - signInsBefore;
             if (prepared > 0) {
                 preparedSignIns.addAndGet(prepared);
+                // ZAP's sign-in sent requests of its own: they count against the budget.
+                requests.addAndGet(prepared);
                 stats.accept(STAT_SIGNIN_PREPARED);
                 f.preparedSignIn = true;
             }
@@ -2129,6 +2212,12 @@ public final class Crawler {
                             + " answers since the last check are fetched again");
             sessionLostCount.incrementAndGet();
             ic.epoch++;
+            ic.reauths++;
+            if (reauthLimitReached(ic, lead.url.getRequestUrl())) {
+                f.discarded = true;
+                unexplored(ic, lead, "session lost too often", null);
+                return;
+            }
             redo(ic, lost, true);
         }
         if (!ic.identity.isGuest() && f.epoch != ic.epoch && !f.preparedSignIn) {
@@ -2199,31 +2288,48 @@ public final class Crawler {
             if (isSoftNotFound(ic, lead.url, msg, fromSession(lead))) {
                 node(ic, lead, f, null, shape, false, "soft-404");
                 recordOutcome(ic, lead, "notfound");
+                observeOutcome(ic, lead, "soft-404", status);
                 return;
             }
             long id = node(ic, lead, f, templateKey(ic, lead), shape, true, "");
             recordOutcome(ic, lead, shape);
+            observeOutcome(
+                    ic, lead, "redirect " + location.getOrigin() + location.getPath(), status);
             followRedirect(ic, lead, id, location);
             return;
         }
         if (status == 404 || status == 410) {
             node(ic, lead, f, null, null, false, "not-found");
             recordOutcome(ic, lead, "notfound");
+            observeOutcome(ic, lead, "status " + status, status);
             return;
         }
         if (status >= 400) {
             String reason = status == 401 || status == 403 ? "denied" : "status " + status;
             node(ic, lead, f, null, null, false, reason);
             recordOutcome(ic, lead, status == 401 || status == 403 ? "denied" : "error");
+            observeOutcome(ic, lead, "status " + status, status);
             return;
         }
         Shape shape = shape(lead.url, msg, html);
         if (isSoftNotFound(ic, lead.url, msg, fromSession(lead))) {
             node(ic, lead, f, null, shape, false, "soft-404");
             recordOutcome(ic, lead, "notfound");
+            observeOutcome(ic, lead, "soft-404", status);
             return;
         }
         recordState(ic, lead, f, html, shape);
+    }
+
+    /**
+     * Records an answer that is not a page as a fetched instance of its template, with a shape that
+     * stands for the outcome: instances that all answer the same way (not found, denied, a redirect
+     * to one place) are then sampled out like any other, and stop jumping the queue as never
+     * fetched. It does not make a state.
+     */
+    private void observeOutcome(IdentityCrawl ic, Lead lead, String outcome, int status) {
+        ic.learner.observe(
+                lead.method, lead.url, lead.bodySignature, Shape.ofOutcome(outcome, status));
     }
 
     private void recordState(IdentityCrawl ic, Lead lead, Fetch f, HtmlPage html, Shape shape) {
@@ -2994,7 +3100,16 @@ public final class Crawler {
     private boolean signInAgain(IdentityCrawl ic, Lead lead) {
         stats.accept(STAT_SIGNIN_LOST);
         sessionLostCount.incrementAndGet();
+        if (reauthLimitReached(ic, lead == null ? start.getOrigin() : lead.url.getRequestUrl())) {
+            if (lead != null) {
+                unexplored(ic, lead, "session lost too often", null);
+            }
+            return false;
+        }
         reauthentications.incrementAndGet();
+        ic.reauths++;
+        // Each sign-in sends at least one request the site sees: it counts against the budget.
+        requests.incrementAndGet();
         boolean ok = ic.identity.reauthenticate();
         ic.epoch++;
         if (ok && ic.anchor != null) {
@@ -3024,6 +3139,32 @@ public final class Crawler {
         ic.authFailures = 0;
         confirmed(ic);
         stats.accept(STAT_SIGNIN_RECOVERED);
+        return true;
+    }
+
+    /**
+     * Whether the identity signed in again as often as it may (S5); if so it is stopped, with a
+     * gap. A session that ends every few requests is a site that ends it on purpose or a test
+     * account in trouble: signing in again each time would only add to it.
+     */
+    private boolean reauthLimitReached(IdentityCrawl ic, String target) {
+        int limit = Math.min(MAX_REAUTHS, FREE_REAUTHS + ic.fetched / REQUESTS_PER_REAUTH);
+        if (ic.reauths < limit) {
+            return false;
+        }
+        if (!ic.aborted) {
+            gap(
+                    "error",
+                    ic.name(),
+                    target,
+                    "the session was lost "
+                            + ic.reauths
+                            + " times after "
+                            + ic.fetched
+                            + " requests: identity stopped (signing in again each time could lock"
+                            + " the account)");
+            ic.aborted = true;
+        }
         return true;
     }
 
@@ -3656,7 +3797,7 @@ public final class Crawler {
             String why = scopeReason(u, Lead.SOURCE_BROWSER);
             if (why != null) {
                 browserOutOfScope++;
-                if (ic.seen.add("SCOPE " + u.getDedupKey())) {
+                if (firstNote(ic, "SCOPE " + u.getDedupKey())) {
                     outOfScope(ic, u, why, parentId);
                 } else {
                     Crawler.this.gap("scope", ic.name(), u.getOrigin(), why);
@@ -3813,7 +3954,7 @@ public final class Crawler {
             }
             if (u.getRouteFragment() != null) {
                 String key = "ROUTE " + u.getDedupKey();
-                if (ic.seen.add(key)) {
+                if (firstNote(ic, key)) {
                     noteNode(
                             ic,
                             "GET",
@@ -3825,7 +3966,7 @@ public final class Crawler {
                 }
                 u = u.withoutRoute();
             }
-            if (STATIC_RESOURCE.matcher(u.getPath()).matches()) {
+            if (STATIC_RESOURCE.matcher(u.getPath()).matches() && !isGzippedSitemap(u, source)) {
                 return;
             }
             if (postAnswer != null && u.getDedupKey().equals(foundOn.getDedupKey())) {
@@ -3834,7 +3975,7 @@ public final class Crawler {
             }
             String reason = scopeReason(u, source);
             if (reason != null) {
-                if (ic.seen.add("SCOPE " + u.getDedupKey())) {
+                if (firstNote(ic, "SCOPE " + u.getDedupKey())) {
                     outOfScope(ic, u, reason, parentId);
                 } else {
                     Crawler.this.gap("scope", ic.name(), u.getOrigin(), reason);
@@ -3879,7 +4020,7 @@ public final class Crawler {
             if (repeatsItself(u.getPath())) {
                 // /a/related/related: a path that grows by repeating its own segments is a trap.
                 Lead l = Lead.get(u, source, parentId, parentDepth + 1, v.reason(), text);
-                if (ic.seen.add("REPEAT " + u.getDedupKey())) {
+                if (firstNote(ic, "REPEAT " + u.getDedupKey())) {
                     unexplored(ic, l, "path repeats its own segments", "cap");
                 }
                 return;
@@ -3921,7 +4062,7 @@ public final class Crawler {
                 action = action.withoutRoute();
                 String reason = scope.outOfScopeReason(action);
                 if (reason != null) {
-                    if (ic.seen.add("SCOPE " + action.getDedupKey())) {
+                    if (firstNote(ic, "SCOPE " + action.getDedupKey())) {
                         outOfScope(ic, action, reason, parentId);
                     }
                     continue;
@@ -3986,7 +4127,7 @@ public final class Crawler {
                     // form's action does not have.
                     String builtReason = scope.outOfScopeReason(u);
                     if (builtReason != null) {
-                        if (ic.seen.add("SCOPE " + u.getDedupKey())) {
+                        if (firstNote(ic, "SCOPE " + u.getDedupKey())) {
                             outOfScope(ic, u, builtReason, parentId);
                         }
                         continue;
@@ -4071,7 +4212,7 @@ public final class Crawler {
             }
             String why = scopeReason(u, source);
             if (why != null) {
-                if (ic.seen.add("SCOPE " + u.getDedupKey())) {
+                if (firstNote(ic, "SCOPE " + u.getDedupKey())) {
                     outOfScope(ic, u, why, parentId);
                 }
                 return;
@@ -4080,7 +4221,7 @@ public final class Crawler {
                 graphql(u, source);
                 return;
             }
-            if (ic.seen.add("NOTE " + method + " " + u.getDedupKey())) {
+            if (firstNote(ic, "NOTE " + method + " " + u.getDedupKey())) {
                 noteNode(ic, method, u, source, reason);
             }
         }
@@ -4094,7 +4235,7 @@ public final class Crawler {
         }
 
         private void graphql(CanonicalUrl u, String source) {
-            if (!ic.seen.add("GRAPHQL " + u.getDedupKey())) {
+            if (!firstNote(ic, "GRAPHQL " + u.getDedupKey())) {
                 return;
             }
             RiskClassifier.Verdict v = classifier.classifyLink("GET", u, "", "");
@@ -4557,6 +4698,81 @@ public final class Crawler {
     }
 
     /**
+     * Whether a note (out of scope, a route, a trap) is new for the identity; at the cap none is.
+     */
+    private boolean firstNote(IdentityCrawl ic, String key) {
+        if (ic.noted.contains(key)) {
+            return false;
+        }
+        if (ic.noted.size() >= recordCap) {
+            ic.notesDropped++;
+            return false;
+        }
+        return ic.noted.add(key);
+    }
+
+    private static final Pattern JSON_KEY = Pattern.compile("\"([^\"\\\\]{1,100})\"\\s*:");
+    private static final Pattern PART_NAME = Pattern.compile("\\bname=\"([^\"]{1,100})\"");
+
+    /**
+     * What makes two refused requests the same action to observe: the identity, method, URL and
+     * class, and for a form its signature and button, for a body without a form the names of its
+     * fields (two scripted POSTs to one endpoint with other fields are two actions; the same fields
+     * with other values are one).
+     */
+    private static String observedKey(
+            IdentityCrawl ic, String method, CanonicalUrl url, RiskClass rc, Observation o) {
+        StringBuilder key =
+                new StringBuilder(ic.name())
+                        .append('\u0000')
+                        .append(method)
+                        .append('\u0000')
+                        .append(url.getRequestUrl())
+                        .append('\u0000')
+                        .append(rc.name());
+        if (o == null) {
+            return key.toString();
+        }
+        if (o.form() != null) {
+            return key.append("\u0000form\u0000")
+                    .append(o.form().signature())
+                    .append('\u0000')
+                    .append(o.form().submitKey())
+                    .toString();
+        }
+        return key.append("\u0000body\u0000")
+                .append(bodyNames(o.contentType(), o.body()))
+                .toString();
+    }
+
+    static String bodyNames(String contentType, String body) {
+        if (body.isEmpty()) {
+            return "";
+        }
+        String ct = contentType.toLowerCase(Locale.ROOT);
+        Set<String> names = new TreeSet<>();
+        if (ct.contains("json")) {
+            java.util.regex.Matcher m = JSON_KEY.matcher(body);
+            while (m.find() && names.size() < 200) {
+                names.add(m.group(1));
+            }
+        } else if (ct.startsWith("multipart/")) {
+            java.util.regex.Matcher m = PART_NAME.matcher(body);
+            while (m.find() && names.size() < 200) {
+                names.add(m.group(1));
+            }
+        } else if (ct.contains("x-www-form-urlencoded")) {
+            for (String pair : body.split("&", 201)) {
+                int eq = pair.indexOf('=');
+                names.add(eq < 0 ? pair : pair.substring(0, eq));
+            }
+        } else {
+            return ct + " " + body.length() + " " + body.hashCode();
+        }
+        return ct + " " + String.join("&", names);
+    }
+
+    /**
      * Records an action not sent because of its risk class, and what it would have sent (the attack
      * surface left for someone to authorise).
      *
@@ -4570,7 +4786,8 @@ public final class Crawler {
             String reason,
             long parentId,
             Observation observation) {
-        if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+        if (("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method))
+                && refusedGets.size() < recordCap) {
             RiskClassifier.Verdict refused = new RiskClassifier.Verdict(rc, reason, false);
             refusedGets.putIfAbsent(url.getDedupKey(), refused);
             if (observation != null) {
@@ -4578,13 +4795,18 @@ public final class Crawler {
             }
         }
         String foundOn = parentUrl(parentId);
+        // The list of refused actions names each action once; what each would send is observed
+        // once for each distinct request (two forms that post to one URL are two).
         if (evidence.skip(
                 new Evidence.SkippedAction(
                         ic.name(), url.getRequestUrl(), method, rc.name(), reason, foundOn))) {
             stats.accept(STAT_SKIPPED);
             gap("risk", ic.name(), method + " " + url.getRequestUrl(), reason);
+        }
+        {
             Evidence.Observed observed =
                     evidence.observe(
+                            observedKey(ic, method, url, rc, observation),
                             ic.name(),
                             method,
                             (observation == null ? url : observation.url()).getRequestUrl(),
@@ -4594,7 +4816,7 @@ public final class Crawler {
                             reason,
                             foundOn,
                             observation != null && observation.form() != null);
-            if (observation != null && observation.form() != null) {
+            if (observed != null && observation != null && observation.form() != null) {
                 observedForms.put(observed.id(), observation.form());
             }
         }
@@ -4690,6 +4912,7 @@ public final class Crawler {
         if (!finished) {
             throw new IllegalStateException("The crawl has not ended.");
         }
+        sendStopRequested = false;
         List<Evidence.Authorised> outcomes = new ArrayList<>();
         for (Evidence.Observed o : evidence.getObserved()) {
             if (!ids.isEmpty() && !ids.contains(o.id())) {
@@ -4709,7 +4932,8 @@ public final class Crawler {
                 outcomes.add(before);
                 continue;
             }
-            Evidence.Authorised outcome = sendObserved(o, classes);
+            Evidence.Authorised outcome =
+                    sendStopRequested ? notSent(o, "stopped") : sendObserved(o, classes);
             evidence.authorised(outcome);
             if (outcome.sent()) {
                 stats.accept(STAT_AUTHORISED);
@@ -4736,6 +4960,10 @@ public final class Crawler {
             String why = scope.outOfScopeReason(ref.holdingPage());
             if (why != null) {
                 return notSent(o, "form page out of scope: " + why);
+            }
+            why = awaitObservedGate(ref.holdingPage());
+            if (why != null) {
+                return notSent(o, why);
             }
             HttpMessage page = getMessage(ref.holdingPage(), null);
             if (page == null) {
@@ -4812,6 +5040,10 @@ public final class Crawler {
         if (why != null) {
             return notSent(o, "out of scope: " + why);
         }
+        why = awaitObservedGate(url);
+        if (why != null) {
+            return notSent(o, why);
+        }
         try {
             transport.send(msg, identity);
         } catch (IOException e) {
@@ -4849,6 +5081,44 @@ public final class Crawler {
             LOGGER.debug("Cannot build the recorded request for {}: {}", url, e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * Applies the host gate the crawl kept to a request sent on the user's authority: a host the
+     * crawl stopped is not sent to, and a wait it asked for (Retry-After, the pace after a 429) is
+     * waited out, unless {@link #stop()} is called meanwhile.
+     *
+     * @return why the request is not sent, or {@code null} to send it.
+     */
+    private String awaitObservedGate(CanonicalUrl url) {
+        HostGate gate = gates.get(url.getOrigin());
+        if (gate == null) {
+            return null;
+        }
+        if (gate.stopped) {
+            return "the host was stopped during the crawl (no answer, or a wait over the cap)";
+        }
+        while (gate.notBefore > clock.millis()
+                || (gate.rate > 0 && gate.nextSlot > clock.millis())) {
+            if (sendStopRequested) {
+                return "stopped";
+            }
+            long until = Math.max(gate.notBefore, gate.rate > 0 ? gate.nextSlot : 0);
+            try {
+                clock.sleep(Math.max(1, Math.min(until - clock.millis(), MAX_WAIT_SLICE_MILLIS)));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "stopped";
+            }
+        }
+        if (sendStopRequested) {
+            return "stopped";
+        }
+        if (gate.rate > 0) {
+            long now = clock.millis();
+            gate.nextSlot = now + (long) Math.ceil(1000.0 / currentRate(gate, now));
+        }
+        return null;
     }
 
     private static Evidence.Authorised notSent(Evidence.Observed o, String why) {
@@ -4969,7 +5239,15 @@ public final class Crawler {
     }
 
     private void gapOnce(String kind, String identity, String target, String reason) {
-        if (gapsOnce.add(kind + identity + target + reason)) {
+        String key = kind + identity + target + reason;
+        if (gapsOnce.contains(key) || gapsOnce.size() >= recordCap) {
+            // At the cap the gap is still counted (the evidence keeps a count for each kind).
+            if (!gapsOnce.contains(key)) {
+                gap(kind, identity, target, reason);
+            }
+            return;
+        }
+        if (gapsOnce.add(key)) {
             gap(kind, identity, target, reason);
         }
     }
@@ -5137,6 +5415,15 @@ public final class Crawler {
     }
 
     private final List<IdentityCrawl> finishedCrawls = new ArrayList<>();
+
+    /** For tests: the leads taken out of the identities' frontiers in all. */
+    int frontierPolls() {
+        int n = 0;
+        for (IdentityCrawl ic : finishedCrawls) {
+            n += ic.frontier.polls;
+        }
+        return n;
+    }
 
     /**
      * Requests a route once as an identity that never fetched it.

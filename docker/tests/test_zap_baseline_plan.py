@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -82,6 +83,48 @@ class TestZapBaselinePlan(unittest.TestCase):
         )
         expected_plan = self.load_fixture_plan(fixture_name, summary_file)
         self.assertEqual(expected_plan, generated_plan)
+
+    def run_plan_with_output(self, output, args=None):
+        baseline = self.load_module()
+        import zap_common
+
+        def run_plan(port, plan_args, *, allowed_exit_codes):
+            jobs = yaml.safe_load(Path(plan_args[plan_args.index("-autorun") + 1]).read_text())["jobs"]
+            summary_job = next(job for job in jobs if job["type"] == "outputSummary")
+            Path(summary_job["parameters"]["summaryFile"]).write_text(
+                json.dumps({"fail": 0, "warn": 0, "pass": 3}))
+            return output
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(baseline, "AF_MAPPED_PLAN", os.path.join(tmp, "absent", "zap.yaml")), \
+                patch.object(baseline.Path, "home", return_value=Path(tmp)), \
+                patch.object(baseline, "running_in_docker", return_value=True), \
+                patch.object(baseline, "check_zap_client_version"), \
+                patch.object(zap_common, "assessment_gaps", []), \
+                patch.object(baseline, "run_zap_inline", side_effect=run_plan):
+            out = io.StringIO()
+            with redirect_stdout(out), self.assertLogs(level="DEBUG") as logs, \
+                    self.assertRaises(SystemExit) as exc:
+                logging.getLogger().debug("start")
+                baseline.main(args or ["--auto", "-t", self.target, "-m", "1", "-z", "-silent", "-P", "12345"])
+            return exc.exception.code, out.getvalue(), "\n".join(logs.output)
+
+    def test_a_plan_spider_that_ran_to_its_time_limit_is_reported_incomplete(self):
+        # W2: the legacy path warned; the plan path said nothing. The exit code stays as it was.
+        status, printed, logged = self.run_plan_with_output(
+            "Job spider started\nJob spider finished, time taken: 00:01:00\n")
+        self.assertEqual(0, status)
+        self.assertIn("ASSESSMENT: INCOMPLETE - the Spider stopped at its time limit.", printed)
+        self.assertIn("WZ-TIME-LIMIT", logged)
+        self.assertIn("Spider stopped at its time limit before finishing", logged)
+
+    def test_a_plan_spider_that_finished_in_time_is_not_reported(self):
+        status, printed, logged = self.run_plan_with_output(
+            "Job spider started\nJob spider finished, time taken: 00:00:42\n"
+            "Job spiderAjax finished, time taken: 00:05:00\n")
+        self.assertEqual(0, status)
+        self.assertNotIn("ASSESSMENT", printed)
+        self.assertNotIn("WZ-TIME-LIMIT", logged)
 
     def test_executed_plans_read_only_their_own_summary(self):
         baseline = self.load_module()

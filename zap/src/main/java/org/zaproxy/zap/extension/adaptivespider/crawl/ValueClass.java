@@ -107,7 +107,48 @@ public enum ValueClass {
         if (separators > 2 || longestLetterRun > 10) {
             return false;
         }
+        // privacy-policy-2024, annual-report-2023: two words make a slug, not an ID.
+        if (separators > 0 && wordParts(value) >= 2) {
+            return false;
+        }
         return entropy(value) >= 3.3;
+    }
+
+    /**
+     * The parts between separators that are a word: 4 letters or more, lower case or Capitalised.
+     */
+    private static int wordParts(String value) {
+        int words = 0;
+        int start = 0;
+        for (int i = 0; i <= value.length(); i++) {
+            if (i == value.length()
+                    || value.charAt(i) == '-'
+                    || value.charAt(i) == '_'
+                    || value.charAt(i) == '.') {
+                if (isWord(value, start, i)) {
+                    words++;
+                }
+                start = i + 1;
+            }
+        }
+        return words;
+    }
+
+    private static boolean isWord(String value, int from, int to) {
+        if (to - from < 4) {
+            return false;
+        }
+        for (int i = from; i < to; i++) {
+            char c = value.charAt(i);
+            boolean ok =
+                    i == from
+                            ? (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                            : c >= 'a' && c <= 'z';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static double entropy(String value) {

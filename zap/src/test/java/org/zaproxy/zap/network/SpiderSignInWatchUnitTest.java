@@ -209,7 +209,13 @@ class SpiderSignInWatchUnitTest {
                         + " name=\"user_password\" ZAP --b--",
                 "JSON|application/json|{\"login\": \"ZAP\", \"pwd\": \"ZAP\"}",
                 "encoded name|" + FORM + "|user=ZAP&p%61ssword=ZAP",
-                "no content type||user=ZAP&passcode=1234"
+                "no content type||user=ZAP&passcode=1234",
+                "password|" + FORM + "|user=ZAP&password=ZAP",
+                "user_pass|" + FORM + "|log=ZAP&user_pass=ZAP",
+                "userPassword|" + FORM + "|userName=ZAP&userPassword=ZAP",
+                "pwd|" + FORM + "|uid=ZAP&pwd=ZAP",
+                "upper case|" + FORM + "|USER=ZAP&PASSWD=ZAP",
+                "new pass|" + FORM + "|newPass1=ZAP"
             })
     void shouldFindAPasswordFieldInEachKindOfForm(String name, String type, String body) {
         // Given
@@ -225,6 +231,10 @@ class SpiderSignInWatchUnitTest {
             delimiter = '|',
             value = {
                 "no password field|POST|" + FORM + "|item=2&quantity=1|303|Set-Cookie: s=2",
+                "passengers|POST|" + FORM + "|from=CNS&passengers=2|303|Set-Cookie: s=2",
+                "passport|POST|" + FORM + "|passport_no=X1&name=ZAP|303|Set-Cookie: s=2",
+                "bypass|POST|" + FORM + "|bypass=1|303|Set-Cookie: s=2",
+                "compass|POST|" + FORM + "|compassHeading=90|303|Set-Cookie: s=2",
                 "password only as a value|POST|" + FORM + "|note=password|303|Set-Cookie: s=2",
                 "JSON value|POST|application/json|{\"note\": \"password\"}|303|Set-Cookie: s=2",
                 "multipart value|POST|multipart/form-data; boundary=b|--b Content-Disposition:"

@@ -657,7 +657,9 @@ public class API {
     }
 
     private String getBodyRejection(HttpRequestHeader header, boolean callback, boolean shortcut) {
-        if (callback) {
+        if (callback || getOptionsParamApi().isDisableKey()) {
+            // With the key disabled no credential is needed, so none is waited for: the body is
+            // admitted as every endpoint admits the request.
             return null;
         }
         // Decoding compressed forms could expand even a small body before its key is available.

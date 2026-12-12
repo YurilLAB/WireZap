@@ -22,12 +22,28 @@ class TestWrapperOutput(unittest.TestCase):
     def test_reports_create_and_overwrite_regular_relative_and_absolute_names(self):
         sub = self.root / 'reports'
         sub.mkdir()
+        if os.name == 'posix':
+            previous = os.umask(0o022)
+            self.addCleanup(os.umask, previous)
         zap_common.write_report('reports/result', 'caf\u00e9')
         self.assertEqual('caf\u00e9'.encode(), (sub / 'result').read_bytes())
         zap_common.write_report(sub / 'result', b'\xff')
         self.assertEqual(b'\xff', (sub / 'result').read_bytes())
         if os.name == 'posix':
-            self.assertEqual(0o600, stat.S_IMODE((sub / 'result').stat().st_mode))
+            # A report is readable by a host user other than the container's (the umask applies).
+            self.assertEqual(0o644, stat.S_IMODE((sub / 'result').stat().st_mode))
+
+    @unittest.skipUnless(os.name == 'posix', 'file modes')
+    def test_reports_follow_the_umask_and_plans_stay_private(self):
+        previous = os.umask(0o027)
+        self.addCleanup(os.umask, previous)
+        zap_common.write_report(self.root / 'report.html', 'r')
+        self.assertEqual(0o640, stat.S_IMODE((self.root / 'report.html').stat().st_mode))
+        with zap_common.publish_wrapper_output(self.root / 'plan.yaml', 'w') as plan:
+            plan.write('env: {}')
+        self.assertEqual(0o600, stat.S_IMODE((self.root / 'plan.yaml').stat().st_mode))
+        # Nothing is left staged.
+        self.assertEqual(['plan.yaml', 'report.html'], sorted(p.name for p in self.root.iterdir()))
 
     def test_late_render_or_copy_error_leaves_old_output_and_cleans_staging(self):
         path = self.root / 'result'

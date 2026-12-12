@@ -447,6 +447,91 @@ class ThrottleBackOffUnitTest {
     }
 
     @Test
+    void shouldReadARetryAfterDateAgainstTheServersClock() throws Exception {
+        // M1: the local clock is ten minutes ahead of the server's. The server asks for 8 s by
+        // its own clock (its Date header): compared with the local clock the wait was 0.
+        ThrottleBackOff backOff = backOff(60);
+        long server = WALL - 600_000;
+        String date = httpDate(server);
+        String retry = httpDate(server + 8_000);
+        // When
+        backOff.throttled(response("/", 429, "Date: " + date, "Retry-After: " + retry));
+        // Then
+        assertThat(waited(backOff), is(equalTo(8_000L)));
+    }
+
+    @Test
+    void shouldUseTheLocalClockWithoutAUsableDateHeader() throws Exception {
+        ThrottleBackOff backOff = backOff(30);
+        String retry = httpDate(WALL + 7000);
+        // When
+        backOff.throttled(response("/", 429, "Date: yesterday", "Retry-After: " + retry));
+        // Then
+        assertThat(waited(backOff), is(equalTo(7000L)));
+    }
+
+    @Test
+    void shouldReadAResetTimeAgainstTheServersClock() throws Exception {
+        ThrottleBackOff backOff = backOff(60);
+        long server = WALL - 600_000;
+        // When
+        backOff.throttled(
+                response(
+                        "/",
+                        429,
+                        "Date: " + httpDate(server),
+                        "X-RateLimit-Reset: " + (server + 9_000) / 1000));
+        // Then
+        assertThat(waited(backOff), is(equalTo(9_000L)));
+    }
+
+    private static String httpDate(long millis) {
+        return DateTimeFormatter.RFC_1123_DATE_TIME.format(
+                Instant.ofEpochMilli(millis).atOffset(ZoneOffset.UTC));
+    }
+
+    @Test
+    void shouldNotLetAnotherHostSlowTheScannedHost() throws Exception {
+        // M2: a rule's request to another host (an out-of-band server, a redirect elsewhere)
+        // that gets a 429 is neither held back nor holds back the host scanned.
+        ThrottleBackOff backOff = backOff(30);
+        HttpMessage other = new HttpMessage(new URI("http://other.example.org/x", true));
+        other.setResponseHeader("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 20\r\n\r\n");
+        // When
+        boolean throttled = backOff.throttled(other);
+        // Then
+        assertThat(throttled, is(equalTo(false)));
+        assertThat(waited(backOff), is(equalTo(0L)));
+        verify(stats, never()).counterInc(ThrottleBackOff.THROTTLED_STATS);
+    }
+
+    @Test
+    void shouldNotHoldARequestToAnotherHostBackForTheScannedHost() throws Exception {
+        ThrottleBackOff backOff = backOff(30);
+        throttleSite(backOff, "6");
+        long before = now;
+        // When
+        backOff.await(
+                new HttpMessage(new URI("http://other.example.org/x", true)), () -> false, RULE);
+        // Then
+        assertThat(now - before, is(equalTo(0L)));
+        // The scanned host still waits.
+        assertThat(waited(backOff), is(equalTo(6_000L)));
+    }
+
+    @Test
+    void shouldTakeTheDefaultPortAsTheScannedHost() throws Exception {
+        ThrottleBackOff backOff = backOff(30);
+        HttpMessage explicit = new HttpMessage(new URI("http://EXAMPLE.com:80/y", true));
+        explicit.setResponseHeader("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 5\r\n\r\n");
+        // When
+        boolean throttled = backOff.throttled(explicit);
+        // Then
+        assertThat(throttled, is(equalTo(true)));
+        assertThat(waited(backOff, "/y"), is(equalTo(5000L)));
+    }
+
+    @Test
     void shouldNotWaitForRetryAfterDateInThePast() throws Exception {
         ThrottleBackOff backOff = backOff(30);
         String date =
@@ -913,7 +998,8 @@ class ThrottleBackOffUnitTest {
         config.setProperty(ThrottleBackOff.START_RATE_KEY, "0");
         List<Long> hostStops = new ArrayList<>();
         ThrottleBackOff created =
-                ThrottleBackOff.create("http://maxwait.test:80", config, hostStops::add);
+                // The host its requests go to: a back-off ignores another host's requests.
+                ThrottleBackOff.create("http://example.com:80", config, hostStops::add);
         throttleSite(created, "1");
         long start = System.nanoTime();
         // When

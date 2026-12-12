@@ -183,6 +183,10 @@ final class ThrottleBackOff {
 
     private final Site site;
     private final String host;
+
+    /** The scanned host as {@code scheme://host:port}, to tell its requests from others. */
+    private final String origin;
+
     private final long maxWaitMillis;
     private final long routeWaitMillis;
     private final LongSupplier clock;
@@ -252,6 +256,7 @@ final class ThrottleBackOff {
             LongConsumer onStop) {
         this.site = site;
         this.host = host;
+        this.origin = origin(host);
         this.maxWaitMillis = TimeUnit.SECONDS.toMillis(Math.max(0, maxSeconds));
         this.routeWaitMillis = Math.min(routeWaitMillis, maxWaitMillis);
         this.clock = site.clock;
@@ -348,6 +353,10 @@ final class ThrottleBackOff {
      * @throws UnansweredException if the request's route is held back longer than a thread waits.
      */
     void await(HttpMessage message, BooleanSupplier stop, int ruleId) throws IOException {
+        if (!isScannedHost(message)) {
+            // Another host (an out-of-band server, a redirect elsewhere): not this site's turn.
+            return;
+        }
         Route route = site.route(message);
         boolean reserved = false;
         long slot = 0;
@@ -411,6 +420,10 @@ final class ThrottleBackOff {
      * @return {@code true} if the site throttled it.
      */
     boolean throttled(HttpMessage message) {
+        if (!isScannedHost(message)) {
+            // Another host's 429 says nothing about the host scanned.
+            return false;
+        }
         HttpResponseHeader response = message.getResponseHeader();
         int status = response.getStatusCode();
         String retryAfter = response.getHeader("Retry-After");
@@ -419,7 +432,7 @@ final class ThrottleBackOff {
             return false;
         }
         long now = clock.getAsLong();
-        long asked = retryAfterMillis(retryAfter);
+        long asked = retryAfterMillis(retryAfter, response);
         if (asked < 0) {
             asked = quotaResetMillis(response);
         }
@@ -602,7 +615,38 @@ final class ThrottleBackOff {
         return path == null || path.isEmpty() ? "/" : path;
     }
 
-    private long retryAfterMillis(String value) {
+    /** Whether the request is to the host scanned (same scheme, host and port). */
+    private boolean isScannedHost(HttpMessage message) {
+        if (!origin.contains("://")) {
+            return true;
+        }
+        try {
+            return origin.equals(origin(message.getRequestHeader().getURI().toString()));
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    /**
+     * The server's time when it answered, from the response's {@code Date} header, or the local
+     * time if it has none that parses: an HTTP date in {@code Retry-After} is on the server's
+     * clock.
+     */
+    private long serverNow(HttpResponseHeader response) {
+        String date = response == null ? null : response.getHeader("Date");
+        if (date != null && !date.isBlank()) {
+            try {
+                return ZonedDateTime.parse(date.trim(), DateTimeFormatter.RFC_1123_DATE_TIME)
+                        .toInstant()
+                        .toEpochMilli();
+            } catch (DateTimeParseException e) {
+                // The local clock, then.
+            }
+        }
+        return wallClock.getAsLong();
+    }
+
+    private long retryAfterMillis(String value, HttpResponseHeader response) {
         if (value == null || value.isBlank()) {
             return -1;
         }
@@ -620,7 +664,7 @@ final class ThrottleBackOff {
                     ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME)
                             .toInstant()
                             .toEpochMilli();
-            return Math.min(Math.max(0, at - wallClock.getAsLong()), MAX_ASKED_MILLIS);
+            return Math.min(Math.max(0, at - serverNow(response)), MAX_ASKED_MILLIS);
         } catch (DateTimeParseException e) {
             return -1;
         }
@@ -658,9 +702,9 @@ final class ThrottleBackOff {
             long number = Long.parseLong(trimmed);
             long millis;
             if (number > 100_000_000_000L) {
-                millis = number - wallClock.getAsLong();
+                millis = number - serverNow(response);
             } else if (number > 1_000_000_000L) {
-                millis = number * 1000 - wallClock.getAsLong();
+                millis = number * 1000 - serverNow(response);
             } else {
                 millis = TimeUnit.SECONDS.toMillis(number);
             }

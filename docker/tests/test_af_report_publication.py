@@ -1,6 +1,8 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -55,6 +57,9 @@ class TestAfReportPublication(unittest.TestCase):
         # Java File(parent, child) resolves even an initial slash under reportDir.
         flags = ['-r', 'nested/file', '-w', '/folder/name.md', '-x', 'CAPS.XML', '-J', 'file.json']
         expected = ['nested/file.html', 'folder/name.md', 'CAPS.XML.xml', 'file.json']
+        if os.name == 'posix':
+            previous = os.umask(0o022)
+            self.addCleanup(os.umask, previous)
         (self.output / 'nested').mkdir()
         (self.output / 'folder').mkdir()
         (self.output / 'file.json').write_bytes(b'old')
@@ -67,6 +72,11 @@ class TestAfReportPublication(unittest.TestCase):
         self.assertEqual(0, self.run_baseline(flags, write))
         for path, body in zip(expected, (b'html', b'md', b'xml', b'json')):
             self.assertEqual(body, (self.output / path).read_bytes())
+            if os.name == 'posix':
+                # Readable by a host user other than the container's; the plan stays private.
+                self.assertEqual(0o644, stat.S_IMODE((self.output / path).stat().st_mode))
+        if os.name == 'posix':
+            self.assertEqual(0o600, stat.S_IMODE((self.output / 'zap.yaml').stat().st_mode))
         public = yaml.safe_load((self.output / 'zap.yaml').read_text())['jobs']
         self.assertEqual([p['parameters']['reportFile'] for p in public if p['type'] == 'report'], flags[1::2])
         self.assertFalse(list(self.root.glob('zap-baseline-*')))

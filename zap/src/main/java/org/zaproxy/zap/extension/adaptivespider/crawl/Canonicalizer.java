@@ -83,6 +83,14 @@ public final class Canonicalizer {
                     "rand",
                     "random");
 
+    /**
+     * Names that also name content (a conference session, the state of a reset link): dropped
+     * unless the value is a word (U2). A number stays dropped: a site that hands out a new short
+     * {@code sid} on every visit cannot be told from one whose {@code sid} names a page.
+     */
+    static final Set<String> CONTENT_LIKE_NAMES =
+            Set.of("session", "sid", "token", "ts", "timestamp");
+
     private static final Pattern SCHEME = Pattern.compile("^([a-zA-Z][a-zA-Z0-9+.-]*):");
     private static final Pattern PATH_SESSION =
             Pattern.compile(
@@ -92,6 +100,9 @@ public final class Canonicalizer {
             Pattern.compile("^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//([^/?#]*)");
 
     private final Set<String> droppedNames;
+
+    /** Dropped names that are dropped only with a value that looks volatile. */
+    private final Set<String> conditionalNames;
 
     public Canonicalizer() {
         this(Set.of());
@@ -110,6 +121,14 @@ public final class Canonicalizer {
             }
         }
         this.droppedNames = names;
+        Set<String> conditional = new HashSet<>(CONTENT_LIKE_NAMES);
+        for (String name : extraDroppedNames) {
+            // A name the user gave (a ZAP session token) is a session token whatever its value.
+            if (name != null) {
+                conditional.remove(name.toLowerCase(Locale.ROOT));
+            }
+        }
+        this.conditionalNames = conditional;
     }
 
     /** Thrown for a link that cannot be crawled, with the reason. */
@@ -239,15 +258,38 @@ public final class Canonicalizer {
         }
     }
 
-    /** Tells whether the parameter is dropped from the dedup key. */
+    /**
+     * Tells whether a parameter with this name may be dropped from the dedup key: for some names
+     * only with some values, see {@link #isDropped(String, String)}.
+     */
     public boolean isDropped(String paramName) {
         return droppedNames.contains(paramName.toLowerCase(Locale.ROOT));
+    }
+
+    /** Tells whether the parameter is dropped from the dedup key. */
+    public boolean isDropped(String paramName, String value) {
+        String name = paramName.toLowerCase(Locale.ROOT);
+        if (!droppedNames.contains(name)) {
+            return false;
+        }
+        return !conditionalNames.contains(name) || looksVolatile(value);
+    }
+
+    /**
+     * Anything but a word: a number, an ID, a date or time, a long token. A word or a slug ({@code
+     * keynote}, {@code expired}, {@code day-two}) is content.
+     */
+    static boolean looksVolatile(String value) {
+        return value == null
+                || value.isEmpty()
+                || value.length() >= 16
+                || ValueClass.of(value) != null;
     }
 
     private String dedupQuery(List<CanonicalUrl.Param> params) {
         List<CanonicalUrl.Param> kept = new ArrayList<>();
         for (CanonicalUrl.Param p : params) {
-            if (!isDropped(p.name())) {
+            if (!isDropped(p.name(), p.value())) {
                 kept.add(p);
             }
         }

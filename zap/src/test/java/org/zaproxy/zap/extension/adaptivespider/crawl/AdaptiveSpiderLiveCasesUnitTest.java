@@ -24,6 +24,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.hamcrest.Matchers.not;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.links;
@@ -37,6 +38,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
@@ -725,6 +727,38 @@ class AdaptiveSpiderLiveCasesUnitTest extends CrawlTestBase {
         for (String h : hours) {
             assertThat(h, site.count("GET http://site.test" + h), greaterThanOrEqualTo(1L));
         }
+    }
+
+    @Test
+    void whileAHostIsPacedABatchDoesNotTakeOutTheWholeFrontier() {
+        // S3: one 429 paces the host for the rest of the crawl. Each batch then sends one request;
+        // it must not take every queued lead out, check it and put it back to find that out.
+        clock = new FakeClock();
+        AtomicBoolean limited = new AtomicBoolean();
+        String[] hrefs = new String[2000];
+        for (int i = 0; i < hrefs.length; i++) {
+            hrefs[i] =
+                    "/p/x"
+                            + (char) ('a' + i / 676)
+                            + (char) ('a' + i / 26 % 26)
+                            + (char) ('a' + i % 26);
+        }
+        FixtureSite site = new FixtureSite();
+        site.route("site.test/", r -> page("Home", links(hrefs)));
+        site.prefix(
+                "site.test/p/",
+                r -> {
+                    if (limited.compareAndSet(false, true)) {
+                        FixtureSite.Response t = status(429, "busy");
+                        t.headers.put("Retry-After", "1");
+                        return t;
+                    }
+                    return page("P", "<p>" + new StringBuilder(r.path).reverse() + "</p>");
+                });
+        Crawler c = crawl(site, HOST + "/", config().threadsPerHost(2).maxRequests(80));
+        int sent = site.requests().size();
+        assertThat(sent, greaterThanOrEqualTo(40));
+        assertThat(c.frontierPolls(), lessThan(20 * sent));
     }
 
     @Test

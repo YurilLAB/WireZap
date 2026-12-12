@@ -80,8 +80,20 @@ public final class SpiderSignInWatch {
 
     private static final Logger LOGGER = LogManager.getLogger(SpiderSignInWatch.class);
 
-    private static final Pattern PASSWORD_FIELD =
-            Pattern.compile("pass|pwd", Pattern.CASE_INSENSITIVE);
+    /** The words of a field name that make it a password field (passengers, passport do not). */
+    private static final Set<String> PASSWORD_WORDS =
+            Set.of(
+                    "pass",
+                    "passw",
+                    "passwd",
+                    "password",
+                    "passwort",
+                    "pwd",
+                    "pswd",
+                    "pw",
+                    "passphrase",
+                    "passcode");
+
     private static final Pattern MULTIPART_NAME = Pattern.compile("name=\"([^\"]*)\"");
     private static final Pattern JSON_KEY = Pattern.compile("\"((?:[^\"\\\\]|\\\\.)*)\"\\s*:");
     private static final Set<Integer> REFUSALS = Set.of(401, 403);
@@ -270,7 +282,35 @@ public final class SpiderSignInWatch {
         if (message.getResponseHeader().getHeaderValues(HttpHeader.SET_COOKIE).isEmpty()) {
             return false;
         }
-        return fieldNames(message).stream().anyMatch(name -> PASSWORD_FIELD.matcher(name).find());
+        return fieldNames(message).stream().anyMatch(SpiderSignInWatch::isPasswordField);
+    }
+
+    /**
+     * Whether a field name names a password: one of its words, split at anything but a letter and
+     * where a lower-case letter meets an upper-case one, is a password word ({@code user_pass},
+     * {@code userPassword}, {@code PWD}; not {@code passengers}, {@code passport_no}).
+     */
+    static boolean isPasswordField(String name) {
+        int start = -1;
+        for (int i = 0; i <= name.length(); i++) {
+            char c = i < name.length() ? name.charAt(i) : ' ';
+            boolean letter = Character.isLetter(c);
+            boolean boundary =
+                    !letter
+                            || (start >= 0
+                                    && Character.isUpperCase(c)
+                                    && Character.isLowerCase(name.charAt(i - 1)));
+            if (boundary && start >= 0) {
+                if (PASSWORD_WORDS.contains(name.substring(start, i).toLowerCase(Locale.ROOT))) {
+                    return true;
+                }
+                start = -1;
+            }
+            if (letter && start < 0) {
+                start = i;
+            }
+        }
+        return false;
     }
 
     private static List<String> fieldNames(HttpMessage message) {

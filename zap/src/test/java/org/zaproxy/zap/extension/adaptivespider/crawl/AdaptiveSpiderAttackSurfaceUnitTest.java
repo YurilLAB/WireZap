@@ -28,6 +28,7 @@ import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.links;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.page;
 
 import java.util.EnumSet;
@@ -378,6 +379,127 @@ class AdaptiveSpiderAttackSurfaceUnitTest extends CrawlTestBase {
                 c.sendObserved(EnumSet.of(RiskClass.CHANGE), Set.of(comment.id()));
         assertThat(outcomes.get(0).outcome(), is("not sent: out of scope: excluded"));
         assertThat(nonGets(site), is(empty()));
+    }
+
+    @Test
+    void aStopEndsTheSendingOfAuthorisedRequests() {
+        FixtureSite site = site(new AtomicInteger());
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        // Whatever is sent first asks the crawl to stop while it is answered.
+        for (String path : List.of("comment", "upload", "signin", "logout")) {
+            site.route(
+                    "site.test/" + path,
+                    r -> {
+                        c.stop();
+                        return page("Done", "<p>done</p>");
+                    });
+        }
+        List<Evidence.Authorised> outcomes =
+                c.sendObserved(EnumSet.allOf(RiskClass.class), Set.of());
+        assertThat(outcomes.size(), is(4));
+        assertThat(outcomes.stream().filter(Evidence.Authorised::sent).count(), is(1L));
+        assertThat(outcomes.get(0).sent(), is(true));
+        for (Evidence.Authorised later : outcomes.subList(1, 4)) {
+            assertThat(later.outcome(), is("not sent: stopped"));
+        }
+        assertThat(
+                nonGets(site).size()
+                        + site.count("GET http://site.test/signin?")
+                        + site.count("GET http://site.test/logout"),
+                is(1L));
+        // Asked again, the rest is sent (each one stops the round it is sent in).
+        List<Evidence.Authorised> again = c.sendObserved(EnumSet.allOf(RiskClass.class), Set.of());
+        assertThat(again.stream().filter(Evidence.Authorised::sent).count(), is(2L));
+    }
+
+    @Test
+    void anAuthorisedRequestToAHostTheCrawlStoppedIsNotSent() {
+        FixtureSite site =
+                site(new AtomicInteger())
+                        // The host asks for a wait far over the cap: the crawl stops it.
+                        .route(
+                                "site.test/about",
+                                r -> {
+                                    FixtureSite.Response busy = FixtureSite.status(429, "busy");
+                                    busy.headers.put("Retry-After", "86400");
+                                    return busy;
+                                });
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        assertThat(
+                c.getEvidence().getGaps().stream()
+                        .anyMatch(g -> g.reason().contains("host stopped")),
+                is(true));
+        List<Evidence.Authorised> outcomes =
+                c.sendObserved(EnumSet.allOf(RiskClass.class), Set.of());
+        assertThat(outcomes.size(), is(4));
+        for (Evidence.Authorised o : outcomes) {
+            assertThat(o.sent(), is(false));
+            assertThat(o.outcome(), startsWith("not sent: the host was stopped during the crawl"));
+        }
+        assertThat(nonGets(site), is(empty()));
+        assertThat(site.count("GET http://site.test/logout"), is(0L));
+    }
+
+    @Test
+    void twoRefusedFormsThatPostToOneUrlAreBothObservedAndSent() {
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<form method=\"post\" action=\"/index.php\">"
+                                                        + "<input name=\"author\"><textarea name=\"comment\"></textarea>"
+                                                        + "<button>Send</button></form>"
+                                                        + "<form method=\"post\" action=\"/index.php\">"
+                                                        + "<input name=\"newsletter_email\" type=\"email\">"
+                                                        + "<button>Send</button></form>"))
+                        .route("site.test/index.php", r -> page("Done", "<p>done</p>"));
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        assertThat(nonGets(site), is(empty()));
+        List<Evidence.Observed> posts =
+                c.getEvidence().getObserved().stream()
+                        .filter(o -> o.url().equals("http://site.test/index.php"))
+                        .collect(Collectors.toList());
+        assertThat(posts.size(), is(2));
+        assertThat(posts.get(0).body(), containsString("author="));
+        assertThat(posts.get(1).body(), containsString("newsletter_email="));
+        // The list of refused actions names the action once.
+        assertThat(
+                c.getEvidence().getSkippedActions().stream()
+                        .filter(a -> a.url().equals("http://site.test/index.php"))
+                        .count(),
+                is(1L));
+        List<Evidence.Authorised> outcomes =
+                c.sendObserved(EnumSet.allOf(RiskClass.class), Set.of());
+        assertThat(outcomes.stream().allMatch(Evidence.Authorised::sent), is(true));
+        List<String> bodies =
+                site.requests().stream()
+                        .filter(r -> "POST".equals(r.method))
+                        .map(r -> String.join("&", r.params.keySet()))
+                        .collect(Collectors.toList());
+        assertThat(bodies.size(), is(2));
+        assertThat(bodies.get(0), containsString("author"));
+        assertThat(bodies.get(1), containsString("newsletter_email"));
+    }
+
+    @Test
+    void theSameRefusedFormOnEveryPageIsObservedOnce() {
+        String form =
+                "<form method=\"post\" action=\"/subscribe\"><input name=\"email\" type=\"email\">"
+                        + "<button>Subscribe</button></form>";
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/a", "/b") + form))
+                        .route("site.test/a", r -> page("A", "<p>a</p>" + form))
+                        .route("site.test/b", r -> page("B", "<p>b</p>" + form));
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        assertThat(
+                c.getEvidence().getObserved().stream()
+                        .filter(o -> o.url().equals("http://site.test/subscribe"))
+                        .count(),
+                is(1L));
     }
 
     @Test

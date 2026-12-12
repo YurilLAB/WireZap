@@ -248,7 +248,7 @@ public final class TemplateLearner {
         // Query: sorted by name then value; dropped (session, token) parameters left out.
         TreeMap<String, List<String>> byName = new TreeMap<>();
         for (CanonicalUrl.Param param : url.getParams()) {
-            if (canonicalizer.isDropped(param.name())) {
+            if (canonicalizer.isDropped(param.name(), param.value())) {
                 continue;
             }
             byName.computeIfAbsent(param.name(), k -> new ArrayList<>()).add(param.value());

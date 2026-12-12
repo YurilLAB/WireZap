@@ -462,9 +462,28 @@ def open_wrapper_output(path, mode='wb'):
     return _wrapper_file(path, mode)
 
 
+def _shared_mode():
+    """The mode a new file gets as usual: 0666 less the process umask."""
+    try:
+        with open('/proc/self/status') as status:
+            for line in status:
+                if line.startswith('Umask:'):
+                    return 0o666 & ~int(line.split()[1], 8)
+    except (OSError, ValueError, IndexError):
+        pass
+    mask = os.umask(0o077)
+    os.umask(mask)
+    return 0o666 & ~mask
+
+
 @contextmanager
-def publish_wrapper_output(path, mode='wb'):
-    """Publish a complete report or configuration in its selected directory."""
+def publish_wrapper_output(path, mode='wb', shared=False):
+    """Publish a complete report or configuration in its selected directory.
+
+    The output is staged readable by its owner only. A shared output (a report) is
+    then published with the mode a new file gets, so that a host user other than the
+    container's can read it; a plan or configuration stays readable by its owner only.
+    """
     if mode not in ('w', 'wb'):
         raise ValueError('Expected a text or binary output mode.')
     with _output_location(path) as (name, directory):
@@ -480,6 +499,9 @@ def publish_wrapper_output(path, mode='wb'):
             with os.fdopen(fd, mode) as stream:
                 created = os.fstat(fd)
                 yield stream
+                if shared and os.name == 'posix':
+                    stream.flush()
+                    os.fchmod(fd, _shared_mode())
             staged = _existing_output(temporary, directory)
             current = _existing_output(name, directory)
             if (staged is None or not os.path.samestat(staged, created) or
@@ -1744,7 +1766,7 @@ def write_report(file_path, report):
     if not isinstance(report, binary_type):
         report = report.encode('utf-8')
     try:
-        with publish_wrapper_output(file_path) as f:
+        with publish_wrapper_output(file_path, shared=True) as f:
             f.write(report)
     except OutputError:
         raise
@@ -1839,6 +1861,29 @@ def get_af_spider(target, mins):
             {'name': SPIDER_SIGNIN_TEST, 'type': 'stats',
              'statistic': SPIDER_SIGNIN_UNREVISITED, 'operator': '==', 'value': 0, 'onFail': 'warn'}]
         }
+
+
+_AF_SPIDER_TIME = re.compile(r'^\s*Job spider finished, time taken: (\d{1,6}):(\d\d):(\d\d)\s*$')
+
+
+def af_spider_ran_to_time_limit(output, mins):
+    """Whether the plan's Spider job ran for its whole time limit (so it was stopped by it)."""
+    if not mins or mins <= 0:
+        return False
+    for line in (output or '').splitlines():
+        match = _AF_SPIDER_TIME.match(line)
+        if match:
+            hours, minutes, seconds = (int(part) for part in match.groups())
+            return hours * 3600 + minutes * 60 + seconds >= mins * 60
+    return False
+
+
+def report_af_spider_time_limit(output, mins):
+    """Warn, as the legacy path does, when the plan's Spider stopped at its time limit."""
+    if af_spider_ran_to_time_limit(output, mins):
+        _incomplete(zap_errors.TIME_LIMIT, 'the Spider stopped at its time limit',
+                    'Spider stopped at its time limit before finishing. Crawl coverage is incomplete.')
+        print_assessment()
 
 
 def af_spider_signin_advice(output):

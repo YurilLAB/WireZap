@@ -132,6 +132,12 @@ final class CdpBrowser implements AutoCloseable {
     private volatile boolean closed;
     private final boolean sandboxed;
 
+    /**
+     * Stops the browser and removes its profile if the JVM ends without {@link #close()} (ZAP exits
+     * or is stopped while a crawl runs). Taken away by {@link #close()}.
+     */
+    private final Thread shutdownHook;
+
     private CdpBrowser(
             Process process,
             Path profile,
@@ -143,6 +149,41 @@ final class CdpBrowser implements AutoCloseable {
         this.refusingProxy = refusingProxy;
         this.stderrTail = stderrTail;
         this.sandboxed = sandboxed;
+        this.shutdownHook = new Thread(this::stopNow, "ZAP-AdaptiveSpider-browser-cleanup");
+        try {
+            Runtime.getRuntime().addShutdownHook(shutdownHook);
+        } catch (IllegalStateException e) {
+            // The JVM is ending already: close() cleans up.
+        }
+    }
+
+    /** What the shutdown hook does: kill the browser's process tree now and remove its profile. */
+    private void stopNow() {
+        closed = true;
+        process.descendants().forEach(ProcessHandle::destroyForcibly);
+        process.destroyForcibly();
+        try {
+            process.waitFor(2, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        closeQuietly(refusingProxy);
+        deleteTree(profile);
+    }
+
+    /** For tests: the shutdown hook. */
+    Thread shutdownHook() {
+        return shutdownHook;
+    }
+
+    /** For tests: the browser's profile directory. */
+    Path profile() {
+        return profile;
+    }
+
+    /** For tests: the browser's process. */
+    ProcessHandle processHandle() {
+        return process.toHandle();
     }
 
     /** Whether the browser runs in its sandbox (false when it had to be started without). */
@@ -160,8 +201,14 @@ final class CdpBrowser implements AutoCloseable {
      */
     static CdpBrowser launch(String executable, boolean noSandbox, long timeoutMillis)
             throws IOException {
-        Path profile = Files.createTempDirectory("wirezap-browser-");
         ServerSocket proxy = refusingProxy();
+        Path profile;
+        try {
+            profile = Files.createTempDirectory("wirezap-browser-");
+        } catch (IOException | RuntimeException e) {
+            closeQuietly(proxy);
+            throw e;
+        }
         List<String> cmd = new ArrayList<>();
         cmd.add(executable);
         cmd.add("--headless=new");
@@ -553,6 +600,11 @@ final class CdpBrowser implements AutoCloseable {
         }
         closeQuietly(refusingProxy);
         deleteTree(profile);
+        try {
+            Runtime.getRuntime().removeShutdownHook(shutdownHook);
+        } catch (IllegalStateException e) {
+            // The JVM is ending: the hook runs anyway and finds nothing left to do.
+        }
     }
 
     private static void closeQuietly(ServerSocket s) {

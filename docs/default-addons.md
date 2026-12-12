@@ -47,7 +47,7 @@ These add-ons remain available separately upstream. LLM/MCP integrations, broad 
 Form POSTs may supply their API key or nonce in an unencoded request body up to 1 MiB (1,048,576 bytes).
 For a larger or content-encoded POST, send the credential in `X-ZAP-API-Key` or `X-ZAP-API-Nonce`.
 GET requests and API shortcuts can also use their existing query credentials. Registered callback URLs supply their own credential.
-When core cannot verify a credential before reading, it returns HTTP 413 for a larger body or HTTP 415 for an encoded body.
+When core cannot verify a credential before reading, it returns HTTP 413 for a larger body or HTTP 415 for an encoded body. With the key disabled (`api.disablekey=true`) no credential is needed, and bodies are not limited.
 The pinned Network 0.33.0 listener assembles the request before calling core, so the core limit applies to subsequent reading and form decoding.
 
 With the secure-only API option enabled, use TLS with HTTP/1.1. Network 0.33.0 reports the client connection's TLS state for HTTP/1.

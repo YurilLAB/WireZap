@@ -272,6 +272,18 @@ public final class CrawlResponseReuse {
      * @return the crawl request, or {@code null} if the message is not eligible.
      */
     public Request beforeSend(int initiator, HttpMessage message, BooleanSupplier plainState) {
+        return beforeSend(initiator, message, plainState, "");
+    }
+
+    /**
+     * Like {@link #beforeSend(int, HttpMessage, BooleanSupplier)}, for a sender whose own cookies
+     * are not in the request: its responses answer only the requests of the same {@code scope}.
+     *
+     * @param scope the sender's cookie jar ({@code ""} if it adds no cookies of its own).
+     * @since 2.18.0
+     */
+    public Request beforeSend(
+            int initiator, HttpMessage message, BooleanSupplier plainState, String scope) {
         if (message == null) {
             return null;
         }
@@ -299,7 +311,11 @@ public final class CrawlResponseReuse {
         }
         // Copy the fields now: the sender's listeners can change the header while it is sent.
         Map<String, List<String>> fields = fields(header);
-        String key = String.join("\n", Integer.toString(initiator), method, wireKey(header));
+        String key =
+                scope == null || scope.isEmpty()
+                        ? String.join("\n", Integer.toString(initiator), method, wireKey(header))
+                        : String.join(
+                                "\n", Integer.toString(initiator), scope, method, wireKey(header));
         String digest = digest(key);
         boolean servable =
                 initiator == HttpSender.SPIDER_INITIATOR && hasOnlyDefaultCacheFields(header)

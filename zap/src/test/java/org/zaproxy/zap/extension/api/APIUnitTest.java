@@ -890,6 +890,32 @@ class APIUnitTest {
         }
 
         @Test
+        void shouldAdmitALargerBodyWhenTheKeyIsDisabled() throws Exception {
+            // A1: with api.disablekey=true no credential is needed, so none is waited for.
+            options.setDisableKey(true);
+            HttpRequestHeader req = request("POST", PATH);
+            req.setContentLength(API.MAX_UNAUTHENTICATED_BODY_BYTES + 1);
+            when(input.readRequestBody(req)).thenReturn(new HttpRequestBody("field=value"));
+            assertThat(
+                    api.handleApiRequest(req, input, output).getResponseHeader().getStatusCode(),
+                    is(200));
+            assertThat(impl.wasUsed(), is(true));
+        }
+
+        @Test
+        void shouldAdmitAnEncodedBodyWhenTheKeyIsDisabled() throws Exception {
+            options.setDisableKey(true);
+            HttpRequestHeader req = request("POST", PATH);
+            req.setContentLength(1);
+            req.addHeader(HttpHeader.CONTENT_ENCODING, "gzip");
+            when(input.readRequestBody(req)).thenReturn(new HttpRequestBody("x"));
+            assertThat(
+                    api.handleApiRequest(req, input, output).getResponseHeader().getStatusCode(),
+                    not(is(415)));
+            Mockito.verify(input).readRequestBody(req);
+        }
+
+        @Test
         void shouldAllowLargerDeclaredBodyWithHeaderKey() throws Exception {
             HttpRequestHeader req = request("POST", PATH);
             req.setContentLength(API.MAX_UNAUTHENTICATED_BODY_BYTES + 1);

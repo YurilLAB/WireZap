@@ -24,6 +24,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.ArrayList;
@@ -63,10 +64,111 @@ class CrawlPartsUnitTest {
     void dedupKeySortsTheQueryAndDropsSessionAndTokenParametersButTheRequestKeepsThem()
             throws Exception {
         CanonicalUrl u =
-                canon.canonicalize("http://e.test/p;jsessionid=AB?z=1&sid=9&a=2&nonce=x&_=5");
+                canon.canonicalize(
+                        "http://e.test/p;jsessionid=AB?z=1&sid=9f3a7c21d4e8b6&a=2&nonce=x&_=5");
         assertThat(
-                u.getRequestUrl(), is("http://e.test/p;jsessionid=AB?z=1&sid=9&a=2&nonce=x&_=5"));
+                u.getRequestUrl(),
+                is("http://e.test/p;jsessionid=AB?z=1&sid=9f3a7c21d4e8b6&a=2&nonce=x&_=5"));
         assertThat(u.getDedupKey(), is("http://e.test/p?a=2&z=1"));
+    }
+
+    @Test
+    void theFrontierLeavesTheLeadsOfAClosedHostWhereTheyAre() throws Exception {
+        Frontier frontier = new Frontier(7);
+        for (int i = 0; i < 500; i++) {
+            frontier.add(
+                    Lead.get(canon.canonicalize("http://a.test/p" + i), "link", -1, 1, "", ""),
+                    true);
+        }
+        frontier.add(Lead.get(canon.canonicalize("http://b.test/q"), "link", -1, 2, "", ""), true);
+        // When
+        Lead lead = frontier.poll(l -> true, java.util.Set.of("http://a.test"));
+        // Then: b's lead, taken without taking out any of a's.
+        assertThat(lead.url.getRequestUrl(), is("http://b.test/q"));
+        assertThat(frontier.polls, is(1));
+        assertThat(frontier.size(), is(500));
+        // Every host closed: nothing is taken.
+        assertThat(frontier.poll(l -> true, java.util.Set.of("http://a.test")), is(nullValue()));
+        assertThat(frontier.polls, is(1));
+    }
+
+    @Test
+    void sessionLikeNamesAreDroppedOnlyWhenTheirValueLooksLikeAnIdOrATime() throws Exception {
+        // U2: a value that is a word is content, not a session or a buster.
+        assertThat(
+                canon.canonicalize("http://e.test/conference?session=keynote").getDedupKey(),
+                is("http://e.test/conference?session=keynote"));
+        assertThat(
+                canon.canonicalize("http://e.test/conference?session=workshop").getDedupKey(),
+                is("http://e.test/conference?session=workshop"));
+        assertThat(
+                canon.canonicalize("http://e.test/schedule?sid=main-hall").getDedupKey(),
+                is("http://e.test/schedule?sid=main-hall"));
+        assertThat(
+                canon.canonicalize("http://e.test/reset?token=expired").getDedupKey(),
+                is("http://e.test/reset?token=expired"));
+        // Numbers, IDs, long tokens and times are still dropped: a new short sid on every visit
+        // is a session, and one URL cannot tell it from a sid that names a page.
+        assertThat(
+                canon.canonicalize("http://e.test/schedule?sid=12").getDedupKey(),
+                is("http://e.test/schedule"));
+        assertThat(
+                canon.canonicalize("http://e.test/p?sid=4f9a2c7e1b3d5a6f&a=1").getDedupKey(),
+                is("http://e.test/p?a=1"));
+        assertThat(
+                canon.canonicalize("http://e.test/p?session=Zx81kQ_p02LmA7vB&a=1").getDedupKey(),
+                is("http://e.test/p?a=1"));
+        assertThat(
+                canon.canonicalize("http://e.test/p?token=eyJhbGciOiJIUzI1NiJ9xyz&a=1")
+                        .getDedupKey(),
+                is("http://e.test/p?a=1"));
+        assertThat(
+                canon.canonicalize("http://e.test/p?ts=1702400000&a=1").getDedupKey(),
+                is("http://e.test/p?a=1"));
+        assertThat(
+                canon.canonicalize("http://e.test/p?timestamp=2026-12-12T10:00:00Z&a=1")
+                        .getDedupKey(),
+                is("http://e.test/p?a=1"));
+        // Names that are never content stay dropped whatever the value.
+        assertThat(
+                canon.canonicalize("http://e.test/p?_=5&rand=7&nonce=x&csrf=y&a=1").getDedupKey(),
+                is("http://e.test/p?a=1"));
+        assertThat(
+                canon.canonicalize("http://e.test/p;jsessionid=AB?phpsessid=1&a=1").getDedupKey(),
+                is("http://e.test/p?a=1"));
+    }
+
+    @Test
+    void aSessionNameZapWasGivenIsDroppedWhateverItsValue() throws Exception {
+        // A name the user gave ZAP as a session token is one, even with a word for a value.
+        Canonicalizer withZapNames = new Canonicalizer(List.of("Session"));
+        assertThat(
+                withZapNames.canonicalize("http://e.test/p?session=keynote&a=1").getDedupKey(),
+                is("http://e.test/p?a=1"));
+    }
+
+    @Test
+    void slugsWithWordsAreNotRandomIds() {
+        // U3: these were RANDOM (entropy 3.46 to 3.95), so siblings became one template.
+        for (String slug :
+                List.of(
+                        "privacy-policy-2024",
+                        "cookie-policy-2024",
+                        "refund-policy-2024",
+                        "annual-report-2023",
+                        "Annual-Report-2023",
+                        "summer_sale_2024x")) {
+            assertThat(slug, ValueClass.of(slug), is(nullValue()));
+        }
+        // Random IDs stay random, with or without a separator.
+        for (String id :
+                List.of(
+                        "8f3kd92jf83ks0a1",
+                        "x7Kq9-mZ2pL4wR8t",
+                        "aB3dEf9-hIj2kLm0",
+                        "q8x2m9k4z7w3-a-b")) {
+            assertThat(id, ValueClass.of(id), is(ValueClass.RANDOM));
+        }
     }
 
     @Test

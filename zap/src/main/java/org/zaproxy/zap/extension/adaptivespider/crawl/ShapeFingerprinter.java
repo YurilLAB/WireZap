@@ -151,7 +151,7 @@ public final class ShapeFingerprinter {
         sb.append(generalisePath(u.getPath()));
         TreeSet<String> names = new TreeSet<>();
         for (CanonicalUrl.Param p : u.getParams()) {
-            if (!canonicalizer.isDropped(p.name())) {
+            if (!canonicalizer.isDropped(p.name(), p.value())) {
                 names.add(p.name());
             }
         }

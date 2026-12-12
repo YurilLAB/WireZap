@@ -63,7 +63,7 @@ These warnings keep the exit status that the alerts produce:
 
 | Warning | Meaning |
 | --- | --- |
-| `WARNING [WZ-TIME-LIMIT] Spider stopped at its time limit…` | The traditional Spider reached `-m` minutes and was stopped. URLs it had not reached are missing from the scan. |
+| `WARNING [WZ-TIME-LIMIT] Spider stopped at its time limit…` | The traditional Spider reached `-m` minutes and was stopped. URLs it had not reached are missing from the scan. The default baseline's plan reports this when its Spider job ran for the whole `-m`. |
 | `WARNING [WZ-TIME-LIMIT] Client Spider stopped at its time limit…` | The browser crawl reached its budget. Pages it had not reached are missing from the scan. |
 | `WARNING [WZ-TIME-LIMIT] Ajax Spider stopped at its time limit…` | Under `--ajax-spider` without the AJAX Spider add-on, the Client Spider stand-in reached its own time limit. Pages it had not reached are missing from the scan. |
 | `WARNING [WZ-BROWSER] Client Spider run health is unknown…` | ZAP's statistics were unavailable, so WireZap could not confirm that the browser completed a task. |
