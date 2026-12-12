@@ -32,6 +32,8 @@ ARTIFACTS = {
     "linux_package": "zap/build/distributions/ZAP_*_Linux.tar.gz",
 }
 REPRODUCIBLE_PROPERTY = "cdx:reproducible"
+# What every build records as the sources' origin, whatever the checkout's git remote is.
+REPOSITORY = "https://github.com/YurilLAB/WireZap"
 
 
 def sha256(data):
@@ -77,6 +79,11 @@ def check_bom(jar_bytes):
     if properties.get(REPRODUCIBLE_PROPERTY) != "enabled":
         problems.append(f"the BOM has no {REPRODUCIBLE_PROPERTY}=enabled property")
     component = metadata.get("component", {})
+    vcs = [r.get("url") for r in component.get("externalReferences", [])
+           if isinstance(r, dict) and r.get("type") == "vcs"]
+    if vcs != [REPOSITORY]:
+        problems.append(f"the BOM names {vcs or 'no'} source repository, not [{REPOSITORY!r}]: "
+                        "a build must not record where its checkout came from")
     coordinates = f"{component.get('group')}:{component.get('name')}:{component.get('version')}"
     expected = bom_serial(bom, coordinates)
     if bom.get("serialNumber") != expected:

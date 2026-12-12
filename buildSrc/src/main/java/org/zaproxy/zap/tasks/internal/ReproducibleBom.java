@@ -63,6 +63,13 @@ import org.xml.sax.SAXException;
 public final class ReproducibleBom {
 
     static final String PROPERTY = "cdx:reproducible";
+
+    /**
+     * Where the sources come from, as every build records it: the CycloneDX plugin otherwise writes
+     * the checkout's {@code git remote get-url origin}, so a fork, an SSH clone or a copy without
+     * {@code .git} built a core JAR that differed from CI's.
+     */
+    public static final String REPOSITORY = "https://github.com/YurilLAB/WireZap";
     private static final String CYCLONEDX_XML_PREFIX = "http://cyclonedx.org/schema/bom/";
 
     private ReproducibleBom() {}
@@ -86,6 +93,9 @@ public final class ReproducibleBom {
         if (metadata instanceof ObjectNode) {
             ObjectNode meta = (ObjectNode) metadata;
             meta.remove("timestamp");
+            if (meta.get("component") instanceof ObjectNode) {
+                pinRepository((ObjectNode) meta.get("component"));
+            }
             JsonNode existing = meta.get("properties");
             ArrayNode properties =
                     existing instanceof ArrayNode
@@ -146,6 +156,10 @@ public final class ReproducibleBom {
                 if (timestamp != null) {
                     removeWithIndent(timestamp);
                 }
+                Element component = child(metadata, ns, "component");
+                if (component != null) {
+                    pinRepository(document, component, ns);
+                }
                 Element properties = child(metadata, ns, "properties");
                 if (properties == null) {
                     properties = document.createElementNS(ns, "properties");
@@ -202,6 +216,62 @@ public final class ReproducibleBom {
             }
         }
         return null;
+    }
+
+    /** The component's VCS reference, in place of the plugin's (or added): {@link #REPOSITORY}. */
+    static void pinRepository(ObjectNode component) {
+        JsonNode existing = component.get("externalReferences");
+        ArrayNode references =
+                existing instanceof ArrayNode
+                        ? (ArrayNode) existing
+                        : component.putArray("externalReferences");
+        boolean pinned = false;
+        for (int i = references.size() - 1; i >= 0; i--) {
+            JsonNode reference = references.get(i);
+            if ("vcs".equals(reference.path("type").asText(null))) {
+                if (pinned || !(reference instanceof ObjectNode)) {
+                    references.remove(i);
+                } else {
+                    ((ObjectNode) reference).put("url", REPOSITORY);
+                    pinned = true;
+                }
+            }
+        }
+        if (!pinned) {
+            references.addObject().put("type", "vcs").put("url", REPOSITORY);
+        }
+    }
+
+    private static void pinRepository(Document document, Element component, String ns) {
+        Element references = child(component, ns, "externalReferences");
+        if (references == null) {
+            references = document.createElementNS(ns, "externalReferences");
+            component.appendChild(references);
+        }
+        boolean pinned = false;
+        NodeList children = references.getChildNodes();
+        for (int i = children.getLength() - 1; i >= 0; i--) {
+            Node node = children.item(i);
+            if (node instanceof Element
+                    && "reference".equals(node.getLocalName())
+                    && "vcs".equals(((Element) node).getAttribute("type"))) {
+                Element url = child((Element) node, ns, "url");
+                if (pinned || url == null) {
+                    removeWithIndent((Element) node);
+                } else {
+                    url.setTextContent(REPOSITORY);
+                    pinned = true;
+                }
+            }
+        }
+        if (!pinned) {
+            Element reference = document.createElementNS(ns, "reference");
+            reference.setAttribute("type", "vcs");
+            Element url = document.createElementNS(ns, "url");
+            url.setTextContent(REPOSITORY);
+            reference.appendChild(url);
+            references.appendChild(reference);
+        }
     }
 
     private static void removeWithIndent(Element element) {

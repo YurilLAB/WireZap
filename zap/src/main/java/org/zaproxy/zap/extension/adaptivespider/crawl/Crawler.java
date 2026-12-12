@@ -761,6 +761,7 @@ public final class Crawler {
         m.put("blocked", browserSource.getBlocked());
         m.put("navigations", browserSource.getNavigations());
         m.put("formSubmissions", browserSource.getFormSubmissions());
+        m.put("followed", browserSource.getFollowed());
         m.put("millis", browserMillisTotal.get());
         m.put("deferred", browserDeferredPages);
         m.put("deferredNotRun", browserDeferredNotRun);

@@ -27,6 +27,22 @@ GitHub Actions as well as their normal code-change triggers. For the packaged-wr
 Inherited upstream publishing, service uploads, scheduled external-target checks, and bot jobs are guarded to run only in `zaproxy/zaproxy`.
 Configure release destinations and integration targets for this project before adapting those jobs.
 
+### Dependency checksums
+Gradle checks every artifact the build resolves, its plugins and `buildSrc`'s included, against the SHA-256 recorded in
+[gradle/verification-metadata.xml](gradle/verification-metadata.xml), whether it was downloaded or came from the local cache;
+a missing or different checksum fails the build. The Gradle distribution is pinned by `distributionSha256Sum` in
+`gradle/wrapper/gradle-wrapper.properties`, and the bundled add-ons by the hashes in the [pinned default add-ons].
+After adding or updating a dependency or a plugin, record its checksums from the tasks CI runs, and review the change to
+the file like any other:
+
+```sh
+./gradlew --write-verification-metadata sha256 resolveAllDependencies assemble check -x test -x testGui \
+    :zap:jarWithBom :zap:distLinux :zap:verifyLinuxPackage
+```
+
+The checksums are taken from what was downloaded: compare a new artifact's with its publisher's where they publish one.
+Old entries are kept; remove those no longer used when a dependency is dropped.
+
 ## Standalone Docker wrapper image
 
 When the baseline, full or API wrapper launches Docker itself, it pulls the upstream ZAP weekly image by its immutable multi-platform index digest. The pinned edition is `20261203-weekly` for Linux amd64 and arm64. Docker chooses the matching platform manifest. The wrappers' existing add-on update options still apply. [Upstream image and dated release](https://github.com/zaproxy/zaproxy/pkgs/container/zaproxy/1691553707?tag=20261203-weekly)

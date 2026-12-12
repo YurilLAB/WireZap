@@ -821,6 +821,7 @@ public final class RiskClassifier {
                     "register",
                     "redeem",
                     "claim",
+                    "resend",
                     "bookmark",
                     "favorite",
                     "favourite",
@@ -946,9 +947,10 @@ public final class RiskClassifier {
      * reads rather than send something that may change state.
      *
      * <ul>
-     *   <li>an anti-CSRF parameter ({@code post.php?action=...&_wpnonce=...});
-     *   <li>an action parameter whose value is not a read ({@code do=toggle-hints}, but not {@code
-     *       action=view});
+     *   <li>an anti-CSRF parameter ({@code post.php?action=...&_wpnonce=...}, {@code
+     *       __elgg_token=...});
+     *   <li>an action parameter whose value is not a read ({@code do=toggle-hints}, {@code
+     *       serendipity[adminAction]=approve}, but not {@code action=view});
      *   <li>a parameter named for a change ({@code add-to-cart=15}, {@code mark_read=1});
      *   <li>a parameter that switches a setting ({@code phpids=on}, {@code debug=false});
      *   <li>a one-time token next to other parameters ({@code
@@ -993,7 +995,7 @@ public final class RiskClassifier {
         for (CanonicalUrl.Param p : params) {
             String name = p.name().toLowerCase(Locale.ROOT);
             String value = p.value() == null ? "" : p.value().trim();
-            if (ACTION_PARAMS.contains(name)) {
+            if (ACTION_PARAMS.contains(name) || namesAction(p.name())) {
                 List<String> valueWords = words(value);
                 if (!valueWords.isEmpty() && !READ_ACTIONS.contains(valueWords.get(0))) {
                     return "a GET that names an action: " + p.name() + "=" + value;
@@ -1035,11 +1037,34 @@ public final class RiskClassifier {
      */
     public static boolean carriesCsrfToken(CanonicalUrl url) {
         for (CanonicalUrl.Param p : url.getParams()) {
-            if (CSRF_PARAMS.contains(p.name().toLowerCase(Locale.ROOT))) {
+            if (isCsrfName(p.name())) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * A framework's name for an anti-CSRF value: one of {@link #CSRF_PARAMS}, or a token or nonce
+     * whose name starts with an underscore ({@code _wpnonce}, Laravel's {@code _token}, Elgg's
+     * {@code __elgg_token}, ASP.NET's {@code __RequestVerificationToken}). Not any name with csrf
+     * in it: Tomcat's manager puts {@code org.apache.catalina.filters.CSRF_NONCE} on its reads too.
+     */
+    static boolean isCsrfName(String name) {
+        String n = name.toLowerCase(Locale.ROOT);
+        return CSRF_PARAMS.contains(n) || UNDERSCORED_TOKEN.matcher(n).matches();
+    }
+
+    private static final java.util.regex.Pattern UNDERSCORED_TOKEN =
+            java.util.regex.Pattern.compile("_+[a-z0-9_]*(?:token|nonce)");
+
+    /**
+     * Whether a parameter is named for its action beyond {@link #ACTION_PARAMS}: its last word is
+     * "action" ({@code bulk_action}, Serendipity's {@code serendipity[adminAction]}).
+     */
+    static boolean namesAction(String name) {
+        List<String> w = words(name);
+        return w.size() > 1 && "action".equals(w.get(w.size() - 1));
     }
 
     /**

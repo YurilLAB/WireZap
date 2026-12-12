@@ -726,7 +726,36 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
                         + " return g.contentWindow.RTCPeerConnection; })()");
     }
 
+    @Test
+    void theBrowserKeepsWebRtcOffTheNetworkWhenThePageStillHasIt() throws Exception {
+        // The second layer alone: the page keeps its WebRTC, the browser's own setting holds.
+        BrowserSource.guardWebRtc = false;
+        try {
+            assertWebRtcSendsNothing("window.RTCPeerConnection");
+        } finally {
+            BrowserSource.guardWebRtc = true;
+        }
+    }
+
+    @Test
+    void withNeitherLayerWebRtcReachesTheLocalServer() throws Exception {
+        // What the tests above would not notice if the page never sent STUN: here it does.
+        BrowserSource.guardWebRtc = false;
+        CdpBrowser.webRtcPolicy = false;
+        try {
+            assertThat(webRtcDatagrams("window.RTCPeerConnection"), greaterThan(0));
+        } finally {
+            BrowserSource.guardWebRtc = true;
+            CdpBrowser.webRtcPolicy = true;
+        }
+    }
+
     private void assertWebRtcSendsNothing(String constructor) throws Exception {
+        assertThat(webRtcDatagrams(constructor), is(0));
+    }
+
+    /** STUN packets a page sends to a local server with the WebRTC constructor it is given. */
+    private int webRtcDatagrams(String constructor) throws Exception {
         // B2: STUN goes over UDP, past the request interception and the refusing proxy.
         try (java.net.DatagramSocket stun = new java.net.DatagramSocket(0)) {
             stun.setSoTimeout(300);
@@ -793,8 +822,145 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
             Crawler c = crawl(site, HOST + "/", withBrowser());
             Thread.sleep(1000);
             assertThat(c.getBrowserStats().get("pages"), is(1));
-            assertThat(datagrams.get(), is(0));
+            return datagrams.get();
         }
+    }
+
+    /**
+     * A step of a wizard whose proof and next step are shown only to a tab holding the step before.
+     * The proof's path is split so that no reader of the script finds it.
+     */
+    private static FixtureSite.Response step(int k) {
+        return page(
+                "Step " + k,
+                "<div id=\"x\"></div><script>if (sessionStorage.getItem('s"
+                        + (k - 1)
+                        + "')) { document.getElementById('x').innerHTML = '<a href=\"/pr' + 'oof"
+                        + k
+                        + "\">Proof</a><button onclick=\"sessionStorage.setItem(\\'s"
+                        + k
+                        + "\\', \\'1\\'); location.href = \\'/p"
+                        + (k + 1)
+                        + "\\';\">Next</button>'; }</script>");
+    }
+
+    @Test
+    void aScreenReachedThroughPageLoadsWithSessionStorageIsReached() {
+        // A wizard keeps its choice in session storage, which a page the crawl loads by itself
+        // never has: the click's page is run with the storage the click left.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Plans",
+                                                "<button onclick=\"sessionStorage.setItem('plan',"
+                                                        + " 'gold'); location.href = '/wizard';\">"
+                                                        + "Choose gold</button>"))
+                        .route(
+                                "site.test/wizard",
+                                r ->
+                                        page(
+                                                "Wizard",
+                                                "<div id=\"x\"></div><script>const p ="
+                                                        + " sessionStorage.getItem('plan'); if (p)"
+                                                        + " { document.getElementById('x')"
+                                                        + ".innerHTML = '<a href=\"/wizard/review"
+                                                        + "?plan=' + p + '\">Review</a>'; }"
+                                                        + "</script>"))
+                        .route("site.test/wizard/review", r -> page("Review", "<p>ok</p>"));
+        Crawler c = crawl(site, HOST + "/", withBrowser());
+        assertThat(arrivals(site), hasItem("GET http://site.test/wizard/review?plan=gold"));
+        assertThat(c.getBrowserStats().get("followed"), is(1));
+    }
+
+    @Test
+    void aClickSequenceIsFollowedAcrossPageLoadsUpToItsCap() {
+        // Each step adds to the session storage and shows its proof to a tab that has the
+        // storage of all the steps before: proofs up to the cap are reached, none after it.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Start",
+                                                "<button onclick=\"sessionStorage.setItem('s0',"
+                                                        + " '1'); location.href = '/p1';\">Start"
+                                                        + "</button>"));
+        for (int k = 1; k <= BrowserSource.MAX_CHAIN + 2; k++) {
+            int step = k;
+            site.route("site.test/p" + k, r -> step(step))
+                    .route("site.test/proof" + k, r -> page("Proof", "<p>ok</p>"));
+        }
+        Crawler c = crawl(site, HOST + "/", withBrowser());
+        List<String> arrivals = arrivals(site);
+        for (int k = 1; k <= BrowserSource.MAX_CHAIN; k++) {
+            assertThat(arrivals, hasItem("GET http://site.test/proof" + k));
+        }
+        assertThat(
+                arrivals,
+                not(hasItem("GET http://site.test/proof" + (BrowserSource.MAX_CHAIN + 1))));
+        assertThat(c.getBrowserStats().get("followed"), is(BrowserSource.MAX_CHAIN));
+    }
+
+    @Test
+    void aClickThatLoadsAPageWithoutSessionStorageIsNotRunAgain() {
+        // Without storage of the tab's own, the page is what the crawl gets for it by itself.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<button onclick=\"location.href = '/next';\">"
+                                                        + "Next</button>"))
+                        .route("site.test/next", r -> page("Next", "<p>ok</p>"));
+        Crawler c = crawl(site, HOST + "/", withBrowser());
+        assertThat(arrivals(site), hasItem("GET http://site.test/next"));
+        assertThat(c.getBrowserStats().get("followed"), is(0));
+    }
+
+    @Test
+    void aPageAClickWouldLoadIsFollowedOnlyIfTheCrawlMaySendIt() {
+        // Followed pages are asked of the crawl like the page's own requests: its rules hold.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Account",
+                                                "<button onclick=\"sessionStorage.setItem('x',"
+                                                        + " '1'); location.href ="
+                                                        + " '/account/delete?id=3';\">Delete my"
+                                                        + " account</button>"))
+                        .route("site.test/account/delete", r -> page("Gone", "<p>deleted</p>"));
+        Crawler c = crawl(site, HOST + "/", withBrowser());
+        assertThat(arrivals(site), not(hasItem("GET http://site.test/account/delete?id=3")));
+        assertThat(c.getBrowserStats().get("followed"), is(0));
+    }
+
+    @Test
+    void sessionStorageIsCarriedOnlyAsStringPairsWrittenHere() {
+        assertThat(
+                BrowserSource.sessionPairs("[[\"plan\",\"gold\"],[\"n\",\"\u2028\"]]"),
+                is("[[\"plan\",\"gold\"],[\"n\",\"\\u2028\"]]"));
+        // What a page's own JSON.stringify could return instead.
+        assertThat(BrowserSource.sessionPairs("[[\"a\",\"b\"]]);alert(1);//"), is((String) null));
+        assertThat(BrowserSource.sessionPairs("[[\"a\",1]]"), is((String) null));
+        assertThat(BrowserSource.sessionPairs("[[\"a\",\"b\",\"c\"]]"), is((String) null));
+        assertThat(BrowserSource.sessionPairs("{\"a\":\"b\"}"), is((String) null));
+        assertThat(BrowserSource.sessionPairs("[]"), is((String) null));
+        assertThat(
+                BrowserSource.sessionPairs(
+                        "[[\"a\",\"" + "x".repeat(BrowserSource.MAX_SESSION_CHARS) + "\"]]"),
+                is((String) null));
+        assertThat(
+                BrowserSource.seedSession("http://site.test", "[[\"a\",\"b\"]]"),
+                containsString("location.origin !== \"http://site.test\""));
     }
 
     @Test
@@ -1173,6 +1339,73 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
         assertThat(process.descendants().anyMatch(ProcessHandle::isAlive), is(false));
         assertThat(Files.exists(profile), is(false));
         browser.close();
+    }
+
+    /** Stands in for a ZAP killed while its browser runs: starts one, says which, and waits. */
+    static final class KilledZap {
+        public static void main(String[] args) throws Exception {
+            CdpBrowser browser =
+                    BrowserSource.launch(BrowserOptions.of(args[0]).withNoSandboxAllowed());
+            StringBuilder pids = new StringBuilder().append(browser.processHandle().pid());
+            browser.processHandle().descendants().forEach(ph -> pids.append(',').append(ph.pid()));
+            System.out.println("browser " + pids + " " + browser.profile());
+            System.out.flush();
+            Thread.sleep(120_000);
+        }
+    }
+
+    @Test
+    void aBrowserWhoseZapIsKilledStopsAndItsProfileGoes() throws Exception {
+        // B3: no shutdown hook runs when ZAP is killed (kill -9, the OOM killer): the browser
+        // must not run on until the next launch.
+        assumeTrue(program != null, "no Chrome, Chromium or Edge to test with");
+        assumeTrue(CdpBrowser.watcherShell() != null, "a POSIX shell");
+        Process zap =
+                new ProcessBuilder(
+                                ProcessHandle.current().info().command().orElseThrow(),
+                                "-cp",
+                                System.getProperty("java.class.path"),
+                                KilledZap.class.getName(),
+                                program)
+                        .redirectErrorStream(true)
+                        .start();
+        List<ProcessHandle> browser = new ArrayList<>();
+        Path profile = null;
+        try {
+            try (java.io.BufferedReader out =
+                    new java.io.BufferedReader(
+                            new java.io.InputStreamReader(
+                                    zap.getInputStream(),
+                                    java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = out.readLine()) != null) {
+                    if (line.startsWith("browser ")) {
+                        String[] parts = line.split(" ", 3);
+                        for (String pid : parts[1].split(",")) {
+                            ProcessHandle.of(Long.parseLong(pid)).ifPresent(browser::add);
+                        }
+                        profile = Path.of(parts[2]);
+                        break;
+                    }
+                }
+            }
+            assertThat(profile != null && Files.isDirectory(profile), is(true));
+            assertThat(browser.stream().anyMatch(ProcessHandle::isAlive), is(true));
+            // When
+            zap.destroyForcibly();
+            assertThat(zap.waitFor(10, java.util.concurrent.TimeUnit.SECONDS), is(true));
+            // Then
+            long deadline = System.nanoTime() + 20_000_000_000L;
+            while ((browser.stream().anyMatch(ProcessHandle::isAlive) || Files.exists(profile))
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(200);
+            }
+            assertThat(browser.stream().filter(ProcessHandle::isAlive).count(), is(0L));
+            assertThat(Files.exists(profile), is(false));
+        } finally {
+            zap.destroyForcibly();
+            browser.forEach(ProcessHandle::destroyForcibly);
+        }
     }
 
     @Test

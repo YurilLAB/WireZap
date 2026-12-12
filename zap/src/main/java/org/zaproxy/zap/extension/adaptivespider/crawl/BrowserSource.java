@@ -92,6 +92,34 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
      */
     static final int MAX_REPLAYS = 5;
 
+    /**
+     * Page loads a click sequence may cross: a click that loads another page of the site while the
+     * tab holds session storage is followed there, in a tab that starts with that storage, up to
+     * this many pages after the crawl's own.
+     */
+    static final int MAX_CHAIN = 3;
+
+    /** Pages followed so from one page the crawl runs in the browser. */
+    static final int MAX_FOLLOWED = 6;
+
+    /** Session storage larger than this is not carried to the next page. */
+    static final int MAX_SESSION_CHARS = 64 * 1024;
+
+    /** The tab's session storage, as a JSON array of [key, value]. */
+    static final String SESSION =
+            """
+            (() => {
+              try {
+                const r = [];
+                for (let i = 0; i < sessionStorage.length && i < 500; i++) {
+                  const k = sessionStorage.key(i);
+                  r.push([k, sessionStorage.getItem(k)]);
+                }
+                return JSON.stringify(r);
+              } catch (e) { return '[]'; }
+            })()
+            """;
+
     /** Page failures in a row after which the browser is no longer used. */
     static final int MAX_FAILURES = 3;
 
@@ -123,12 +151,14 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                     "Preflight",
                     "FedCM");
 
-    static final String HOOKS =
+    /**
+     * Takes WebRTC away from every frame: it reaches the network over UDP, past the interception
+     * and the proxy. One of two layers: the browser is also started with WebRTC kept off UDP
+     * ({@link CdpBrowser#WEBRTC_POLICY}), which a page cannot undo.
+     */
+    static final String WEBRTC_GUARD =
             """
             (() => {
-              // WebRTC reaches the network over UDP, past the interception and the proxy: the
-              // page gets none. (Chrome's --force-webrtc-ip-handling-policy switch did not stop
-              // STUN packets to a local server in a test; taking the API away does.)
               for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection',
                   'RTCDataChannel', 'RTCRtpSender', 'RTCRtpReceiver', 'RTCIceCandidate']) {
                 try {
@@ -136,6 +166,15 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                       {value: undefined, writable: false, configurable: false});
                 } catch (e) {}
               }
+            })();
+            """;
+
+    /** For tests: false leaves pages their WebRTC, to check the browser's own layer. */
+    static volatile boolean guardWebRtc = true;
+
+    static final String HOOKS =
+            """
+            (() => {
               if (window.__wzState) { return; }
               const handlers = [];
               const known = new WeakSet();
@@ -421,6 +460,9 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
     /** Controls an earlier click removed that were reached by loading the page again. */
     private int replays;
 
+    /** Pages a click loaded with session storage, run with it. */
+    private int followed;
+
     private int formSubmissions;
 
     BrowserSource(BrowserOptions options) {
@@ -585,7 +627,9 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                                 + NO_SANDBOX_OPTION
                                 + "): the pages' scripts are not isolated from this machine");
             }
-            run(new Load(page, sink));
+            Load first = new Load(page, sink, 0, null);
+            run(first);
+            follow(first, new int[] {MAX_FOLLOWED, 0});
             failures = 0;
         } catch (Halted e) {
             throw e;
@@ -692,7 +736,9 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                                     .get("sessionId"));
             crashed = false;
             call("Page.enable", Map.of());
-            call("Page.addScriptToEvaluateOnNewDocument", Map.of("source", HOOKS));
+            call(
+                    "Page.addScriptToEvaluateOnNewDocument",
+                    Map.of("source", (guardWebRtc ? WEBRTC_GUARD : "") + HOOKS));
             Map<String, Object> pattern = new LinkedHashMap<>();
             pattern.put("urlPattern", "*");
             pattern.put("requestStage", "Request");
@@ -897,6 +943,137 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
      */
     private record Pending(List<List<Integer>> rounds, int index, String label) {}
 
+    /** Where a click went: a page of the site, by GET. */
+    private record Went(String url, String text) {}
+
+    /** A page a click went to, and the session storage the tab held then (JSON). */
+    private record FollowOn(String url, String text, String session) {}
+
+    /**
+     * After a click: where it went, if anywhere, is followed later with the session storage the tab
+     * holds now. Without session storage the page there is what the crawl gets by itself.
+     */
+    private void noteFollowOns(Load l) throws IOException {
+        if (l.wentTo.isEmpty()) {
+            return;
+        }
+        List<Went> went = new ArrayList<>(l.wentTo);
+        l.wentTo.clear();
+        if (l.chain >= MAX_CHAIN || l.followOns.size() >= MAX_FOLLOWED) {
+            return;
+        }
+        String session = sessionPairs(Json.string(evaluate(SESSION)));
+        if (session == null) {
+            return;
+        }
+        for (Went w : went) {
+            boolean known =
+                    l.followOns.stream()
+                            .anyMatch(f -> f.url().equals(w.url()) && f.session().equals(session));
+            if (!known && l.followOns.size() < MAX_FOLLOWED) {
+                l.followOns.add(new FollowOn(w.url(), w.text(), session));
+            }
+        }
+    }
+
+    /**
+     * The page's session storage as JSON written here (the page's own {@code JSON.stringify} may be
+     * anything): string pairs only, or {@code null} if it holds none or too much.
+     */
+    static String sessionPairs(String json) {
+        if (json == null || json.length() > MAX_SESSION_CHARS) {
+            return null;
+        }
+        List<Object> pairs = new ArrayList<>();
+        try {
+            for (Object o : Json.array(Json.parse(json))) {
+                List<Object> pair = Json.array(o);
+                if (pair.size() != 2
+                        || !(pair.get(0) instanceof String)
+                        || !(pair.get(1) instanceof String)) {
+                    return null;
+                }
+                pairs.add(List.of(pair.get(0), pair.get(1)));
+            }
+        } catch (IllegalArgumentException | ClassCastException e) {
+            return null;
+        }
+        return pairs.isEmpty() ? null : Json.write(pairs);
+    }
+
+    /** Gives a new tab's documents of {@code origin} the session storage a click left. */
+    static String seedSession(String origin, String pairs) {
+        return "(() => { try { if (location.origin !== "
+                + Json.write(origin)
+                + ") { return; } for (const [k, v] of "
+                + pairs
+                + ") { if (sessionStorage.getItem(k) === null) { sessionStorage.setItem(k, v); } }"
+                + " } catch (e) {} })();";
+    }
+
+    /**
+     * Follows the clicks of a page that loaded another page of the site while the tab held session
+     * storage: that page is asked of the crawl like any request of the page (a read it may send,
+     * under the same rules), and runs in a new tab that starts with the storage, as it would have
+     * after the click. Its own clicks are followed so in turn, up to {@link #MAX_CHAIN} pages on.
+     *
+     * @param budget pages left to follow from the crawl's page, and whether the cap was noted.
+     */
+    private void follow(Load from, int[] budget) throws IOException {
+        for (FollowOn f : from.followOns) {
+            if (budget[0] <= 0 || identityPages >= options.maxPages() || from.sink.halted()) {
+                if (budget[1]++ > 0 || from.sink.halted()) {
+                    return;
+                }
+                from.sink.gap(
+                        "cap",
+                        from.url.getRequestUrl(),
+                        "browser: a page a click loaded with session storage not run with it"
+                                + " (cap "
+                                + MAX_FOLLOWED
+                                + " a page, or the identity's pages or time)");
+                return;
+            }
+            CanonicalUrl u;
+            try {
+                u = canonicalizer.canonicalize(f.url()).withoutRoute();
+            } catch (Canonicalizer.RejectedUrlException | RuntimeException e) {
+                continue;
+            }
+            DiscoverySource.Answer a =
+                    from.sink.request(
+                            from.url,
+                            new DiscoverySource.Request(
+                                    "GET",
+                                    f.url(),
+                                    List.of(),
+                                    new byte[0],
+                                    "document",
+                                    f.text(),
+                                    false,
+                                    null));
+            if (a == null || a.body().length > MAX_ANSWER_BYTES) {
+                continue;
+            }
+            budget[0]--;
+            identityPages++;
+            followed++;
+            closeTarget();
+            ensureTarget();
+            call(
+                    "Page.addScriptToEvaluateOnNewDocument",
+                    Map.of("source", seedSession(u.getOrigin(), f.session())));
+            Load next =
+                    new Load(
+                            new Followed(u, from.page.getIdentityName(), a),
+                            from.sink,
+                            from.chain + 1,
+                            f.session());
+            run(next);
+            follow(next, budget);
+        }
+    }
+
     /**
      * Uses the page's controls, collecting again after each one that changed the page. With {@code
      * replay}, controls a click removed before they were used are reached afterwards by loading the
@@ -961,6 +1138,7 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                         Math.min(deadline, System.currentTimeMillis() + EVENT_SETTLE_MILLIS),
                         false);
                 checkCrash();
+                noteFollowOns(l);
                 String signature = Json.string(evaluate(SIGNATURE));
                 if (signature != null && !signature.equals(l.signature)) {
                     l.signature = signature;
@@ -1032,6 +1210,8 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                             Math.min(deadline, System.currentTimeMillis() + EVENT_SETTLE_MILLIS),
                             false);
                     checkCrash();
+                    // Followed when first used.
+                    l.wentTo.clear();
                 }
                 if (!same) {
                     break;
@@ -1064,6 +1244,7 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
             eventsFired++;
             settle(l, Math.min(deadline, System.currentTimeMillis() + EVENT_SETTLE_MILLIS), false);
             checkCrash();
+            noteFollowOns(l);
             l.signature = Json.string(evaluate(SIGNATURE));
             collect(l);
         }
@@ -1257,6 +1438,9 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                         Lead.SOURCE_BROWSER,
                         l.text,
                         "navigation" + (l.confirmed ? " confirm(" : ""));
+                if (l.chain < MAX_CHAIN && l.wentTo.size() < 20 && sameOrigin(url, l.url)) {
+                    l.wentTo.add(new Went(url, l.text));
+                }
             } else {
                 l.sink.request(l.url, request(request, method, url, "navigation", l));
             }
@@ -1643,6 +1827,11 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
         return blocked;
     }
 
+    /** Pages a click loaded while the tab held session storage, run with that storage. */
+    int getFollowed() {
+        return followed;
+    }
+
     int getNavigations() {
         return navigations;
     }
@@ -1689,10 +1878,112 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
         /** Navigations the page asked for by submitting a form (URLs, without fragment). */
         final Set<String> formNavigations = new HashSet<>();
 
-        Load(Page page, Sink sink) {
+        /** Pages loaded before this one in a click sequence (0: a page of the crawl's own). */
+        final int chain;
+
+        /** The session storage the tab started with (JSON pairs), or {@code null}. */
+        final String session;
+
+        /** Where the last click went (pages of the site, by GET). */
+        final List<Went> wentTo = new ArrayList<>();
+
+        /** Pages to run after this one with the session storage a click left. */
+        final List<FollowOn> followOns = new ArrayList<>();
+
+        Load(Page page, Sink sink, int chain, String session) {
             this.page = page;
             this.sink = sink;
             this.url = page.getUrl().withoutRoute();
+            this.chain = chain;
+            this.session = session;
+        }
+    }
+
+    /** Whether a URL is of the page's origin. */
+    static boolean sameOrigin(String url, CanonicalUrl page) {
+        try {
+            java.net.URI a = new java.net.URI(url);
+            java.net.URI b = new java.net.URI(page.getRequestUrl());
+            return a.getScheme() != null
+                    && a.getScheme().equalsIgnoreCase(b.getScheme())
+                    && a.getHost() != null
+                    && a.getHost().equalsIgnoreCase(b.getHost())
+                    && port(a) == port(b);
+        } catch (java.net.URISyntaxException e) {
+            return false;
+        }
+    }
+
+    private static int port(java.net.URI u) {
+        if (u.getPort() >= 0) {
+            return u.getPort();
+        }
+        return "https".equalsIgnoreCase(u.getScheme()) ? 443 : 80;
+    }
+
+    /** A page a click went to, as the crawl answered it for the browser. */
+    private static final class Followed implements Page {
+        private final CanonicalUrl url;
+        private final String identity;
+        private final DiscoverySource.Answer answer;
+
+        Followed(CanonicalUrl url, String identity, DiscoverySource.Answer answer) {
+            this.url = url;
+            this.identity = identity;
+            this.answer = answer;
+        }
+
+        @Override
+        public CanonicalUrl getUrl() {
+            return url;
+        }
+
+        @Override
+        public int getStatus() {
+            return answer.status();
+        }
+
+        @Override
+        public String getMediaType() {
+            for (String[] h : answer.headers()) {
+                if (h.length == 2 && "content-type".equalsIgnoreCase(h[0])) {
+                    int semi = h[1].indexOf(';');
+                    return (semi < 0 ? h[1] : h[1].substring(0, semi))
+                            .trim()
+                            .toLowerCase(Locale.ROOT);
+                }
+            }
+            return "";
+        }
+
+        @Override
+        public String getBody() {
+            return new String(answer.body(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+
+        @Override
+        public HtmlPage getHtml() {
+            return null;
+        }
+
+        @Override
+        public String getIdentityName() {
+            return identity;
+        }
+
+        @Override
+        public String getTemplateKey() {
+            return "followed " + url.getDedupKey();
+        }
+
+        @Override
+        public List<String[]> getResponseHeaders() {
+            return answer.headers();
+        }
+
+        @Override
+        public byte[] getResponseBytes() {
+            return answer.body();
         }
     }
 

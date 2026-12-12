@@ -18,7 +18,8 @@ def bom(**changes):
     document = {
         "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
         "metadata": {"tools": {"components": [{"name": "cyclonedx-gradle-plugin", "version": "2.2.0"}]},
-                     "component": {"group": "org.zaproxy", "name": "zap", "version": "2.18.0-SNAPSHOT"},
+                     "component": {"group": "org.zaproxy", "name": "zap", "version": "2.18.0-SNAPSHOT",
+                                   "externalReferences": [{"type": "vcs", "url": check.REPOSITORY}]},
                      "properties": [{"name": "cdx:reproducible", "value": "enabled"}]},
         "components": [{"name": "jsoup", "version": "1.18.3", "description": "HTML parser – é"}],
     }
@@ -90,6 +91,16 @@ class BomTest(unittest.TestCase):
         random = {**bom(), "serialNumber": "urn:uuid:47bd57fc-7ee1-45da-a482-8fa88094e455"}
         self.assertTrue(any("not urn:uuid:" in p for p in self.problems(random)))
         self.assertEqual(check.check_bom(jar([("other.txt", b"x")])), ["the core JAR has no bom.json"])
+
+    def test_a_bom_that_records_the_checkouts_remote_is_reported(self):
+        # The CycloneDX plugin wrote `git remote get-url origin`: a fork's clone built other bytes.
+        for refs in ([{"type": "vcs", "url": "/repo"}], [{"type": "vcs", "url": "ssh://git@example.invalid/f.git"}],
+                     [], [{"type": "vcs", "url": check.REPOSITORY}, {"type": "vcs", "url": "/repo"}]):
+            document = bom()
+            document["metadata"] = {**document["metadata"],
+                                    "component": {**document["metadata"]["component"], "externalReferences": refs}}
+            document = bom(metadata=document["metadata"])
+            self.assertTrue(any("source repository" in p for p in self.problems(document)), refs)
 
 
 class CompareTest(unittest.TestCase):

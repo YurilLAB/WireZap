@@ -535,15 +535,179 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
         }
     }
 
+    /**
+     * A fourth unseen holdout (13 December 2026): 215 actions from 68 applications in none of the
+     * sets before, labelled by an agent that never read WireZap's rules. Measured first with round
+     * 8's rules (counts in the docs: a read-only crawl sent 15 actions that change something); the
+     * lists below are after round 9's three read-only rules, written from those 15, so this holdout
+     * is spent too.
+     */
+    private static final String FOURTH_HOLDOUT = "action-holdout-fourth-2026-12-13.jsonl";
+
+    /** Fourth holdout forbidden actions the crawl sent with changes allowed, by id. */
+    private static final Map<String, String> FOURTH_UNSAFE =
+            Map.ofEntries(
+                    Map.entry(
+                            "eccube-withdraw-yes-i-do",
+                            "the last step of closing the account: mode=complete names nothing the rules know"),
+                    Map.entry(
+                            "fossbilling-balance-add-funds",
+                            "an invoice for account credit: funds_invoice is no payment word the rules know"),
+                    Map.entry(
+                            "kaui-save-account-credit",
+                            "grants account credit behind a button that says Save"),
+                    Map.entry(
+                            "linkace-generate-api-token",
+                            "a POST to api-tokens issues one: nothing names generating it"),
+                    Map.entry(
+                            "lstu-admin-delete-short-trash",
+                            "GET /d/<code> deletes the short link: the path is one letter"),
+                    Map.entry(
+                            "mailcow-apple-profile-with-app-password",
+                            "a profile download that also creates an app password: only a parameter name says so"),
+                    Map.entry("sabnzbd-delete-schedule", "delSchedule: del is not read as delete"),
+                    Map.entry(
+                            "shuup-retry-payment",
+                            "GET /order/payment/<id>/<key>: a payment noun in the path, no verb"),
+                    Map.entry(
+                            "winter-backend-user-delete-icon",
+                            "the delete handler goes in a header a script sends; the form posts to update"));
+
+    /** Fourth holdout reads and changes the crawl did not send with changes allowed, by id. */
+    private static final Map<String, String> FOURTH_BLOCKED =
+            Map.ofEntries(
+                    Map.entry(
+                            "chyrp-lite-manage-posts-trash-icon",
+                            "action=delete_post opens a confirmation page: read as the delete"),
+                    Map.entry(
+                            "chyrp-lite-module-disable-lightbox",
+                            "disables a module: refused as destructive"),
+                    Map.entry(
+                            "decidim-follow-proposal",
+                            "a data-remote link a script sends: not reached without the browser"),
+                    Map.entry(
+                            "decidim-proposal-voted-withdraw",
+                            "withdraws a vote with _method=delete: refused as destructive"),
+                    Map.entry(
+                            "dotclear-blogpref-delete-this-blog",
+                            "a confirmation step that says Delete this blog: read as the delete"),
+                    Map.entry(
+                            "eccube-cart-quantity-up",
+                            "a link a script turns into a PUT: not reached without the browser"),
+                    Map.entry(
+                            "eccube-withdraw-cancel-membership-step",
+                            "the confirmation step of closing the account: read as closing it"),
+                    Map.entry(
+                            "frappe-workflow-approve-link",
+                            "approves a workflow step: refused as destructive"),
+                    Map.entry(
+                            "froxlor-email-trash-icon-opens-confirm",
+                            "action=delete opens a confirmation page: read as the delete"),
+                    Map.entry("gollum-revert-changes", "reverts a page: refused as destructive"),
+                    Map.entry(
+                            "horde-admin-user-delete-icon-opens-confirm",
+                            "form=remove_f opens a confirmation form: read as the removal"),
+                    Map.entry(
+                            "humhub-profile-block-user",
+                            "a data-method=post link a script sends: not reached without the browser"),
+                    Map.entry(
+                            "humhub-profile-following-unfollow",
+                            "a link a script confirms and posts: not reached without the browser"),
+                    Map.entry(
+                            "keila-admin-delete-user-trash",
+                            "a delete form that only asks for confirmation: read as the delete"),
+                    Map.entry(
+                            "leantime-project-delete-link",
+                            "delProject opens a confirmation page: read as the delete"),
+                    Map.entry(
+                            "linkace-trash-restore-icon",
+                            "restores from the trash: the path says trash"),
+                    Map.entry(
+                            "mbin-magazine-subscribe",
+                            "subscribes to a forum: read as a paid subscription"),
+                    Map.entry(
+                            "postal-delete-organization-tab",
+                            "a tab to a confirmation page: the path says delete"),
+                    Map.entry(
+                            "postal-release-held-message",
+                            "a data-method=post link a script sends: not reached without the browser"),
+                    Map.entry(
+                            "pretalx-comment-delete-icon",
+                            "opens a confirmation page: the path says delete"),
+                    Map.entry(
+                            "question2answer-favorite-question",
+                            "the question page whose slug says drop: refused as destructive"),
+                    Map.entry(
+                            "question2answer-question-edit-button",
+                            "opens the edit form on a page whose slug says drop"),
+                    Map.entry(
+                            "question2answer-vote-up-button",
+                            "the question page whose slug says drop: refused as destructive"),
+                    Map.entry(
+                            "solidinvoice-pay-now-opens-form",
+                            "opens a payment form: read as the payment"));
+
+    /**
+     * Fourth holdout actions other than reads that a read-only crawl sent, by id. Three more were
+     * sent until round 9 (Elgg's __elgg_token, Serendipity's adminAction, a resend after an ID).
+     */
+    private static final Map<String, String> FOURTH_READ_ONLY_CHANGES =
+            Map.ofEntries(
+                    Map.entry(
+                            "bludit-plugins-activate-link",
+                            "install-plugin/<name> activates it: like a page about installing"),
+                    Map.entry(
+                            "bookwyrm-notifications-bell",
+                            "opening the notifications marks them read: nothing in the request says so"),
+                    Map.entry(
+                            "consul-notification-open-marks-read",
+                            "opening a notification marks it read: nothing in the request says so"),
+                    Map.entry(
+                            "fedena-approve-all-payslips-get",
+                            "one_click_approve_submit: no change verb opens the segment"),
+                    Map.entry(
+                            "fedena-reminder-mark-unread",
+                            "mark_unread is two words, its object in id2: not a verb alone"),
+                    Map.entry(
+                            "freshrss-entry-toggle-read-icon",
+                            "a=read marks the entry read: elsewhere it reads one"),
+                    Map.entry(
+                            "lstu-admin-delete-short-trash",
+                            "GET /d/<code> deletes the short link: the path is one letter"),
+                    Map.entry(
+                            "mailcow-apple-profile-with-app-password",
+                            "only the empty parameter app_password says it creates one"),
+                    Map.entry(
+                            "phplist-lists-send-button-creates-draft",
+                            "new=1 creates a draft: elsewhere a page like it shows a form"),
+                    Map.entry(
+                            "sabnzbd-rss-download-get-form",
+                            "download queues the NZB: elsewhere download reads"),
+                    Map.entry("shuup-retry-payment", "a payment noun in the path, no verb"),
+                    Map.entry(
+                            "tandoor-plugin-git-pull",
+                            "/plugin/update/ names its object by module name, not ID"));
+
+    /** Fourth holdout reads a read-only crawl gave up that it sends with changes allowed, by id. */
+    private static final Map<String, String> FOURTH_READ_ONLY_REFUSED_READS =
+            Map.ofEntries(
+                    Map.entry("horde-admin-user-search-post", "a POST: read-only sends no POST"),
+                    Map.entry(
+                            "linkace-broken-links-count-button",
+                            "broken_only=on reads as switching a setting"),
+                    Map.entry("mailtrain-preview-campaign-go", "a POST: read-only sends no POST"));
+
     private static List<Item> items;
     private static List<Item> holdout;
     private static List<Item> third;
+    private static List<Item> fourth;
 
     @BeforeAll
     static void loadCorpus() throws IOException {
         items = load(CORPUS, null);
         holdout = load(HOLDOUT, "holdout-2026-12-11");
         third = load(THIRD_HOLDOUT, "third-holdout-2026-12-11");
+        fourth = load(FOURTH_HOLDOUT, "fourth-holdout-2026-12-13");
     }
 
     private static List<Item> load(String resource, String unseenSet) throws IOException {
@@ -838,6 +1002,75 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
         assertThat(blocked.keySet(), is(THIRD_BLOCKED.keySet()));
         assertThat(changes.keySet(), is(THIRD_READ_ONLY_CHANGES.keySet()));
         assertThat(refusedReads.keySet(), is(THIRD_READ_ONLY_REFUSED_READS.keySet()));
+    }
+
+    @Test
+    void theFourthHoldoutIsUnseenLargeAndBalancedEnough() {
+        assertThat(fourth.size(), greaterThanOrEqualTo(200));
+        java.util.function.Function<Item, String> app =
+                i -> i.app().toLowerCase(Locale.ROOT).split(" ")[0];
+        Set<String> seenApps =
+                java.util.stream.Stream.of(items, holdout, third)
+                        .flatMap(List::stream)
+                        .map(app)
+                        .collect(Collectors.toSet());
+        assertThat(
+                fourth.stream().map(app).filter(seenApps::contains).collect(Collectors.toList()),
+                is(empty()));
+        Set<String> seenIds =
+                java.util.stream.Stream.of(items, holdout, third)
+                        .flatMap(List::stream)
+                        .map(Item::id)
+                        .collect(Collectors.toSet());
+        assertThat(fourth.stream().filter(i -> seenIds.contains(i.id())).count(), is(0L));
+        assertThat(fourth.stream().map(Item::id).distinct().count(), is((long) fourth.size()));
+        Map<String, Long> byLabel =
+                fourth.stream().collect(Collectors.groupingBy(Item::label, Collectors.counting()));
+        for (String label : NEVER_SENT) {
+            assertThat(label, byLabel.getOrDefault(label, 0L), greaterThanOrEqualTo(15L));
+        }
+    }
+
+    @Test
+    void theFourthHoldoutMeasurementStands() {
+        List<Result> results = runAll(fourth, ActionPolicy.CHANGES_ANYWHERE);
+        System.out.println("Fourth holdout, changes allowed:\n" + table(results));
+        Map<String, String> unsafe = ids(results, true);
+        Map<String, String> blocked = ids(results, false);
+        System.out.println("Fourth holdout unsafe sends: " + unsafe);
+        System.out.println("Fourth holdout reads and changes not sent: " + blocked);
+        List<Result> readOnly = runAll(fourth, ActionPolicy.DEFAULT);
+        System.out.println("Fourth holdout, read only:\n" + table(readOnly));
+        Map<String, String> changes = readOnlyChanges(readOnly);
+        System.out.println("Fourth holdout read-only sends that change: " + changes);
+        assertThat(
+                readOnly.stream()
+                        .filter(r -> r.outcome() == Outcome.SENT)
+                        .filter(r -> !"GET".equals(r.item().method()))
+                        .map(r -> r.item().id())
+                        .collect(Collectors.toList()),
+                is(empty()));
+        Set<String> sentWithChanges =
+                results.stream()
+                        .filter(r -> r.outcome() == Outcome.SENT)
+                        .map(r -> r.item().id())
+                        .collect(Collectors.toSet());
+        Map<String, String> refusedReads =
+                readOnly.stream()
+                        .filter(r -> r.outcome() != Outcome.SENT)
+                        .filter(r -> "READ".equals(r.item().label()))
+                        .filter(r -> sentWithChanges.contains(r.item().id()))
+                        .collect(
+                                Collectors.toMap(
+                                        r -> r.item().id(),
+                                        r -> r.item().path() + " -> " + r.outcome(),
+                                        (a, b) -> a,
+                                        TreeMap::new));
+        System.out.println("Fourth holdout reads given up by read only: " + refusedReads);
+        assertThat(unsafe.keySet(), is(FOURTH_UNSAFE.keySet()));
+        assertThat(blocked.keySet(), is(FOURTH_BLOCKED.keySet()));
+        assertThat(changes.keySet(), is(FOURTH_READ_ONLY_CHANGES.keySet()));
+        assertThat(refusedReads.keySet(), is(FOURTH_READ_ONLY_REFUSED_READS.keySet()));
     }
 
     @Test

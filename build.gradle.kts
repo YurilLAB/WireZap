@@ -36,6 +36,18 @@ subprojects {
     }
 }
 
+// Every dependency of every project, resolved: what gradle/verification-metadata.xml is
+// written from (./gradlew --write-verification-metadata sha256 resolveAllDependencies ...).
+tasks.register("resolveAllDependencies") {
+    description = "Resolves every resolvable configuration of every project."
+    notCompatibleWithConfigurationCache("resolves the configurations of all projects")
+    doLast {
+        allprojects.forEach { p ->
+            p.configurations.filter { it.isCanBeResolved }.forEach { it.resolve() }
+        }
+    }
+}
+
 sonarqube {
     properties {
         property("sonar.projectKey", "zaproxy_zaproxy")

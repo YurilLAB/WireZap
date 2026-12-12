@@ -183,6 +183,36 @@ final class CdpBrowser implements AutoCloseable {
 
     static final String PROFILE_PREFIX = "wirezap-browser-";
 
+    /**
+     * WebRTC may use no UDP, only TCP through the browser's proxy, which refuses every connection:
+     * a layer pages cannot reach, under {@link BrowserSource#WEBRTC_GUARD}. (Chrome 159 ignores
+     * {@code --force-webrtc-ip-handling-policy}; this switch stops STUN packets to a local server.)
+     */
+    static final String WEBRTC_POLICY = "--webrtc-ip-handling-policy=disable_non_proxied_udp";
+
+    /** For tests: false starts the browser without {@link #WEBRTC_POLICY}. */
+    static volatile boolean webRtcPolicy = true;
+
+    /**
+     * Run by a POSIX shell, with the profile then the browser's command as arguments: starts the
+     * browser and, once the end of its standard input that ZAP holds closes (ZAP ended in any way,
+     * killed included, when no shutdown hook runs), stops it. When the browser ends, its profile is
+     * removed. ZAP never writes to that input.
+     */
+    static final String WATCHER =
+            "p=$1; shift; exec 3<&0; \"$@\" </dev/null 3<&- & c=$!; exec 2>/dev/null; "
+                    + "( while read -r _ <&3; do :; done; kill -TERM \"$c\"; sleep 5;"
+                    + " kill -KILL \"$c\" ) </dev/null & w=$!; exec 3<&-; "
+                    + "wait \"$c\"; kill \"$w\"; rm -rf -- \"$p\" || { sleep 1; rm -rf -- \"$p\"; }";
+
+    /** The shell that runs {@link #WATCHER}, or {@code null} (Windows: the next launch sweeps). */
+    static Path watcherShell() {
+        Path sh = Path.of("/bin/sh");
+        return !System.getProperty("os.name", "").startsWith("Windows") && Files.isExecutable(sh)
+                ? sh
+                : null;
+    }
+
     /** In a profile: the process that started its browser, as "pid start-millis". */
     static final String OWNER_FILE = "wirezap-owner";
 
@@ -341,6 +371,14 @@ final class CdpBrowser implements AutoCloseable {
             LOGGER.debug("Browser profiles left by an ended ZAP not checked: {}", e.toString());
         }
         List<String> cmd = new ArrayList<>();
+        Path shell = watcherShell();
+        if (shell != null) {
+            cmd.add(shell.toString());
+            cmd.add("-c");
+            cmd.add(WATCHER);
+            cmd.add("wirezap-browser");
+            cmd.add(profile.toAbsolutePath().toString());
+        }
         cmd.add(executable);
         cmd.add("--headless=new");
         cmd.add("--remote-debugging-port=0");
@@ -364,6 +402,9 @@ final class CdpBrowser implements AutoCloseable {
         cmd.add("--mute-audio");
         cmd.add("--disable-gpu");
         cmd.add("--dns-prefetch-disable");
+        if (webRtcPolicy) {
+            cmd.add(WEBRTC_POLICY);
+        }
         cmd.add(
                 "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication");
         cmd.add("--window-size=1280,1024");
@@ -748,6 +789,10 @@ final class CdpBrowser implements AutoCloseable {
 
     private static void deleteTree(Path dir) {
         for (int attempt = 0; attempt < 3; attempt++) {
+            if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
+                // Removed already (by the shell that ran the browser).
+                return;
+            }
             try (Stream<Path> walk = Files.walk(dir)) {
                 List<Path> paths = new ArrayList<>(walk.toList());
                 paths.sort(Comparator.reverseOrder());

@@ -658,6 +658,28 @@ class CrawlPartsUnitTest {
                 is(refused && !path.contains("?a=")));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        // Round 9: a framework's anti-CSRF value, a parameter named for its action, a resend.
+        "'/action/groups/featured?guid=356&action_type=feature&__elgg_ts=1765612800&__elgg_token=Kq2Jx7Vh9PbW', true",
+        "'/serendipity_admin.php?serendipity[adminAction]=approve&serendipity[id]=42', true",
+        "'/users/invite/01JF8Q4Z3K7M2N5P6R8S9T0V1W/resend', true",
+        "'/wp-admin/edit.php?bulk_action=trash&post=4', true",
+        "'/Account/Profile?__RequestVerificationToken=CfDJ8Kq2Jx7Vh9PbW', true",
+        "'/topics/12?__elgg_token=Kq2Jx7Vh9PbW', true",
+        // Reads: Tomcat's nonce on every link, an action parameter that views, a page about
+        // resending, jQuery's cache buster.
+        "'/manager/html/sessions?path=/shop&org.apache.catalina.filters.CSRF_NONCE=2C9F0B1A', false",
+        "'/serendipity_admin.php?serendipity[adminAction]=view', false",
+        "'/account/resend-confirmation', false",
+        "'/search?q=jQuery&_=1765612800', false"
+    })
+    void aReadOnlyCrawlRefusesGetsAFrameworkMarksAsActions(String path, boolean refused)
+            throws Exception {
+        CanonicalUrl url = canon.canonicalize("http://e.test" + path);
+        assertThat(path, RiskClassifier.readOnlyRefusal(url) != null, is(refused));
+    }
+
     @Test
     void aReadOnlyCrawlRefusesGetsThatCarryAnAntiCsrfToken() throws Exception {
         RiskClassifier readOnly =

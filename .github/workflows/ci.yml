@@ -204,7 +204,8 @@ jobs:
             --bounding-set=-all --no-new-privs /usr/bin/env -i HOME="$HOME" JAVA_HOME="$JAVA_HOME" \
             PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 tests/with_loopback_only.py \
             --inside "$(readlink /proc/self/ns/net)" /usr/bin/python3 tests/benchmark_wirezap_crawl_editions.py \
-            "${installations[0]}" "$firefox" --minutes 5 --output "$RUNNER_TEMP/wirezap-crawls.jsonl"
+            "${installations[0]}" "$firefox" --minutes 5 --keep "$RUNNER_TEMP/wirezap-crawls-kept" \
+            --output "$RUNNER_TEMP/wirezap-crawls.jsonl"
       - name: Fail on a crawl regression
         if: always()
         shell: bash
@@ -255,6 +256,14 @@ jobs:
           path: |
             ${{ runner.temp }}/wirezap-crawls.jsonl
             ${{ runner.temp }}/wirezap-crawls-adaptive.jsonl
+          if-no-files-found: warn
+      - name: Upload each crawl's capture and logs when a gate fails
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wirezap-crawls-kept
+          path: ${{ runner.temp }}/wirezap-crawls-kept/
+          retention-days: 7
           if-no-files-found: warn
 
   adaptive-pitfalls:
@@ -470,9 +479,11 @@ jobs:
         run: |
           TZ=UTC LC_ALL=C.UTF-8 SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
             ./gradlew --no-build-cache :zap:jarWithBom :zap:distLinux
-      - name: Build again in another, with another time zone, locale and umask
+      - name: Build again in another, with another remote, time zone, locale and umask
         working-directory: second
         run: |
+          # A fork's clone, by SSH: nothing about where the checkout came from may reach the build.
+          git remote set-url origin git@example.invalid:a-fork/WireZap.git
           # Group-writable files and directories, as a checkout made with umask 0002 has.
           chmod -R g+w .
           umask 0002

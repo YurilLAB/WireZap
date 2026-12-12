@@ -8,6 +8,6 @@ Use the [WireZap repository](https://github.com/YurilLAB/WireZap) for bugs and f
 
 ## Submit a change
 
-Start from the current `main` branch and open a pull request against WireZap. Explain what changed, how you tested it and which platforms you exercised. Include regression coverage for a bug when the existing suite would miss it. Java formatting is checked by Spotless. Use the repository’s Gradle wrapper to run checks. [Build and test guide](BUILDING.md)
+Start from the current `main` branch and open a pull request against WireZap. Explain what changed, how you tested it and which platforms you exercised. Include regression coverage for a bug when the existing suite would miss it. Java formatting is checked by Spotless. A change to a dependency or a plugin also updates `gradle/verification-metadata.xml`, which Gradle checks every artifact against. Use the repository’s Gradle wrapper to run checks. [Build and test guide](BUILDING.md) · [Dependency checksums](BUILDING.md#dependency-checksums)
 
 Sign off commits with `git commit -s` under the [Developer Certificate of Origin](https://developercertificate.org/). Review the repository’s [contributor licensing agreement](CLA.md) and preserve applicable source and third-party notices.
