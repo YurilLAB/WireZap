@@ -61,7 +61,7 @@ WireZap’s reproducible package checks cover the Linux preview, and each push t
        --predicate-type https://cyclonedx.org/bom
    ```
 
-   A pass means CI built the same bytes from that commit; the archive's own build environment (JDK, Gradle cache) must match closely enough to reproduce them. The attestations are public: they go to the Sigstore transparency log, which keeps them.
+   A pass means CI built the same bytes from that commit. The `reproducible-build` job shows two builds on one runner match; it does not show that other machines get the same bytes. On 12 December 2026 a rebuild of `6c61b4b` with Ubuntu's OpenJDK 17.0.21.1 instead of the job's Temurin 17.0.21 gave a different archive and core JAR, so build in the job's environment (`ubuntu-latest`, Temurin 17 from `actions/setup-java`) to check against the attestation. Without a matching build, the attestation still records which digests CI built from which commit: `gh api repos/YurilLAB/WireZap/attestations/sha256:<digest>` lists it. The attestations are public: they go to the Sigstore transparency log, which keeps them.
 7. Check the Java CI results for that commit. Download `wirezap-linux-inventory` and `wirezap-embedded-sboms` from the run’s **Artifacts** section. The Linux job checks installed add-ons, exported HTTP evidence and both packaged spiders. Record the archive filename, SHA-256 and workflow run alongside the preview. [Java CI](.github/workflows/ci.yml)
 8. Before publishing, confirm the WireZap destination, whether the attestations above are the signing you want for published files, and supported platforms. The inherited upstream publishing workflows are repository-guarded.
 
