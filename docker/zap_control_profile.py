@@ -2,11 +2,16 @@
 
 import os
 from pathlib import Path
-import pwd
 import re
 import stat
 import sys
 from zipfile import ZipFile
+
+try:
+    import pwd
+except ImportError:
+    # Windows, where the wrappers start a container: the profile is only checked inside it.
+    pwd = None
 
 
 def java_user_home():
@@ -15,10 +20,12 @@ def java_user_home():
     The images set HOME=/home/zap/ for every user, so as root (docker run --user root) HOME names the
     zap user's home while ZAP keeps its profile under /root.
     """
-    try:
-        home = pwd.getpwuid(os.geteuid()).pw_dir
-    except KeyError:
-        home = ''
+    home = ''
+    if pwd is not None:
+        try:
+            home = pwd.getpwuid(os.geteuid()).pw_dir
+        except KeyError:
+            home = ''
     return Path(home) if home and home != '/' else Path.home()
 
 
