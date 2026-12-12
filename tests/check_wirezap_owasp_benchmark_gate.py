@@ -2,13 +2,15 @@
 
     check_wirezap_owasp_benchmark_gate.py <results.jsonl> <baseline.json>
     check_wirezap_owasp_benchmark_gate.py --write <results.jsonl> <baseline.json> [--note TEXT]
+        [--known-from <earlier results.jsonl> ...]
 
 The results are rows of ``benchmark_wirezap_owasp_benchmark.py``. The baseline lists, for each section and seeding,
 the vulnerable tests every recorded run reported, the safe tests any recorded run reported, and the most false
-positives one recorded run reported. A run regresses when it misses a vulnerable test the baseline reports, does not
-complete, or a section of the baseline has no run. A safe test the baseline does not list regresses unless the run
-reports no more false positives in all than the worst recorded run: SQL injection's boolean checks report a safe case
-now and then, a different one each time, and a section that never had one allows none. Tests found or false positives gone since the baseline pass and are listed,
+positives one recorded run reported. ``--known-from`` adds the false positives of earlier recorded rounds of the same
+section and seeding (rows of other records in those files are skipped): SQL injection's boolean check reports a safe
+case now and then, among the same few, as other tests change the table under it. A run regresses when it misses a
+vulnerable test the baseline reports, reports a safe test the baseline does not list, reports more false positives
+than the most a recorded round had, does not complete, or a section of the baseline has no run. Tests found or false positives gone since the baseline pass and are listed,
 so the baseline can be raised with ``--write``.
 
 The check prints a Markdown summary, suitable for a CI job summary, and exits 1 on a regression.
@@ -36,17 +38,32 @@ def read_rows(path):
     return rows
 
 
+def _benchmark_rows(path):
+    """The Benchmark rows of a file that may hold other records as well."""
+    rows = []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        row = json.loads(line) if line.strip() else None
+        if isinstance(row, dict) and row.get("record") == RECORD and "section" in row and "seeding" in row:
+            rows.append(row)
+    return rows
+
+
 def _key(row):
     return f"{row['section']}/{row['seeding']}"
 
 
-def build_baseline(rows, note=""):
-    """Found = vulnerable tests every run reported; false positives = safe tests any run reported."""
+def build_baseline(rows, note="", known=()):
+    """Found = vulnerable tests every run reported; false positives = safe tests any run, or any known round of the
+    same section and seeding, reported."""
     runs = {}
     for row in rows:
         if row.get("status") != "measured":
             raise ValueError(f"a {_key(row)} run did not complete; record only complete runs")
         runs.setdefault(_key(row), []).append(row)
+    earlier = {}
+    for row in known:
+        if row.get("status") == "measured" and _key(row) in runs:
+            earlier.setdefault(_key(row), []).append(row)
     baseline = {"note": note, "sections": {}}
     for key, measured in sorted(runs.items()):
         found = set.intersection(*(set(run["reported_vulnerable"]) for run in measured))
@@ -55,8 +72,9 @@ def build_baseline(rows, note=""):
             "vulnerable": measured[0]["true_positives"] + measured[0]["false_negatives"],
             "found": sorted(found),
             "flaky": sorted(set.union(*(set(run["reported_vulnerable"]) for run in measured)) - found),
-            "false_positives": sorted(set().union(*(run["reported_safe"] for run in measured))),
-            "most_false_positives": max(len(run["reported_safe"]) for run in measured),
+            "false_positives": sorted(set().union(*(run["reported_safe"] for run in measured + earlier.get(key, [])))),
+            "most_false_positives": max(len(run["reported_safe"]) for run in measured + earlier.get(key, [])),
+            "known_rounds": len(earlier.get(key, [])),
             "least_score": min(run["score"] for run in measured)}
     return baseline
 
@@ -96,11 +114,11 @@ def check(rows, baseline):
                 gone = sorted(set(expected["false_positives"]) - safe)
                 if missed:
                     problems.append(f"missed {len(missed)}: " + ", ".join(missed[:20]))
-                if unexpected and len(safe) > expected.get("most_false_positives", 0):
+                if unexpected:
                     problems.append(f"new false positives {len(unexpected)}: " + ", ".join(unexpected[:20]))
-                elif unexpected:
-                    details.append(f"- {key}: a false positive the baseline does not list, within the most a recorded"
-                                   f" run had ({expected['most_false_positives']}): " + ", ".join(unexpected))
+                if len(safe) > expected.get("most_false_positives", 0):
+                    problems.append(f"{len(safe)} false positives, more than any recorded round"
+                                    f" ({expected.get('most_false_positives', 0)})")
             verdict = "regressed" if problems else "passed"
             passed &= not problems
             lines.append("| {} | {} ({}) | {} ({}) | {} ({}) | {} | {} |".format(
@@ -121,11 +139,14 @@ def main(argv=None):
     parser.add_argument("baseline", type=Path)
     parser.add_argument("--write", action="store_true", help="record the results as the baseline")
     parser.add_argument("--note", default="")
+    parser.add_argument("--known-from", type=Path, action="append", default=[],
+                        help="with --write: earlier rounds whose false positives the baseline accepts")
     args = parser.parse_args(argv)
     rows = read_rows(args.results)
     if args.write:
-        args.baseline.write_text(json.dumps(build_baseline(rows, args.note), indent=2, sort_keys=True) + "\n",
-                                 encoding="utf-8")
+        known = [row for path in args.known_from for row in _benchmark_rows(path)]
+        with args.baseline.open("w", encoding="utf-8", newline="\n") as out:
+            out.write(json.dumps(build_baseline(rows, args.note, known), indent=2, sort_keys=True) + "\n")
         return 0
     passed, lines = check(rows, json.loads(args.baseline.read_text(encoding="utf-8")))
     print("\n".join(lines))

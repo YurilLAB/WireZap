@@ -1,5 +1,5 @@
 {
-  "note": "Two lab rounds on 12 December 2026 of the package of this commit, run as the owasp-benchmark CI job does: seeded with each test's inputs, a fresh Benchmark per section with /etc/passwd read-only, loopback-only network. Rows: docs/benchmarks/owasp-benchmark-ci-baseline-2026-12-12.jsonl",
+  "note": "Two lab rounds on 12 December 2026 of the package of this commit, run as the owasp-benchmark CI job does: seeded with each test's inputs, a fresh Benchmark per section with /etc/passwd read-only, loopback-only network (rows: docs/benchmarks/owasp-benchmark-ci-baseline-2026-12-12.jsonl). False positives also from the earlier rounds of the same seeding (docs/benchmarks/owasp-benchmark-2026-12-12.jsonl).",
   "sections": {
     "cmdi/requests": {
       "false_positives": [],
@@ -124,6 +124,7 @@
         "02612",
         "02613"
       ],
+      "known_rounds": 6,
       "least_score": 0.9365,
       "most_false_positives": 0,
       "runs": 2,
@@ -159,6 +160,7 @@
         "02561",
         "02562"
       ],
+      "known_rounds": 6,
       "least_score": 0.1805,
       "most_false_positives": 0,
       "runs": 2,
@@ -167,7 +169,12 @@
     },
     "sqli/requests": {
       "false_positives": [
-        "00838"
+        "00772",
+        "00838",
+        "00938",
+        "01818",
+        "02450",
+        "02728"
       ],
       "flaky": [],
       "found": [
@@ -444,8 +451,9 @@
         "02655",
         "02656"
       ],
+      "known_rounds": 14,
       "least_score": 0.9957,
-      "most_false_positives": 1,
+      "most_false_positives": 3,
       "runs": 2,
       "tests": 504,
       "vulnerable": 272
@@ -673,6 +681,7 @@
         "02600",
         "02608"
       ],
+      "known_rounds": 6,
       "least_score": 0.8862,
       "most_false_positives": 0,
       "runs": 2,

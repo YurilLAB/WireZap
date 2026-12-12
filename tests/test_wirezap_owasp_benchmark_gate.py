@@ -35,20 +35,37 @@ class OwaspBenchmarkGateTest(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("- cmdi/requests: new false positives 1: 00008", lines)
 
-    def test_a_section_with_recorded_false_positives_allows_as_many_new_ones(self):
-        baseline = gate.build_baseline([row(found=("00001", "00002"), safe=("00009",)),
-                                        row(found=("00001", "00002"))])
-        self.assertEqual(baseline["sections"]["cmdi/requests"]["most_false_positives"], 1)
-        # Another safe case, alone: within the worst recorded run.
-        passed, lines = gate.check([row(found=("00001", "00002"), safe=("00008",))], baseline)
-        self.assertTrue(passed)
-        self.assertIn("- cmdi/requests: a false positive the baseline does not list, within the most a recorded"
-                      " run had (1): 00008", lines)
-        # Two at once: more than any recorded run.
-        self.assertFalse(gate.check([row(found=("00001", "00002"), safe=("00008", "00009"))], baseline)[0])
-        # A section that never had one allows none.
-        strict = gate.build_baseline([row(found=("00001", "00002"))])
-        self.assertFalse(gate.check([row(found=("00001", "00002"), safe=("00008",))], strict)[0])
+    def test_known_rounds_add_the_false_positives_a_run_may_report(self):
+        earlier = [row(found=("00001",), safe=("00007", "00008")), row(found=("00001",), safe=("00009",)),
+                   {"record": "detection_corpus"}, row(section="xss", safe=("00005",))]
+        baseline = gate.build_baseline([row(found=("00001", "00002"))], known=earlier[:2] + earlier[3:])
+        cmdi = baseline["sections"]["cmdi/requests"]
+        # Found stays what this package's runs found; the false positives come from every round.
+        self.assertEqual((cmdi["found"], cmdi["false_positives"], cmdi["most_false_positives"], cmdi["known_rounds"]),
+                         (["00001", "00002"], ["00007", "00008", "00009"], 2, 2))
+        self.assertNotIn("xss/requests", baseline["sections"])
+        # Known ones, up to the most a round had, pass.
+        self.assertTrue(gate.check([row(found=("00001", "00002"), safe=("00008", "00009"))], baseline)[0])
+        # Any other regresses, and so do more than any round had.
+        passed, lines = gate.check([row(found=("00001", "00002"), safe=("00006",))], baseline)
+        self.assertFalse(passed)
+        self.assertIn("- cmdi/requests: new false positives 1: 00006", lines)
+        passed, lines = gate.check([row(found=("00001", "00002"), safe=("00007", "00008", "00009"), tests=9)],
+                                   baseline)
+        self.assertFalse(passed)
+        self.assertIn("- cmdi/requests: 3 false positives, more than any recorded round (2)", lines)
+
+    def test_known_rounds_are_read_from_files_with_other_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            results, known, baseline = Path(tmp) / "rows.jsonl", Path(tmp) / "known.jsonl", Path(tmp) / "b.json"
+            results.write_text(json.dumps(row()) + "\n", encoding="utf-8")
+            known.write_text("\n".join(json.dumps(r) for r in (
+                {"record": "dvwa_detection", "alerts": 3}, row(safe=("00009",)), {"record": "owasp_benchmark"})) + "\n",
+                encoding="utf-8")
+            self.assertEqual(gate.main(["--write", str(results), str(baseline), "--known-from", str(known)]), 0)
+            self.assertEqual(json.loads(baseline.read_text())["sections"]["cmdi/requests"]["false_positives"],
+                             ["00009"])
+            self.assertNotIn(b"\r\n", baseline.read_bytes())
 
     def test_improvements_pass_and_are_listed(self):
         baseline = gate.build_baseline([row(found=("00001",), safe=("00009",))])
