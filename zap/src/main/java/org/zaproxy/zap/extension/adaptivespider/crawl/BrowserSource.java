@@ -358,7 +358,9 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
 
     private final BrowserOptions options;
     private final Launcher launcher;
-    private final Canonicalizer canonicalizer = new Canonicalizer();
+
+    /** The crawl's: whose dedup keys the crawl's pages have. */
+    private final Canonicalizer canonicalizer;
 
     private CdpBrowser browser;
     private String disabled;
@@ -392,12 +394,21 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
     private int formSubmissions;
 
     BrowserSource(BrowserOptions options) {
-        this(options, () -> launch(options.executable()));
+        this(options, new Canonicalizer());
+    }
+
+    BrowserSource(BrowserOptions options, Canonicalizer canonicalizer) {
+        this(options, () -> launch(options.executable()), canonicalizer);
     }
 
     BrowserSource(BrowserOptions options, Launcher launcher) {
+        this(options, launcher, new Canonicalizer());
+    }
+
+    BrowserSource(BrowserOptions options, Launcher launcher, Canonicalizer canonicalizer) {
         this.options = options;
         this.launcher = launcher;
+        this.canonicalizer = canonicalizer;
     }
 
     /**
@@ -1329,10 +1340,21 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
 
     /** Whether a main-frame document request is for the page being loaded. */
     private boolean isPageDocument(Load l, String url) {
+        return isSameDocument(canonicalizer, url, l.url);
+    }
+
+    /**
+     * Whether a URL is the page's: both read now by one canonicalizer, since the dedup key the page
+     * got earlier may have changed since (a name a later page proved to name content).
+     */
+    static boolean isSameDocument(Canonicalizer canonicalizer, String url, CanonicalUrl page) {
         try {
-            return canonicalizer.canonicalize(url).getDedupKey().equals(l.url.getDedupKey());
+            return canonicalizer
+                    .canonicalize(url)
+                    .getDedupKey()
+                    .equals(canonicalizer.canonicalize(page.getRequestUrl()).getDedupKey());
         } catch (Canonicalizer.RejectedUrlException | RuntimeException e) {
-            return withoutFragment(url).equals(withoutFragment(l.url.getRequestUrl()));
+            return withoutFragment(url).equals(withoutFragment(page.getRequestUrl()));
         }
     }
 

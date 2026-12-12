@@ -73,6 +73,31 @@ class CrawlPartsUnitTest {
     }
 
     @Test
+    void aRetriedLeadKeepsItsPlaceInTheFrontier() throws Exception {
+        // A request that timed out is sent again before the instances of templates already
+        // fetched, as the first time: its own template still has none.
+        Frontier frontier = new Frontier(7);
+        for (int i = 0; i < 20; i++) {
+            frontier.add(
+                    Lead.get(canon.canonicalize("http://a.test/p" + i), "link", -1, 1, "", ""),
+                    false);
+        }
+        frontier.add(
+                Lead.get(canon.canonicalize("http://a.test/report"), "link", -1, 1, "", ""), true);
+        java.util.function.Predicate<Lead> isNovel = l -> l.url.getPath().equals("/report");
+        Lead sent = frontier.poll(isNovel);
+        assertThat(sent.url.getPath(), is("/report"));
+        sent.leftBefore = true;
+        // When
+        Lead retry = sent.copyForRetry();
+        frontier.putBack(retry);
+        // Then
+        assertThat(retry.novel, is(true));
+        assertThat(retry.leftBefore, is(true));
+        assertThat(frontier.poll(isNovel), is(retry));
+    }
+
+    @Test
     void theFrontierLeavesTheLeadsOfAClosedHostWhereTheyAre() throws Exception {
         Frontier frontier = new Frontier(7);
         for (int i = 0; i < 500; i++) {
@@ -90,6 +115,54 @@ class CrawlPartsUnitTest {
         // Every host closed: nothing is taken.
         assertThat(frontier.poll(l -> true, java.util.Set.of("http://a.test")), is(nullValue()));
         assertThat(frontier.polls, is(1));
+    }
+
+    @Test
+    void aShortNumberIsKeptOnceOnePageListsTwoOfThemForItsName() throws Exception {
+        Canonicalizer c = new Canonicalizer();
+        // One URL alone: dropped, as a short session ID handed out on each visit must be.
+        assertThat(
+                c.canonicalize("http://e.test/talk?sid=12").getDedupKey(),
+                is("http://e.test/talk"));
+        // The page of one visit has one value, in all its links.
+        c.notePage("<a href=\"/a?sid=7\">a</a> <a href=\"/b?x=1&amp;sid=7\">b</a>");
+        assertThat(
+                c.canonicalize("http://e.test/talk?sid=12").getDedupKey(),
+                is("http://e.test/talk"));
+        // A listing of two talks: sid names pages.
+        c.notePage("<a href=\"/talk?sid=12\">A</a> <a href=\"/talk?x=1&amp;sid=13\">B</a>");
+        assertThat(
+                c.canonicalize("http://e.test/talk?sid=12").getDedupKey(),
+                is("http://e.test/talk?sid=12"));
+        assertThat(
+                c.canonicalize("http://e.test/talk?sid=13").getDedupKey(),
+                is("http://e.test/talk?sid=13"));
+        // Still dropped: a long token, a time in seconds, and the same number for another name.
+        assertThat(
+                c.canonicalize("http://e.test/p?sid=4f9a2c7e1b3d5a6f&a=1").getDedupKey(),
+                is("http://e.test/p?a=1"));
+        assertThat(
+                c.canonicalize("http://e.test/p?sid=1702400000&a=1").getDedupKey(),
+                is("http://e.test/p?a=1"));
+        assertThat(
+                c.canonicalize("http://e.test/p?session=12&a=1").getDedupKey(),
+                is("http://e.test/p?a=1"));
+        // A name ZAP was given as a session token stays dropped whatever a page shows.
+        Canonicalizer zap = new Canonicalizer(List.of("sid"));
+        zap.notePage("<a href=\"/talk?sid=12\">A</a> <a href=\"/talk?sid=13\">B</a>");
+        assertThat(
+                zap.canonicalize("http://e.test/talk?sid=12").getDedupKey(),
+                is("http://e.test/talk"));
+    }
+
+    @Test
+    void theBrowserTellsItsPageByTheDedupKeyItHasNow() throws Exception {
+        // The lead was keyed before a later page proved sid names pages.
+        Canonicalizer c = new Canonicalizer();
+        CanonicalUrl page = c.canonicalize("http://e.test/talk?sid=1");
+        c.notePage("<a href=\"/talk?sid=1\">A</a> <a href=\"/talk?sid=2\">B</a>");
+        assertThat(BrowserSource.isSameDocument(c, "http://e.test/talk?sid=1", page), is(true));
+        assertThat(BrowserSource.isSameDocument(c, "http://e.test/talk?sid=2", page), is(false));
     }
 
     @Test

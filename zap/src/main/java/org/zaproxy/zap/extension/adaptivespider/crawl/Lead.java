@@ -185,6 +185,10 @@ final class Lead {
         l.completion = completion;
         l.redirectHops = redirectHops;
         l.tieBreak = tieBreak;
+        // Its place in the frontier is the original's: a retry is not taken after leads of
+        // templates already fetched.
+        l.novel = novel;
+        l.leftBefore = leftBefore;
         l.heldPage = heldPage;
         l.implicated = implicated;
         l.confirm = confirm;

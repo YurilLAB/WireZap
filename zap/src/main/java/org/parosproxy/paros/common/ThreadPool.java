@@ -27,6 +27,7 @@ package org.parosproxy.paros.common;
 
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
 public class ThreadPool {
@@ -104,8 +105,31 @@ public class ThreadPool {
      * @since 2.18.0
      */
     public synchronized Thread getFreeThreadAndRun(Runnable runnable, long maxWaitMillis) {
+        return getFreeThreadAndRun(runnable, maxWaitMillis, () -> false);
+    }
+
+    /**
+     * Gets a free thread from the thread pool, as {@link #getFreeThreadAndRun(Runnable, long)},
+     * unless {@code cancelled} is {@code true} when a thread is free: then none is started.
+     *
+     * <p>The condition is read each time a thread may be free, under the pool's lock, so a task
+     * whose wait ends because another task ended (stopped) is not started if the stop said so.
+     *
+     * @param runnable the {@code Runnable} to be run in the thread
+     * @param maxWaitMillis the maximum time to wait for a free thread, in milliseconds
+     * @param cancelled whether the task must no longer be started
+     * @return the {@code Thread}, already started, with the given {@code Runnable}, or {@code null}
+     *     if cancelled, none became free in time, the pool was interrupted, or the calling thread
+     *     was interrupted while waiting (its interrupted status is then set again).
+     * @since 2.18.0
+     */
+    public synchronized Thread getFreeThreadAndRun(
+            Runnable runnable, long maxWaitMillis, BooleanSupplier cancelled) {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxWaitMillis);
         while (true) {
+            if (cancelled.getAsBoolean()) {
+                return null;
+            }
             Thread thread = getFreeThreadAndRun(runnable);
             if (thread != null || interrupted) {
                 return thread;

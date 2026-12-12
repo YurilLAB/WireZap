@@ -377,7 +377,9 @@ public class Scanner implements Runnable {
         this.hostProcesses.add(hostProcess);
         Thread thread = null;
         while (thread == null && !isStop()) {
-            thread = pool.getFreeThreadAndRun(hostProcess, 500);
+            // The flag is read again when a thread is free: the free thread is often the one of
+            // the host the stop has just ended.
+            thread = pool.getFreeThreadAndRun(hostProcess, 500, this::isStop);
         }
         if (thread != null) {
             notifyHostNewScan(hostAndPort, hostProcess);

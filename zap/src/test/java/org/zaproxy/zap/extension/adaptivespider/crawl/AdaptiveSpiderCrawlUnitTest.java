@@ -1697,6 +1697,36 @@ class AdaptiveSpiderCrawlUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void numberedPagesOfASessionLikeNameAreCrawledOnceAPageListsThem() {
+        // U2: sid names a talk; the schedule links four of them, which a session ID would not.
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/schedule")))
+                        .route(
+                                "site.test/schedule",
+                                r ->
+                                        page(
+                                                "Schedule",
+                                                links(
+                                                        "/talk?sid=1",
+                                                        "/talk?sid=2",
+                                                        "/talk?sid=3",
+                                                        "/talk?sid=4")))
+                        .route(
+                                "site.test/talk",
+                                r -> {
+                                    int sid = Integer.parseInt(r.params.get("sid"));
+                                    return page(
+                                            "Talk " + sid,
+                                            "<ul>" + "<li>slide</li>".repeat(sid * 3) + "</ul>");
+                                });
+        crawl(site, HOST + "/", config());
+        for (int sid = 1; sid <= 4; sid++) {
+            assertThat(site.count("GET http://site.test/talk?sid=" + sid), is(1L));
+        }
+    }
+
+    @Test
     void noRequestIsLeftOutOfTheSink() {
         // Every request sent is handed to the sink (Sites tree and history).
         FixtureSite site = discoverySite();

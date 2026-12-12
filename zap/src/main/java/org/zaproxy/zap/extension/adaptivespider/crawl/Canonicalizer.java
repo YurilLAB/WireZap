@@ -23,10 +23,13 @@ import java.net.IDN;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.commons.httpclient.URI;
@@ -85,11 +88,21 @@ public final class Canonicalizer {
 
     /**
      * Names that also name content (a conference session, the state of a reset link): dropped
-     * unless the value is a word (U2). A number stays dropped: a site that hands out a new short
-     * {@code sid} on every visit cannot be told from one whose {@code sid} names a page.
+     * unless the value is a word (U2), or a short number once a page proved the name names content
+     * (see {@link #notePage(String)}).
      */
     static final Set<String> CONTENT_LIKE_NAMES =
             Set.of("session", "sid", "token", "ts", "timestamp");
+
+    /** A short number: a page or record number, or a short session ID (not a time in seconds). */
+    private static final Pattern SHORT_NUMBER = Pattern.compile("[0-9]{1,8}");
+
+    /** A parameter with a short number in a URL of a page: {@code ?sid=12}, {@code &amp;sid=13}. */
+    private static final Pattern SHORT_NUMBER_PARAM =
+            Pattern.compile("(?:&amp;|[?&])([A-Za-z_]++)=([0-9]{1,8})(?![0-9A-Za-z_.-])");
+
+    /** How many such parameters of one page are read. */
+    private static final int MAX_PAGE_PARAMS = 10_000;
 
     private static final Pattern SCHEME = Pattern.compile("^([a-zA-Z][a-zA-Z0-9+.-]*):");
     private static final Pattern PATH_SESSION =
@@ -103,6 +116,9 @@ public final class Canonicalizer {
 
     /** Dropped names that are dropped only with a value that looks volatile. */
     private final Set<String> conditionalNames;
+
+    /** Conditional names a page proved to name content: their short numbers are kept. */
+    private final Set<String> contentNames = ConcurrentHashMap.newKeySet();
 
     public Canonicalizer() {
         this(Set.of());
@@ -272,7 +288,44 @@ public final class Canonicalizer {
         if (!droppedNames.contains(name)) {
             return false;
         }
-        return !conditionalNames.contains(name) || looksVolatile(value);
+        if (!conditionalNames.contains(name)) {
+            return true;
+        }
+        if (!looksVolatile(value)) {
+            return false;
+        }
+        // A short number of a name a page proved to name content is kept.
+        return !(value != null
+                && contentNames.contains(name)
+                && SHORT_NUMBER.matcher(value).matches());
+    }
+
+    /**
+     * Reads a page for proof that a name of {@link #CONTENT_LIKE_NAMES} names content: two
+     * different short numbers as its value in the URLs of one page, as in a listing that links
+     * {@code ?sid=1} and {@code ?sid=2}. A session ID handed out on each visit has one value in a
+     * page, the one of that visit, and stays dropped. From then on short numbers of the name are
+     * kept in the dedup key, on every page of the crawl; long tokens, IDs, dates and the names ZAP
+     * was given as session tokens stay dropped.
+     *
+     * @param body the page as text, {@code null} for none.
+     */
+    public void notePage(String body) {
+        if (body == null || body.isEmpty() || contentNames.containsAll(conditionalNames)) {
+            return;
+        }
+        Map<String, String> firstValues = new HashMap<>();
+        Matcher m = SHORT_NUMBER_PARAM.matcher(body);
+        for (int i = 0; i < MAX_PAGE_PARAMS && m.find(); i++) {
+            String name = m.group(1).toLowerCase(Locale.ROOT);
+            if (!conditionalNames.contains(name) || contentNames.contains(name)) {
+                continue;
+            }
+            String before = firstValues.putIfAbsent(name, m.group(2));
+            if (before != null && !before.equals(m.group(2))) {
+                contentNames.add(name);
+            }
+        }
     }
 
     /**

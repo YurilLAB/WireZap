@@ -496,6 +496,30 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void pagesASessionLikeNameTellsApartRunInTheBrowser() {
+        // U2: the schedule shows sid names talks; each talk's script asks for its own slides,
+        // and the browser loads each talk as the page it is.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r -> page("Schedule", links("/talk?sid=1", "/talk?sid=2")))
+                        .route(
+                                "site.test/talk",
+                                r ->
+                                        page(
+                                                "Talk " + r.params.get("sid"),
+                                                "<script>fetch('/api/' + 'slides-"
+                                                        + r.params.get("sid")
+                                                        + "');</script>"))
+                        .prefix("site.test/api/", r -> typed("application/json", "{}"));
+        crawl(site, HOST + "/", withBrowser());
+        List<String> arrived = arrivals(site);
+        assertThat(arrived, hasItem("GET http://site.test/api/slides-1"));
+        assertThat(arrived, hasItem("GET http://site.test/api/slides-2"));
+    }
+
+    @Test
     void pollingIsToldFromRecordsByTheNameThatChanges() {
         assertThat(
                 BrowserSource.namesIdentifyARecord(

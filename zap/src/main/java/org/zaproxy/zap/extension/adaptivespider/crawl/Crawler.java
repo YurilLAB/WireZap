@@ -630,7 +630,7 @@ public final class Crawler {
         this.sources = HttpSources.defaults();
         if (config.getBrowser() != null) {
             // Last: what the page shows without scripts is queued first, under its own source.
-            this.browserSource = new BrowserSource(config.getBrowser());
+            this.browserSource = new BrowserSource(config.getBrowser(), canonicalizer);
             this.sources.add(browserSource);
         } else {
             this.browserSource = null;
@@ -3565,6 +3565,8 @@ public final class Crawler {
                 ShapeFingerprinter.mediaType(
                         msg.getResponseHeader().getHeader(HttpHeader.CONTENT_TYPE));
         String body = body(msg);
+        // Before its links are read: a listing of ?sid=1, ?sid=2 shows sid names pages (U2).
+        canonicalizer.notePage(body);
         CanonicalUrl pageUrl = lead.url;
         return new DiscoverySource.Page() {
             @Override

@@ -138,6 +138,35 @@ class ThreadPoolUnitTest {
     }
 
     @Test
+    void shouldNotStartAWaitingTaskCancelledBeforeAThreadIsFree() throws Exception {
+        // Given: the one thread is busy; a task waits for it, to be started unless cancelled.
+        ThreadPool pool = new ThreadPool(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean cancelled = new AtomicBoolean();
+        pool.getFreeThreadAndRun(
+                () -> {
+                    // The task that ends is the one the cancel stopped, as a host the scan stopped.
+                    cancelled.set(true);
+                    awaitQuietly(release);
+                });
+        AtomicBoolean ran = new AtomicBoolean();
+        CompletableFuture<Thread> waiting =
+                CompletableFuture.supplyAsync(
+                        () ->
+                                pool.getFreeThreadAndRun(
+                                        () -> ran.set(true), 60_000, cancelled::get));
+        Thread.sleep(300);
+        // When
+        release.countDown();
+        Thread t = waiting.get(30, TimeUnit.SECONDS);
+        // Then
+        assertThat(t, is(nullValue()));
+        Thread.sleep(200);
+        assertThat(ran.get(), is(false));
+        assertThat(pool.getFreeThreadAndRun(() -> {}), is(notNullValue()));
+    }
+
+    @Test
     void shouldReturnNullIfNoThreadIsFreeInTime() throws Exception {
         // Given
         ThreadPool pool = new ThreadPool(1);

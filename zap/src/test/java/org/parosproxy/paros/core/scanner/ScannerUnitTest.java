@@ -32,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.parosproxy.paros.network.HttpMessage;
 import org.zaproxy.zap.WithConfigsTest;
 import org.zaproxy.zap.extension.ascan.ScanPolicy;
 import org.zaproxy.zap.model.StructuralNode;
@@ -220,6 +221,31 @@ class ScannerUnitTest extends WithConfigsTest {
         Map<String, HostProcess> created = new ConcurrentHashMap<>();
         List<String> started = new java.util.concurrent.CopyOnWriteArrayList<>();
         Scanner scanner = blockingScanner(created, started);
+        // Told of each host given a thread, by the thread that starts it (not the host's own).
+        List<String> announced = new java.util.concurrent.CopyOnWriteArrayList<>();
+        scanner.addScannerListener(
+                new ScannerListener() {
+                    @Override
+                    public void scannerComplete(int id) {}
+
+                    @Override
+                    public void hostNewScan(int id, String hostAndPort, HostProcess hostThread) {
+                        announced.add(hostAndPort);
+                    }
+
+                    @Override
+                    public void hostProgress(
+                            int id, String hostAndPort, String msg, int percentage) {}
+
+                    @Override
+                    public void hostComplete(int id, String hostAndPort) {}
+
+                    @Override
+                    public void alertFound(Alert alert) {}
+
+                    @Override
+                    public void notifyNewMessage(HttpMessage msg) {}
+                });
         Target target =
                 new Target(
                         List.of(
@@ -235,6 +261,8 @@ class ScannerUnitTest extends WithConfigsTest {
         // Then: no other host was started, and every host process was told to stop.
         assertThat(scan.isAlive(), is(false));
         assertThat(created.size(), is(3));
+        assertThat(announced, is(List.of("http://a.example")));
+        Thread.sleep(200);
         assertThat(started.size(), is(1));
         for (HostProcess hostProcess : created.values()) {
             org.mockito.Mockito.verify(hostProcess, org.mockito.Mockito.atLeastOnce()).stop();
