@@ -30,7 +30,11 @@ import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.UserPrincipal;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -40,6 +44,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -189,23 +194,34 @@ final class CdpBrowser implements AutoCloseable {
 
     /**
      * Removes the browser profiles in {@code dir} whose owner has ended without removing them (a
-     * killed ZAP), and stops the browser processes still using them. Only processes started with
-     * that exact {@code --user-data-dir} are stopped; a profile without an owner is left alone.
+     * killed ZAP), and stops the browser processes still using them. Only processes of this user
+     * started with that exact {@code --user-data-dir} are stopped; a profile without an owner is
+     * left alone.
      *
+     * <p>{@code dir} is usually a temporary directory other users can write to, so a profile is
+     * removed only if it is a directory (not a link to one) that {@code user} owns and no one else
+     * can write to, with a regular owner file: another user cannot then change what is under it
+     * while it is removed.
+     *
+     * @param user the user ZAP runs as (the owner of the profile it has just made).
      * @return the profiles removed.
      */
-    static int sweepStale(Path dir) {
+    static int sweepStale(Path dir, UserPrincipal user) {
         int removed = 0;
         try (java.util.stream.Stream<Path> entries = Files.list(dir)) {
             for (Path profile :
-                    entries.filter(
-                                    p ->
-                                            p.getFileName().toString().startsWith(PROFILE_PREFIX)
-                                                    && Files.isDirectory(p))
+                    entries.filter(p -> p.getFileName().toString().startsWith(PROFILE_PREFIX))
                             .collect(java.util.stream.Collectors.toList())) {
+                if (!ownPrivateDirectory(profile, user)) {
+                    continue;
+                }
+                Path ownerFile = profile.resolve(OWNER_FILE);
                 String owner;
                 try {
-                    owner = Files.readString(profile.resolve(OWNER_FILE)).trim();
+                    if (!Files.isRegularFile(ownerFile, LinkOption.NOFOLLOW_LINKS)) {
+                        continue;
+                    }
+                    owner = Files.readString(ownerFile).trim();
                 } catch (IOException e) {
                     continue;
                 }
@@ -213,8 +229,10 @@ final class CdpBrowser implements AutoCloseable {
                     continue;
                 }
                 String flag = "--user-data-dir=" + profile.toAbsolutePath();
+                java.util.Optional<String> me = ProcessHandle.current().info().user();
                 List<ProcessHandle> left =
                         ProcessHandle.allProcesses()
+                                .filter(ph -> me.isPresent() && ph.info().user().equals(me))
                                 .filter(
                                         ph ->
                                                 ph.info()
@@ -244,6 +262,27 @@ final class CdpBrowser implements AutoCloseable {
             LOGGER.debug("Browser profiles in {} not checked: {}", dir, e.toString());
         }
         return removed;
+    }
+
+    /** A directory, not a link, that {@code user} owns and no one else can write to. */
+    private static boolean ownPrivateDirectory(Path p, UserPrincipal user) {
+        try {
+            if (!Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)
+                    || !user.equals(Files.getOwner(p, LinkOption.NOFOLLOW_LINKS))) {
+                return false;
+            }
+            PosixFileAttributeView posix =
+                    Files.getFileAttributeView(
+                            p, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (posix != null) {
+                Set<PosixFilePermission> perms = posix.readAttributes().permissions();
+                return !perms.contains(PosixFilePermission.GROUP_WRITE)
+                        && !perms.contains(PosixFilePermission.OTHERS_WRITE);
+            }
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     private static boolean ownerAlive(String owner) {
@@ -285,9 +324,6 @@ final class CdpBrowser implements AutoCloseable {
      */
     static CdpBrowser launch(String executable, boolean noSandbox, long timeoutMillis)
             throws IOException {
-        // A ZAP that was killed (no shutdown hook runs then) left its browser and profile: they
-        // go now.
-        sweepStale(Path.of(System.getProperty("java.io.tmpdir")));
         ServerSocket proxy = refusingProxy();
         Path profile;
         try {
@@ -296,6 +332,13 @@ final class CdpBrowser implements AutoCloseable {
         } catch (IOException | RuntimeException e) {
             closeQuietly(proxy);
             throw e;
+        }
+        // A ZAP that was killed (no shutdown hook runs then) left its browser and profile: they
+        // go now. Only profiles of the user who owns the one just made.
+        try {
+            sweepStale(profile.getParent(), Files.getOwner(profile, LinkOption.NOFOLLOW_LINKS));
+        } catch (IOException | RuntimeException e) {
+            LOGGER.debug("Browser profiles left by an ended ZAP not checked: {}", e.toString());
         }
         List<String> cmd = new ArrayList<>();
         cmd.add(executable);

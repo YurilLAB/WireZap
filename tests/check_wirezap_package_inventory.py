@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import tarfile
+import uuid
 from pathlib import Path, PurePosixPath
 
 
@@ -32,12 +33,18 @@ def verify(archive, document, archive_sha256):
     return summary
 
 
+def inventory_serial(archive_sha256):
+    """The serial number an inventory of this archive must carry: a version 5 UUID of its SHA-256."""
+    return "urn:uuid:" + str(uuid.uuid5(uuid.NAMESPACE_URL, "urn:wirezap:linux-archive:sha256:" + archive_sha256))
+
+
 def _verify_members(filename, stream, document, archive_sha256):
     root = filename.removesuffix("_Linux.tar.gz")
     subject = document["metadata"]["component"]
     if (
         document["bomFormat"] != "CycloneDX"
         or document["specVersion"] != "1.6"
+        or document.get("serialNumber") != inventory_serial(archive_sha256)
         or subject["type"] != "application"
         or subject["name"] != "WireZap"
         or root != "ZAP_" + subject["version"]

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sys
 import tarfile
+import uuid
 import zlib
 
 from .embedded_sboms import inspect_artifact
@@ -156,11 +157,18 @@ def embedded_sboms(path):
     }
 
 
+def inventory_serial(archive_sha256):
+    """The inventory's serial number: a name-based (SHA-1, version 5) UUID of the archive's SHA-256, so
+    the same archive always gets the same one. Signing tools need one (actions/attest)."""
+    return "urn:uuid:" + str(uuid.uuid5(uuid.NAMESPACE_URL, "urn:wirezap:linux-archive:sha256:" + archive_sha256))
+
+
 def package_inventory(path):
     digest, version, files = _read_archive(path)
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
+        "serialNumber": inventory_serial(digest),
         "version": 1,
         "metadata": {
             "component": {

@@ -146,8 +146,16 @@ class PackageInventoryTests(unittest.TestCase):
         names = [f"{ROOT}/lib/{name}" for name in ("a b.jar", "Café.jar", "urn:cdx:x.jar")]
         report = self.inventory(BASE + [(name, name.encode()) for name in names])
         hex_digest = re.compile(r"[a-f0-9]{64}")
-        self.assertEqual(set(report), {"bomFormat", "specVersion", "version", "metadata", "components"})
+        self.assertEqual(set(report),
+                         {"bomFormat", "specVersion", "serialNumber", "version", "metadata", "components"})
         self.assertEqual((report["bomFormat"], report["specVersion"], report["version"]), ("CycloneDX", "1.6", 1))
+        # The schema's pattern for a serial number (RFC 4122 URN); signing tools require one.
+        self.assertRegex(report["serialNumber"],
+                         r"^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+        # Derived from the archive: the same archive, the same serial; another archive, another.
+        self.assertEqual(report["serialNumber"], self.inventory(BASE + [(name, name.encode()) for name in names])[
+            "serialNumber"])
+        self.assertNotEqual(report["serialNumber"], self.inventory(BASE)["serialNumber"])
         self.assertEqual(set(report["metadata"]), {"component"})
         subjects = [report["metadata"]["component"], *report["components"]]
         for component in subjects:
@@ -195,6 +203,9 @@ class PackageInventoryTests(unittest.TestCase):
             "wrong archive digest": edited(lambda d, rows: d["metadata"]["component"].update(
                 hashes=digest(b"other archive"))),
             "wrong specification": edited(lambda d, rows: d.update(specVersion="1.5")),
+            "no serial number": edited(lambda d, rows: d.pop("serialNumber")),
+            "another archive's serial number": edited(lambda d, rows: d.update(
+                serialNumber="urn:uuid:00000000-0000-5000-8000-000000000000")),
         }
         for label, inventory in inventories.items():
             with self.subTest(label=label), self.assertRaises((ValueError, KeyError)):

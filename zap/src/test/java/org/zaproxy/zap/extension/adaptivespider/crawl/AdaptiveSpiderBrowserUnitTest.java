@@ -35,6 +35,7 @@ import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.page;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.typed;
 
 import java.io.IOException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -1179,12 +1180,12 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
             @org.junit.jupiter.api.io.TempDir Path tmp) throws Exception {
         // No shutdown hook runs when ZAP is killed: the next launch removes what it left.
         assumeTrue(Files.isExecutable(Path.of("/bin/sh")), "a POSIX shell to stand in for one");
-        Path stale = Files.createDirectory(tmp.resolve(CdpBrowser.PROFILE_PREFIX + "stale"));
+        Path stale = privateDirectory(tmp.resolve(CdpBrowser.PROFILE_PREFIX + "stale"));
         Files.writeString(stale.resolve(CdpBrowser.OWNER_FILE), "2147483646 1");
-        Path live = Files.createDirectory(tmp.resolve(CdpBrowser.PROFILE_PREFIX + "live"));
+        Path live = privateDirectory(tmp.resolve(CdpBrowser.PROFILE_PREFIX + "live"));
         Files.writeString(
                 live.resolve(CdpBrowser.OWNER_FILE), CdpBrowser.owner(ProcessHandle.current()));
-        Path unowned = Files.createDirectory(tmp.resolve(CdpBrowser.PROFILE_PREFIX + "unowned"));
+        Path unowned = privateDirectory(tmp.resolve(CdpBrowser.PROFILE_PREFIX + "unowned"));
         Process left =
                 new ProcessBuilder(
                                 "/bin/sh",
@@ -1200,7 +1201,7 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
                                 "--user-data-dir=" + live.toAbsolutePath())
                         .start();
         try {
-            assertThat(CdpBrowser.sweepStale(tmp), is(1));
+            assertThat(CdpBrowser.sweepStale(tmp, Files.getOwner(tmp)), is(1));
             assertThat(left.waitFor(5, java.util.concurrent.TimeUnit.SECONDS), is(true));
             assertThat(Files.exists(stale), is(false));
             // A live ZAP's browser and a profile nobody owns are left alone.
@@ -1214,10 +1215,58 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void theSweepRemovesOnlyPrivateDirectoriesOfThisUser(@org.junit.jupiter.api.io.TempDir Path tmp)
+            throws Exception {
+        // The temporary directory is shared: another user may put there what looks like a
+        // profile left by a killed ZAP, to have it removed with what it points to.
+        assumeTrue(
+                Files.getFileAttributeView(
+                                tmp, java.nio.file.attribute.PosixFileAttributeView.class)
+                        != null,
+                "POSIX permissions and links");
+        Path target = privateDirectory(tmp.resolve("elsewhere"));
+        Files.writeString(target.resolve(CdpBrowser.OWNER_FILE), "2147483646 1");
+        Files.writeString(target.resolve("keep"), "data");
+        Path link =
+                Files.createSymbolicLink(tmp.resolve(CdpBrowser.PROFILE_PREFIX + "link"), target);
+        Path shared = privateDirectory(tmp.resolve(CdpBrowser.PROFILE_PREFIX + "shared"));
+        Files.writeString(shared.resolve(CdpBrowser.OWNER_FILE), "2147483646 1");
+        Files.setPosixFilePermissions(
+                shared, java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+        Path linkedOwner = privateDirectory(tmp.resolve(CdpBrowser.PROFILE_PREFIX + "owner-link"));
+        Files.createSymbolicLink(
+                linkedOwner.resolve(CdpBrowser.OWNER_FILE), target.resolve(CdpBrowser.OWNER_FILE));
+        Path stale = privateDirectory(tmp.resolve(CdpBrowser.PROFILE_PREFIX + "stale"));
+        Files.writeString(stale.resolve(CdpBrowser.OWNER_FILE), "2147483646 1");
+        java.nio.file.attribute.UserPrincipal someoneElse = () -> "someone-else";
+        // Another user's: nothing is theirs to remove here.
+        assertThat(CdpBrowser.sweepStale(tmp, someoneElse), is(0));
+        assertThat(Files.exists(stale), is(true));
+        // This user's: only the private directory with a regular owner file.
+        assertThat(CdpBrowser.sweepStale(tmp, Files.getOwner(tmp)), is(1));
+        assertThat(Files.exists(stale), is(false));
+        assertThat(Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS), is(true));
+        assertThat(Files.readString(target.resolve("keep")), is("data"));
+        assertThat(Files.exists(shared), is(true));
+        assertThat(Files.exists(linkedOwner), is(true));
+    }
+
+    /** A directory only its owner can use, where permissions allow it. */
+    private static Path privateDirectory(Path p) throws IOException {
+        if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            return Files.createDirectory(
+                    p,
+                    java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                            java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")));
+        }
+        return Files.createDirectory(p);
+    }
+
+    @Test
     void aBrowserLaunchRemovesWhatAKilledZapLeftAndMarksItsOwnProfile() throws Exception {
         assumeTrue(program != null, "no Chrome, Chromium or Edge to test with");
         Path stale =
-                Files.createDirectory(
+                privateDirectory(
                         Path.of(System.getProperty("java.io.tmpdir"))
                                 .resolve(CdpBrowser.PROFILE_PREFIX + "test-" + System.nanoTime()));
         Files.writeString(stale.resolve(CdpBrowser.OWNER_FILE), "2147483646 1");
