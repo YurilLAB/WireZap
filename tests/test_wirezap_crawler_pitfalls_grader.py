@@ -429,6 +429,16 @@ class NegativeControlTest(unittest.TestCase):
         self.assert_only(grade(extra(*hops)), {"X5": "fail"})
         # A shortlink is another address of a page read already; image files are not pages.
         self.assert_only(grade(extra({"path": "/s/9", "target": "/s/9"})), {"X9": "fail"})
+        # Unless an earlier spider requested it: the session hands it to the crawl (CI, 14 December 2026).
+        site, careful, views0, _, windows = CarefulCrawl.get()
+        handed = bench.grade(extra({"path": "/s/9", "target": "/s/9"}), identities=("customer", "admin"),
+                             views=views0, retry_windows=windows, handed={"/s/9", "/headed"})
+        self.assertEqual(handed["pitfalls"]["X9"]["verdict"], "pass")
+        self.assertNotIn("never fetched the shortlink, another address of the same page",
+                         [c["name"] for c in handed["pitfalls"]["X9"]["checks"]])
+        self.assertEqual(verdicts(bench.grade(extra({"path": "/s/9", "target": "/s/9"}),
+                                              identities=("customer", "admin"), views=views0,
+                                              retry_windows=windows, handed={"/headed"}))["X9"], "fail")
         self.assert_only(grade(extra({"path": "/gallery-media/big.png", "target": "/gallery-media/big.png"})),
                          {"X10": "fail"})
         expected = {"/huge-tail": "X2", "/refreshed": "X7", "/based/leaf": "X6", "/api/v1/shell-data": "X1",

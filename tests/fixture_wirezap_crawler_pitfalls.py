@@ -26,6 +26,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import itertools
 import json
+import math
 import random
 import re
 import secrets
@@ -1516,8 +1517,10 @@ class _Handler(BaseHTTPRequestHandler):
         now = time.monotonic()
         with state.lock:
             if now < state.blocked_until:
+                # The time left, rounded up: a client that waits as long as it is told must not come back inside
+                # the window (rounded to the nearest second, 1.25 s left read "1", CI, 14 December 2026).
                 return Response(429, _TOO_MANY, note="busy:blocked",
-                                fields=[("Retry-After", str(max(1, round(state.blocked_until - now))))])
+                                fields=[("Retry-After", str(max(1, math.ceil(state.blocked_until - now))))])
             if not counted:
                 return None
             state.busy.append(now)

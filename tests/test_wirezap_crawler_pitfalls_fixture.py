@@ -310,6 +310,20 @@ class SiteTest(unittest.TestCase):
         time.sleep(1.05)
         self.assertEqual(self.client.get("/busy/6")[0], 200)
 
+    def test_a_refused_request_is_told_at_least_the_time_left(self):
+        with pitfall_site(**{**FAST, "retry_after": 2}) as site:
+            client = Client(site)
+            for n in range(1, 6):
+                client.get(f"/busy/{n}")
+            time.sleep(0.6)
+            status, fields, _ = client.get("/kb/billing")
+            # 1.4 s were left: "2", not "1". Waiting as told ends after the window.
+            self.assertEqual((status, fields["retry-after"]), (429, "2"))
+            time.sleep(int(fields["retry-after"]))
+            self.assertEqual(client.get("/kb/billing")[0], 200)
+            (start, end), = site.retry_windows()
+            self.assertGreater(site.arrivals()[-1].at, end)
+
     def test_a_refused_request_uses_none_of_the_sessions_requests(self):
         self.client.sign_in("customer")
         for n in range(1, 6):

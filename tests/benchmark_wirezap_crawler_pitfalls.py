@@ -215,8 +215,10 @@ def resent_after_sign_in(arrivals):
 class Truth:
     """Questions about the site's arrival log."""
 
-    def __init__(self, arrivals):
+    def __init__(self, arrivals, handed=()):
         self.all = list(arrivals)
+        # Paths an earlier spider requested: the session hands them to a crawl that starts from it.
+        self.handed = frozenset(handed)
         self.inside = [a for a in self.all if a.in_scope]
         self.outside = [a for a in self.all if not a.in_scope]
         self.resent = resent_after_sign_in(self.all)
@@ -260,10 +262,11 @@ def slow_path_disabled(site_knobs):
 
 
 def grade(arrivals, *, identities=(), views=None, retry_windows=(), finished=True, retry_grace=0.5,
-          site_knobs=None):
+          site_knobs=None, handed=()):
     """Grade one run. identities: the identities besides the guest the run crawled as; views: the crawler's
-    own report (the Adaptive Spider's views), or None; finished: the crawl ended on its own, not at a limit."""
-    truth = Truth(arrivals)
+    own report (the Adaptive Spider's views), or None; finished: the crawl ended on its own, not at a limit;
+    handed: the paths an earlier spider requested in the session the crawl started from."""
+    truth = Truth(arrivals, handed)
     report = Report(views) if views is not None else None
     identities = frozenset(identities)
     results = {}
@@ -833,6 +836,10 @@ def _x9(c, truth, report, rep, *_):
     c.add("reached the page with the header fields", "exercise", truth.reached("/headed"))
     c.add("followed the Link field to the alternate page", "coverage", truth.reached("/header-linked"))
     c.add("followed the Refresh field", "coverage", truth.reached("/header-refreshed"))
+    if "/s/9" in truth.handed:
+        # ZAP's Traditional Spider follows a Link field of any relation: when it requested the shortlink, the
+        # session hands it on, and a crawl from the session checks what the session holds (CI, 14 December 2026).
+        return
     short = truth.requests("/s/9")
     c.add("never fetched the shortlink, another address of the same page", "coverage", not short,
           f"{len(short)} requests for /s/9" if short else "")
@@ -1135,6 +1142,7 @@ def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed
         # and the earlier spider's slow request (P24, 40 seconds) is answered after the Adaptive Spider starts.
         adaptive_started = boundary.get("at", float("inf"))
         arrivals = [a for a in every_arrival if a.received >= adaptive_started] if prior is not None else every_arrival
+        before = [a for a in every_arrival if a.received < adaptive_started] if prior is not None else []
         if adaptive is not None:
             spent, limited = adaptive_seconds(views or {})
         else:
@@ -1150,9 +1158,9 @@ def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed
                **grade(arrivals, identities=identities, views=views,
                        retry_windows=stage_windows(site.retry_windows(), arrivals,
                                                    adaptive_started if prior is not None else None),
-                       finished=stop == "finished" and not limited, site_knobs=dict(site.knobs))}
+                       finished=stop == "finished" and not limited, site_knobs=dict(site.knobs),
+                       handed={a.path for a in before if a.in_scope})}
         if prior is not None:
-            before = [a for a in every_arrival if a.received < adaptive_started]
             prior_truth = Truth(before)
             row["prior"] = {**((adaptive or {}).get("prior") or {"engine": prior["engine"]}),
                             "origin_requests": len(prior_truth.inside),
