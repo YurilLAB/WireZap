@@ -60,7 +60,7 @@ final class ReportReviewPdf {
         }
     }
 
-    private static final class GlyphLayoutException extends IOException {
+    static final class GlyphLayoutException extends IOException {
         private static final long serialVersionUID = 1L;
     }
 
@@ -85,6 +85,11 @@ final class ReportReviewPdf {
                 throw new IOException("Missing bundled PDF typeface.");
             }
             var font = PDType0Font.load(document, stream);
+            if (ReportStyledLayout.applies(visible)) {
+                var digest = newDigest();
+                ReportStyledLayout.render(document, font, visible, digest);
+                return new Rendered(save(document, digest.digest()), false);
+            }
             List<String> lines = wrap(visible, font);
             var digest = newDigest();
             for (int start = 0; start < lines.size(); start += ROWS) {
@@ -170,6 +175,14 @@ final class ReportReviewPdf {
     }
 
     private static List<String> wrap(String text, PDType0Font font) throws IOException {
+        return wrap(text, font, LINE_WIDTH);
+    }
+
+    /**
+     * Wraps {@code text} at spaces into rows of at most {@code lineWidth} font units (thousandths
+     * of the font size), breaking a word only where it is longer than a row.
+     */
+    static List<String> wrap(String text, PDType0Font font, float lineWidth) throws IOException {
         var widths = new HashMap<Integer, Float>();
         var lines = new ArrayList<String>();
         var row = new StringBuilder();
@@ -193,9 +206,9 @@ final class ReportReviewPdf {
                 repeat = 8 - column % 8;
                 point = ' ';
             }
-            float advance = glyphWidth(point, font, widths);
+            float advance = glyphWidth(point, font, widths, lineWidth);
             for (int n = 0; n < repeat; n++) {
-                while (width + advance > LINE_WIDTH) {
+                while (width + advance > lineWidth) {
                     int split = lastSpace == 0 ? row.length() : lastSpace;
                     appendLine(lines, row.substring(0, split));
                     row.delete(0, split);
@@ -217,7 +230,8 @@ final class ReportReviewPdf {
         return lines;
     }
 
-    private static float glyphWidth(int point, PDType0Font font, Map<Integer, Float> widths)
+    private static float glyphWidth(
+            int point, PDType0Font font, Map<Integer, Float> widths, float lineWidth)
             throws IOException {
         Float cached = widths.get(point);
         if (cached != null) {
@@ -242,7 +256,7 @@ final class ReportReviewPdf {
         } catch (IllegalArgumentException e) {
             throw new GlyphLayoutException();
         }
-        if (width <= 0 || width > LINE_WIDTH) {
+        if (width <= 0 || width > lineWidth) {
             throw new GlyphLayoutException();
         }
         widths.put(point, width);

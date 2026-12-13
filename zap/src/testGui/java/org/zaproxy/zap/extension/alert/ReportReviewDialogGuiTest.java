@@ -50,6 +50,7 @@ import javax.accessibility.AccessibleContext;
 import javax.accessibility.AccessibleRole;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
+import javax.swing.JList;
 import javax.swing.JPasswordField;
 import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
@@ -104,6 +105,93 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                                 }));
         text = review.textBox("wirezap.reportreview.text");
         robot().waitForIdle();
+    }
+
+    private void showFindings(String findings, String counts) {
+        review =
+                new DialogFixture(
+                        robot(),
+                        executeInEdt(
+                                () -> {
+                                    var dialog =
+                                            new ReportReviewDialog(
+                                                    null, counts, findings, path -> false);
+                                    dialog.setModal(false);
+                                    dialog.setVisible(true);
+                                    return dialog;
+                                }));
+        text = review.textBox("wirezap.reportreview.text");
+        robot().waitForIdle();
+    }
+
+    @SuppressWarnings("unchecked")
+    private JList<ReportReviewDialog.Listed> listed() {
+        return (JList<ReportReviewDialog.Listed>)
+                review.list("wirezap.reportreview.listed").target();
+    }
+
+    private void awaitListed(int count) {
+        Pause.pause(
+                new Condition("the review lists " + count + " likely sensitive items") {
+                    @Override
+                    public boolean test() {
+                        return executeInEdt(
+                                () ->
+                                        listed().getModel().getSize() == count
+                                                && review.target().isDisplayable());
+                    }
+                },
+                10000);
+    }
+
+    @Test
+    void likelySecretsAreListedAndRedactedTogetherInOneUndoableStep() {
+        executeInEdt(() -> review.target().dispose());
+        String source =
+                "Report\nAuthorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789\n"
+                        + "Contact bob@example.org for access.\n";
+        showReport(source);
+        awaitListed(2);
+        review.label("wirezap.reportreview.listedtitle").requireText("Likely sensitive text: 2");
+        executeInEdt(() -> listed().setSelectedIndex(1));
+        int email = source.indexOf("bob@example.org");
+        assertEquals(email, executeInEdt(() -> text.target().getSelectionStart()));
+        review.button(withText("Redact This Item")).requireEnabled();
+
+        activate(review.button(withText("Redact All Listed")));
+        findOptionPane().using(robot()).yesButton().click();
+        Pause.pause(
+                new Condition("both items are redacted") {
+                    @Override
+                    public boolean test() {
+                        String shown = executeInEdt(() -> text.target().getText());
+                        return !shown.contains("bob@example.org")
+                                && !shown.contains("abcdefghijklmnopqrstuvwxyz0123456789");
+                    }
+                },
+                5000);
+        awaitListed(0);
+        review.label("wirezap.reportreview.listedtitle")
+                .requireText("No likely sensitive text found");
+
+        activate(review.button(withText("Undo Redaction")));
+        awaitReviewedText(source);
+        awaitListed(2);
+    }
+
+    @Test
+    void aFindingsReviewStartsFromTheFindingsAndCanStartAgainFromTheCounts() {
+        executeInEdt(() -> review.target().dispose());
+        String findings = "# Security findings\n\nNothing that needs fixing was found.\n";
+        String counts = "WireZap alert summary\n\nHigh: 0\n";
+        showFindings(findings, counts);
+        text.requireText(findings);
+        review.radioButton("wirezap.reportreview.startfindings").requireSelected();
+
+        review.radioButton("wirezap.reportreview.startcounts").click();
+        awaitReviewedText(counts);
+        review.radioButton("wirezap.reportreview.startfindings").click();
+        awaitReviewedText(findings);
     }
 
     @AfterEach

@@ -26,6 +26,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -127,14 +128,21 @@ public class ExtensionAlert extends ExtensionAdaptor
             extensionHook.getHookMenu().addReportMenuItem(createRedactedSummaryItem());
             var reviewReport = new ZapMenuItem("wirezap.reportreview.menu");
             reviewReport.addActionListener(
-                    event ->
-                            new ReportReviewDialog(
-                                            getView().getMainFrame(),
-                                            Constant.isLowMemoryOptionSet()
-                                                    ? null
-                                                    : RedactedAlertSummary.from(getTreeModel())
-                                                            .text())
-                                    .setVisible(true));
+                    event -> {
+                        String counts = null;
+                        String findings = null;
+                        if (!Constant.isLowMemoryOptionSet()) {
+                            AlertTreeModel model = getTreeModel();
+                            counts = RedactedAlertSummary.from(model).text();
+                            findings = FindingsReport.from(model).text(LocalDate.now());
+                        }
+                        new ReportReviewDialog(
+                                        getView().getMainFrame(),
+                                        counts,
+                                        findings,
+                                        ReportPdfHandoff::openDraft)
+                                .setVisible(true);
+                    });
             extensionHook.getHookMenu().addReportMenuItem(reviewReport);
             extensionHook.getHookView().addStatusPanel(getAlertPanel());
 

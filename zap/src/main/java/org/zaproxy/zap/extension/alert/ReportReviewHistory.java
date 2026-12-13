@@ -129,9 +129,21 @@ final class ReportReviewHistory {
         checkOpen();
         var result = new ArrayList<String>(passages.size());
         for (Sealed passage : passages) {
-            result.add(open(passage));
+            for (String part : open(passage).split(String.valueOf(SEPARATOR), -1)) {
+                if (!part.isEmpty()) {
+                    result.add(part);
+                }
+            }
         }
         return result;
+    }
+
+    /** Separates the passages of one step that redacted several, which report text never holds. */
+    static final char SEPARATOR = '\0';
+
+    /** The passage to record for one step that redacts {@code passages} together. */
+    static String join(List<String> passages) {
+        return String.join(String.valueOf(SEPARATOR), passages);
     }
 
     /** A keyed fingerprint of {@code text}, to compare versions without keeping them. */

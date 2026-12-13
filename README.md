@@ -62,7 +62,7 @@ WireZap’s offline tools check recorded observations against the routes you exp
 
 ### Report review and sharing
 
-Open **Report > Review and Redact Report...** to review text, JSON or a WireZap recipient ZIP. Select private text, redact it, then read the preview before choosing **Save Shareable Copy...** or **Save PDF...**. **Email PDF...** prepares a draft for you to review and send. If you need to recover the original later, choose **Protect Original...** *before* editing and keep the recovery file and password separate from the recipient copy. [Report review and export](docs/desktop-walkthrough.md#open-and-redact-a-report) · [Recovery guide](docs/assessment-evidence.md#recover-a-protected-original)
+Open **Report > Review and Redact Report...** to read a plain-language findings report of the session, or to review text, JSON or a WireZap recipient ZIP. Likely secrets are listed and highlighted; redact them one at a time or all at once, then read the preview before choosing **Save Shareable Copy...** or **Save PDF...**. **Email PDF...** prepares a draft for you to review and send. If you need to recover the original later, choose **Protect Original...** *before* editing and keep the recovery file and password separate from the recipient copy. [Report review and export](docs/desktop-walkthrough.md#open-and-redact-a-report) · [Recovery guide](docs/assessment-evidence.md#recover-a-protected-original)
 
 ## Help and troubleshooting
 

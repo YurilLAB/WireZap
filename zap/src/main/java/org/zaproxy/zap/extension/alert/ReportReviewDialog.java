@@ -20,9 +20,12 @@
 package org.zaproxy.zap.extension.alert;
 
 import com.formdev.flatlaf.FlatClientProperties;
+import com.formdev.flatlaf.util.UIScale;
 import java.awt.BorderLayout;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.GridLayout;
 import java.awt.Toolkit;
@@ -43,29 +46,39 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import javax.accessibility.AccessibleContext;
 import javax.swing.BorderFactory;
+import javax.swing.ButtonGroup;
+import javax.swing.DefaultListCellRenderer;
+import javax.swing.DefaultListModel;
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JFileChooser;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
+import javax.swing.JRadioButton;
 import javax.swing.JRootPane;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
+import javax.swing.ListSelectionModel;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.Timer;
@@ -73,6 +86,8 @@ import javax.swing.UIManager;
 import javax.swing.text.BadLocationException;
 import javax.swing.text.DefaultCaret;
 import javax.swing.text.DefaultEditorKit;
+import javax.swing.text.DefaultHighlighter;
+import javax.swing.text.Highlighter;
 import javax.swing.text.PlainDocument;
 import org.jdesktop.swingx.WrapLayout;
 import org.parosproxy.paros.Constant;
@@ -108,6 +123,33 @@ final class ReportReviewDialog extends JDialog {
     private final JButton copyPdf = button("copypdf", () -> export(Export.COPY_PDF));
     private final JButton emailPdf = button("emailpdf", () -> export(Export.EMAIL_DRAFT));
     private final JButton close = button("close", this::closeReview);
+    private final JButton redactItem = button("redactitem", this::redactListedItem);
+    private final JButton redactListed = button("redactlisted", this::redactListedItems);
+    private final JRadioButton startFindings = new JRadioButton(msg("startfindings"));
+    private final JRadioButton startCounts = new JRadioButton(msg("startcounts"));
+    private final ButtonGroup startChoice = new ButtonGroup();
+
+    /** Likely sensitive text in the report as last checked, in the order it appears. */
+    private final DefaultListModel<Listed> listed = new DefaultListModel<>();
+
+    private final JList<Listed> listedView = new JList<>(listed);
+    private final JLabel listedTitle = new JLabel(" ");
+    private final List<Object> marks = new ArrayList<>();
+    private final String findingsText;
+    private final String countsText;
+
+    /** The report shown is the findings report this review started from. */
+    private boolean fromFindings;
+
+    /** The list describes the text shown. */
+    private boolean listCurrent;
+
+    private int scanGeneration;
+    private String scannedText = "";
+
+    /** Highlights and list rows shown at most, so a very long report stays responsive. */
+    static final int MAX_LISTED = 2_000;
+
     private final Predicate<Path> openDraft;
     private final Set<Path> sharedFolders = new HashSet<>();
     private final Set<Path> recoveryFolders = new HashSet<>();
@@ -163,8 +205,19 @@ final class ReportReviewDialog extends JDialog {
     }
 
     ReportReviewDialog(Window owner, String snapshot, Predicate<Path> openDraft) {
+        this(owner, snapshot, null, openDraft);
+    }
+
+    /**
+     * @param snapshot the alert counts, or {@code null}
+     * @param findings the findings report, or {@code null}; when given, the review starts from it
+     *     and can switch to the counts
+     */
+    ReportReviewDialog(Window owner, String snapshot, String findings, Predicate<Path> openDraft) {
         super(owner, msg("title"), ModalityType.DOCUMENT_MODAL);
         this.openDraft = openDraft;
+        this.findingsText = findings;
+        this.countsText = snapshot;
         setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
         addWindowListener(
                 new WindowAdapter() {
@@ -174,25 +227,42 @@ final class ReportReviewDialog extends JDialog {
                     }
                 });
 
-        var fileActions = actionRow();
+        var groups = new ArrayList<JLabel>();
+        var fileActions = actionRow("groupreport", groups);
         fileActions.add(open);
         fileActions.add(protect);
         fileActions.add(recover);
         var top = new JPanel(new BorderLayout());
         top.add(fileActions, BorderLayout.PAGE_START);
-        top.add(source, BorderLayout.PAGE_END);
+        var sourceRow = new JPanel(new BorderLayout(12, 0));
+        sourceRow.add(source, BorderLayout.CENTER);
+        if (findings != null) {
+            startChoice.add(startFindings);
+            startChoice.add(startCounts);
+            startFindings.setName("wirezap.reportreview.startfindings");
+            startCounts.setName("wirezap.reportreview.startcounts");
+            startFindings.addActionListener(event -> startFrom(true));
+            startCounts.addActionListener(event -> startFrom(false));
+            startCounts.setEnabled(snapshot != null);
+            var choices = new JPanel(new FlowLayout(FlowLayout.TRAILING, 8, 0));
+            choices.add(new JLabel(msg("startfrom")));
+            choices.add(startFindings);
+            choices.add(startCounts);
+            sourceRow.add(choices, BorderLayout.LINE_END);
+        }
+        top.add(sourceRow, BorderLayout.PAGE_END);
 
         text.setName("wirezap.reportreview.text");
         source.setLabelFor(text);
         text.addCaretListener(event -> refreshActions());
-        var editActions = actionRow();
+        var editActions = actionRow("groupredact", groups);
         find.setToolTipText(msg("findtip"));
         editActions.add(find);
         editActions.add(redact);
         editActions.add(redactAll);
         editActions.add(undo);
         editActions.add(redo);
-        var exportActions = actionRow();
+        var exportActions = actionRow("groupshare", groups);
         exportActions.add(save);
         String pdfDescription = msg("pdfformat");
         savePdf.setToolTipText(pdfDescription);
@@ -258,11 +328,19 @@ final class ReportReviewDialog extends JDialog {
         var content = new JPanel(new BorderLayout(0, 8));
         content.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
         content.add(top, BorderLayout.PAGE_START);
-        content.add(new JScrollPane(text), BorderLayout.CENTER);
+        var middle = new JPanel(new BorderLayout(10, 0));
+        middle.add(new JScrollPane(text), BorderLayout.CENTER);
+        middle.add(listedPanel(), BorderLayout.LINE_END);
+        content.add(middle, BorderLayout.CENTER);
         content.add(bottom, BorderLayout.PAGE_END);
+        alignGroups(groups);
         setContentPane(content);
         timeFocus(content);
-        if (snapshot == null) {
+        if (findings != null) {
+            fromFindings = true;
+            startFindings.setSelected(true);
+            load(findings, "findingsource");
+        } else if (snapshot == null) {
             source.setText(msg("choosefirst"));
             status.setText(msg("hint"));
             refreshActions();
@@ -301,8 +379,13 @@ final class ReportReviewDialog extends JDialog {
         dialog.setLocationRelativeTo(owner);
     }
 
-    private static JPanel actionRow() {
+    /** A row of actions that starts with the name of their group. */
+    private static JPanel actionRow(String group, List<JLabel> groups) {
         var row = new JPanel(new WrapLayout(FlowLayout.LEADING));
+        var name = new JLabel(msg(group));
+        name.setForeground(UIManager.getColor("Label.disabledForeground"));
+        groups.add(name);
+        row.add(name);
         row.addComponentListener(
                 new ComponentAdapter() {
                     @Override
@@ -361,6 +444,7 @@ final class ReportReviewDialog extends JDialog {
     /** Displays a version of the report and records whether it differs from the loaded one. */
     private void display(String value) {
         replaceText(text, value);
+        scanSensitive(value);
         // Undoing every redaction restores the original, which may then be protected.
         byte[] print = history.fingerprint(value);
         edited = !MessageDigest.isEqual(print, loadedPrint);
@@ -382,6 +466,10 @@ final class ReportReviewDialog extends JDialog {
         copyPdf.setEnabled(!busy && hasReport);
         emailPdf.setEnabled(!busy && hasReport);
         close.setEnabled(!busy);
+        redactItem.setEnabled(!busy && listCurrent && listedView.getSelectedIndex() >= 0);
+        redactListed.setEnabled(!busy && listCurrent && !listed.isEmpty());
+        startFindings.setEnabled(!busy && findingsText != null);
+        startCounts.setEnabled(!busy && countsText != null);
     }
 
     private boolean confirm(String message, String title) {
@@ -437,6 +525,8 @@ final class ReportReviewDialog extends JDialog {
                     value -> {
                         load(value, "opened");
                         imported = true;
+                        fromFindings = false;
+                        startChoice.clearSelection();
                     },
                     "readfailed");
         }
@@ -473,6 +563,10 @@ final class ReportReviewDialog extends JDialog {
     }
 
     private void redact(boolean allMatches) {
+        redact(allMatches, allMatches ? redactAll : redact);
+    }
+
+    private void redact(boolean allMatches, JComponent origin) {
         int start = text.getSelectionStart();
         int end = text.getSelectionEnd();
         if (start >= end) {
@@ -498,7 +592,7 @@ final class ReportReviewDialog extends JDialog {
                     case ALL_FORMS -> 0;
                 };
         runTask(
-                allMatches ? redactAll : redact,
+                origin,
                 () -> {
                     String after = ReportTextRedaction.redact(before, ranges);
                     return after.getBytes(StandardCharsets.UTF_8).length
@@ -681,6 +775,329 @@ final class ReportReviewDialog extends JDialog {
         }
     }
 
+    /** Starts the review again from the findings report or from the alert counts. */
+    private void startFrom(boolean findings) {
+        if (busy || (findings == fromFindings && hasReport && !imported)) {
+            return;
+        }
+        if (dirty && !confirm("discard", "starttitle")) {
+            if (fromFindings) {
+                startFindings.setSelected(true);
+            } else if (!imported) {
+                startCounts.setSelected(true);
+            } else {
+                startChoice.clearSelection();
+            }
+            return;
+        }
+        clearAnnouncement();
+        load(findings ? findingsText : countsText, findings ? "findingsource" : "snapshot");
+        imported = false;
+        fromFindings = findings;
+        returnFocus(findings ? startFindings : startCounts);
+    }
+
+    /** One likely secret, with what the list shows of it. */
+    record Listed(int start, int end, ReportSensitiveText.Kind kind, int line, String preview) {}
+
+    private JComponent listedPanel() {
+        listedView.setName("wirezap.reportreview.listed");
+        listedView.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        listedView.setVisibleRowCount(12);
+        listedView.setCellRenderer(new ListedRenderer());
+        listedView.getAccessibleContext().setAccessibleName(msg("listedname"));
+        listedView.addListSelectionListener(
+                event -> {
+                    if (!event.getValueIsAdjusting()) {
+                        showListed();
+                    }
+                });
+        listedTitle.setName("wirezap.reportreview.listedtitle");
+        listedTitle.setLabelFor(listedView);
+        var buttons = new JPanel(new GridLayout(0, 1, 0, 4));
+        buttons.add(redactItem);
+        buttons.add(redactListed);
+        var legend = new StatusArea();
+        legend.setText(msg("legend"));
+        var lower = new JPanel(new BorderLayout(0, 6));
+        lower.add(buttons, BorderLayout.PAGE_START);
+        lower.add(legend, BorderLayout.CENTER);
+        var scroll =
+                new JScrollPane(
+                        listedView,
+                        JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
+                        JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        scroll.setPreferredSize(new Dimension(UIScale.scale(250), UIScale.scale(120)));
+        var panel = new JPanel(new BorderLayout(0, 6));
+        panel.add(listedTitle, BorderLayout.PAGE_START);
+        panel.add(scroll, BorderLayout.CENTER);
+        panel.add(lower, BorderLayout.PAGE_END);
+        return panel;
+    }
+
+    /** Gives the group names one width, so the actions of each row start in the same place. */
+    private static void alignGroups(List<JLabel> groups) {
+        int width = 0;
+        for (JLabel group : groups) {
+            width = Math.max(width, group.getPreferredSize().width);
+        }
+        for (JLabel group : groups) {
+            var size = group.getPreferredSize();
+            group.setPreferredSize(new Dimension(width + UIScale.scale(8), size.height));
+        }
+    }
+
+    /** Checks the text shown for likely secrets in the background, then lists and marks them. */
+    private void scanSensitive(String shown) {
+        int generation = ++scanGeneration;
+        listCurrent = false;
+        clearMarks();
+        listed.clear();
+        if (shown.isEmpty() || history.isClosed()) {
+            scannedText = "";
+            listedTitle.setText(" ");
+            return;
+        }
+        listedTitle.setText(msg("listedscanning"));
+        var passages = List.copyOf(new LinkedHashSet<>(history.passages()));
+        new SwingWorker<List<Listed>, Void>() {
+            @Override
+            protected List<Listed> doInBackground() {
+                return listedIn(shown, ReportSensitiveText.find(shown, passages));
+            }
+
+            @Override
+            protected void done() {
+                if (generation != scanGeneration || !isDisplayable()) {
+                    return;
+                }
+                try {
+                    showScan(shown, get());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException e) {
+                    listedTitle.setText(msg("listedfailed"));
+                }
+            }
+        }.execute();
+    }
+
+    static List<Listed> listedIn(String shown, List<ReportSensitiveText.Finding> findings) {
+        var sorted = new ArrayList<>(findings);
+        sorted.sort(
+                Comparator.comparingInt(ReportSensitiveText.Finding::start)
+                        .thenComparingInt(ReportSensitiveText.Finding::end));
+        var result = new ArrayList<Listed>();
+        int line = 1;
+        int at = 0;
+        for (var finding : sorted) {
+            if (result.size() >= MAX_LISTED) {
+                break;
+            }
+            for (; at < finding.start(); at++) {
+                if (shown.charAt(at) == '\n') {
+                    line++;
+                }
+            }
+            result.add(
+                    new Listed(
+                            finding.start(),
+                            finding.end(),
+                            finding.kind(),
+                            line,
+                            preview(shown.substring(finding.start(), finding.end()))));
+        }
+        return result;
+    }
+
+    /** At most about 32 characters of a passage, on one line. */
+    static String preview(String passage) {
+        String line = passage.replaceAll("\\s+", " ").strip();
+        if (line.codePointCount(0, line.length()) <= 32) {
+            return line;
+        }
+        return line.substring(0, line.offsetByCodePoints(0, 31)) + "\u2026";
+    }
+
+    private void showScan(String shown, List<Listed> found) {
+        scannedText = shown;
+        listCurrent = true;
+        listed.addAll(found);
+        listedTitle.setText(
+                found.isEmpty()
+                        ? msg("listednone")
+                        : Constant.messages.getString(
+                                "wirezap.reportreview.listedcount", found.size()));
+        mark(shown, found);
+        refreshActions();
+    }
+
+    private void clearMarks() {
+        var highlighter = text.getHighlighter();
+        for (Object tag : marks) {
+            highlighter.removeHighlight(tag);
+        }
+        marks.clear();
+    }
+
+    /** Shades what is already redacted and highlights what looks sensitive. */
+    private void mark(String shown, List<Listed> found) {
+        clearMarks();
+        var highlighter = text.getHighlighter();
+        Color ink = text.getForeground();
+        Highlighter.HighlightPainter redacted =
+                new DefaultHighlighter.DefaultHighlightPainter(
+                        new Color(ink.getRed(), ink.getGreen(), ink.getBlue(), 56));
+        Highlighter.HighlightPainter sensitive =
+                new DefaultHighlighter.DefaultHighlightPainter(new Color(232, 163, 23, 96));
+        String marker = ReportTextRedaction.MARKER;
+        try {
+            for (int at = shown.indexOf(marker);
+                    at >= 0 && marks.size() < MAX_LISTED;
+                    at = shown.indexOf(marker, at + marker.length())) {
+                marks.add(highlighter.addHighlight(at, at + marker.length(), redacted));
+            }
+            for (Listed item : found) {
+                marks.add(highlighter.addHighlight(item.start(), item.end(), sensitive));
+            }
+        } catch (BadLocationException e) {
+            // The text changed since the check; the next check marks it again.
+            clearMarks();
+        }
+    }
+
+    /** Selects the listed item in the text, so it can be read and redacted. */
+    private void showListed() {
+        int index = listedView.getSelectedIndex();
+        if (index >= 0 && listCurrent && !busy) {
+            Listed item = listed.get(index);
+            text.select(item.start(), item.end());
+            reveal(item.start(), item.end());
+            status.setText(
+                    Constant.messages.getString(
+                            "wirezap.reportreview.listedshown",
+                            index + 1,
+                            listed.size(),
+                            item.line(),
+                            msg("kind." + item.kind().key())));
+            if (listedView.isFocusOwner()) {
+                announce(listedView, status.getText());
+            }
+        }
+        refreshActions();
+    }
+
+    /** Redacts the listed item that is selected, with the usual confirmation. */
+    private void redactListedItem() {
+        int index = listedView.getSelectedIndex();
+        if (busy || index < 0 || !listCurrent) {
+            return;
+        }
+        Listed item = listed.get(index);
+        text.select(item.start(), item.end());
+        redact(false, redactItem);
+    }
+
+    /** Redacts every listed item in one step, after showing what kinds they are. */
+    private void redactListedItems() {
+        if (busy || !listCurrent || listed.isEmpty()) {
+            return;
+        }
+        clearAnnouncement();
+        String before = scannedText;
+        var items = Collections.list(listed.elements());
+        var kinds = new TreeMap<String, Integer>();
+        for (Listed item : items) {
+            kinds.merge(msg("kind." + item.kind().key()), 1, Integer::sum);
+        }
+        var breakdown = new StringBuilder();
+        for (var kind : kinds.entrySet()) {
+            breakdown.append(
+                    Constant.messages.getString(
+                            "wirezap.reportreview.listedkind", kind.getKey(), kind.getValue()));
+            breakdown.append('\n');
+        }
+        if (!confirmWithCounts(
+                Constant.messages.getString(
+                        "wirezap.reportreview.confirmlisted",
+                        items.size(),
+                        breakdown.toString().stripTrailing()),
+                msg("redactlisted"))) {
+            return;
+        }
+        int[] ranges = new int[items.size() * 2];
+        var passages = new LinkedHashSet<String>();
+        for (int i = 0; i < items.size(); i++) {
+            ranges[2 * i] = items.get(i).start();
+            ranges[2 * i + 1] = items.get(i).end();
+            passages.add(before.substring(items.get(i).start(), items.get(i).end()));
+        }
+        int first = items.get(0).start();
+        int firstEnd = items.get(0).end();
+        runTask(
+                redactListed,
+                () -> {
+                    String after = ReportTextRedaction.redact(before, ranges);
+                    return after.getBytes(StandardCharsets.UTF_8).length
+                                    > ReportReviewFiles.MAX_TEXT_BYTES
+                            ? null
+                            : after;
+                },
+                after -> {
+                    if (after == null) {
+                        status.setText(msg("toolarge"));
+                        return;
+                    }
+                    history.record(
+                            before,
+                            first,
+                            firstEnd,
+                            ReportReviewHistory.join(List.copyOf(passages)));
+                    display(after);
+                    text.setCaretPosition(Math.min(first, after.length()));
+                    status.setText(
+                            Constant.messages.getString(
+                                    "wirezap.reportreview.removedlisted", items.size()));
+                    refreshActions();
+                },
+                "editfailed");
+    }
+
+    /** Shows a listed item as its kind, line and the start of its text. */
+    private static final class ListedRenderer extends DefaultListCellRenderer {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public Component getListCellRendererComponent(
+                JList<?> list, Object value, int index, boolean selected, boolean focused) {
+            if (!(value instanceof Listed item)) {
+                return super.getListCellRendererComponent(list, value, index, selected, focused);
+            }
+            String where =
+                    Constant.messages.getString(
+                            "wirezap.reportreview.listeditem",
+                            msg("kind." + item.kind().key()),
+                            item.line());
+            // Two lines: what and where, then the start of the text itself.
+            String shown =
+                    "<html><b>" + html(where) + "</b><br>" + html(item.preview()) + "</html>";
+            var label =
+                    (JLabel)
+                            super.getListCellRendererComponent(
+                                    list, shown, index, selected, focused);
+            label.setBorder(BorderFactory.createEmptyBorder(3, 6, 3, 6));
+            label.getAccessibleContext().setAccessibleName(where + ": " + item.preview());
+            return label;
+        }
+
+        private static String html(String value) {
+            return value.replace("&", "&amp;")
+                    .replace("<", "&lt;")
+                    .replace(">", "&gt;")
+                    .replace("\"", "&quot;");
+        }
+    }
+
     private enum Export {
         TEXT,
         PDF,
@@ -690,6 +1107,9 @@ final class ReportReviewDialog extends JDialog {
 
     private void export(Export format) {
         if (imported && !edited && !confirm("unmarked", "sharetitle")) {
+            return;
+        }
+        if (fromFindings && !edited && !confirm("findingsunmarked", "sharetitle")) {
             return;
         }
         Path directory = choose("sharedir", true);

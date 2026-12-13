@@ -64,6 +64,78 @@ class ReportReviewPdfUnitTest {
         }
     }
 
+    private static final String STYLED =
+            "# Security findings for shop.example\n\nFound by WireZap.\n\n## At a glance\n\n"
+                    + "- High risk: 1 issue in 3 places\n\n## Findings\n\n"
+                    + "### High risk: SQL Injection\n\nMedium confidence.\n\n"
+                    + "#### Evidence\n    token [REDACTED] here\n";
+
+    @Test
+    void shouldLayOutAMarkedReportWithEveryCharacterButItsMarks() throws IOException {
+        var rendered = ReportReviewPdf.renderWithLayout(STYLED);
+        assertFalse(rendered.imageOnly());
+        byte[] pdf = rendered.bytes();
+        assertArrayEquals(pdf, ReportReviewPdf.render(STYLED));
+        try (var document = Loader.loadPDF(pdf)) {
+            assertEquals(1, document.getNumberOfPages());
+            String text = new PDFTextStripper().getText(document);
+            // The marks go; a risk level becomes a tag before the finding's name.
+            String expected =
+                    STYLED.replace("### High risk: ", "High risk ")
+                            .replaceAll("(?m)^(#{1,4} |- |    )", "");
+            assertEquals(expected.replaceAll("\\s", ""), text.replaceAll("\\s", ""));
+            assertTrue(text.contains("[REDACTED]"));
+            assertNull(document.getDocument().getTrailer().getItem(COSName.INFO));
+            var catalog = document.getDocumentCatalog();
+            assertNull(catalog.getMetadata());
+            assertNull(catalog.getNames());
+            assertNull(catalog.getAcroForm());
+            assertNull(catalog.getOpenAction());
+            var page = document.getPage(0);
+            assertTrue(page.getAnnotations().isEmpty());
+            for (var name : page.getResources().getFontNames()) {
+                assertTrue(page.getResources().getFont(name).isEmbedded());
+            }
+        }
+    }
+
+    @Test
+    void shouldPaginateAMarkedReportAndKeepEveryCharacterButItsMarks() throws IOException {
+        var report = new StringBuilder("# Findings\n\n");
+        for (int i = 0; i < 120; i++) {
+            report.append("### Low risk: Finding ")
+                    .append(i)
+                    .append("\n\n#### What it is\n")
+                    .append("Words that wrap across the page. ".repeat(12))
+                    .append("\n- GET https://example.org/")
+                    .append("p".repeat(160))
+                    .append("\n\n");
+        }
+        String visible = report.toString();
+        try (var document = Loader.loadPDF(ReportReviewPdf.render(visible))) {
+            assertTrue(document.getNumberOfPages() > 10);
+            String expected =
+                    visible.replace("### Low risk: ", "Low risk ")
+                            .replaceAll("(?m)^(#{1,4} |- |    )", "");
+            assertEquals(
+                    expected.replaceAll("\\s", ""),
+                    new PDFTextStripper().getText(document).replaceAll("\\s", ""));
+        }
+    }
+
+    @Test
+    void shouldKeepThePlainLayoutForTextWithoutATitleMark() throws IOException {
+        String plain = STYLED.substring(2);
+        try (var document = Loader.loadPDF(ReportReviewPdf.render(plain))) {
+            var stripper = new PDFTextStripper();
+            stripper.setLineSeparator("\n");
+            assertTrue(stripper.getText(document).contains("### High risk: SQL Injection"));
+        }
+        assertTrue(
+                ReportReviewPdf.renderWithLayout("# Report\n\u05e2\u05d1\u05e8\u05d9\u05ea")
+                        .imageOnly());
+    }
+
     @Test
     void shouldPublishIdenticalBytesForEquivalentLayouts() throws IOException {
         assertArrayEquals(

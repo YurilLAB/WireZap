@@ -32,6 +32,18 @@ import org.junit.jupiter.api.Test;
 /** Unit tests for {@link ReportReviewHistory}. */
 class ReportReviewHistoryUnitTest {
 
+    @Test
+    void oneStepCanRedactSeveralPassagesThatUndoAndRedoTogether() {
+        var history = new ReportReviewHistory(1 << 20);
+        history.record("alpha and beta", 0, 5, ReportReviewHistory.join(List.of("alpha", "beta")));
+        assertEquals(List.of("alpha", "beta"), history.passages());
+        history.undo("[REDACTED] and [REDACTED]");
+        assertEquals(List.of(), history.passages());
+        history.redo("alpha and beta");
+        assertEquals(List.of("alpha", "beta"), history.passages());
+        history.close();
+    }
+
     private static final String SECRET = "Private-🔒-王-token";
     private static final String ORIGINAL = "Owner: " + SECRET + "\nBackup: " + SECRET + "\n";
     private static final String FIRST = "Owner: [REDACTED]\nBackup: " + SECRET + "\n";

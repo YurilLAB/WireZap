@@ -25,7 +25,7 @@ import java.util.BitSet;
 /** Removes selected UTF-16 ranges without leaving partial graphemes in the resulting text. */
 final class ReportTextRedaction {
 
-    private static final String MARKER = "[REDACTED]";
+    static final String MARKER = "[REDACTED]";
 
     private ReportTextRedaction() {}
 
