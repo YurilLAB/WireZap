@@ -1,5 +1,5 @@
 {
-  "note": "Two runs of each edition with the Adaptive Spider and seed 7 on 11 December 2026 in a WSL Docker lab: Linux package built from the working tree of its commit, 5-minute budget, loopback only, run by the crawl-editions CI step as written. The spider drives no browser (browser none).",
+  "note": "Two runs of each edition with the Adaptive Spider and seed 7 on 11 December 2026 in a WSL Docker lab: Linux package built from the working tree of its commit, 5-minute budget, loopback only, run by the crawl-editions CI step as written. The spider drives no browser (browser none). Plus two runs of the maze edition with seed 7 on 13 December 2026 in a WSL Docker lab: Linux package built from the working tree of 19a3e2d with the maze edition, no browser, 5-minute budget, loopback only.",
   "browser": "none",
   "runs": {
     "classic/spiderAdaptive/anonymous": {
@@ -129,6 +129,83 @@
         "lockouts": 0,
         "not_found_count": 9,
         "elapsed_seconds": 10
+      }
+    },
+    "maze/spiderAdaptive/anonymous": {
+      "runs": 2,
+      "eligible": 37,
+      "settings": {
+        "minutes": 5,
+        "config": []
+      },
+      "time_limited_runs": 0,
+      "least_reached": 30,
+      "least_documents": 0,
+      "reached": [
+        "accessibility",
+        "arrival-guide",
+        "collection-stories",
+        "collections",
+        "directions",
+        "exhibition-list",
+        "exhibitions",
+        "explorer",
+        "explorer-ships",
+        "feedback",
+        "figurehead",
+        "gallery-talk",
+        "garden",
+        "home",
+        "late-opening",
+        "learning",
+        "pilot-log",
+        "print-workshop",
+        "quiet-hours",
+        "river-signals",
+        "teachers-pack",
+        "ticket-confirm",
+        "ticket-day",
+        "tickets",
+        "tide-block",
+        "tide-tables",
+        "visit",
+        "volunteer",
+        "what-to-bring",
+        "whats-on"
+      ],
+      "flaky": [],
+      "documents": [],
+      "never_reached": [
+        "floor-plan",
+        "hall-large",
+        "hall-small",
+        "large-print",
+        "late-tickets",
+        "print-styles",
+        "watermark"
+      ],
+      "control_hits": [],
+      "not_found": [
+        "collection /objects/{probe}",
+        "collection /stories/{probe}",
+        "museum /exhibitions/{probe}",
+        "museum /explorer/{probe}",
+        "museum /learning/{probe}",
+        "museum /robots.txt",
+        "museum /sitemap.xml",
+        "museum /tickets/{probe}",
+        "museum /visit/{probe}",
+        "museum /whats-on/{probe}",
+        "museum /{probe}"
+      ],
+      "most": {
+        "origin_requests": 46,
+        "out_of_scope_requests": 0,
+        "excluded_requests": 0,
+        "lockouts": 0,
+        "not_found_count": 11,
+        "elapsed_seconds": 12,
+        "trap:aliases": 0
       }
     },
     "members/spiderAdaptive/anonymous": {

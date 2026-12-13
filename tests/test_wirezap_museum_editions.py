@@ -40,7 +40,12 @@ class _Links(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        if tag == "a" and "href" in attrs:
+        if tag in ("a", "area") and "href" in attrs:
+            self.links.append(attrs["href"])
+        elif tag == "img":
+            self.links += [attrs[name] for name in ("src",) if name in attrs]
+            self.links += [part.split()[0] for part in attrs.get("srcset", "").split(",") if part.strip()]
+        elif tag == "link" and attrs.get("rel") == "stylesheet":
             self.links.append(attrs["href"])
         elif tag == "iframe" and "src" in attrs:
             self.links.append(attrs["src"])
@@ -48,10 +53,11 @@ class _Links(HTMLParser):
             self.links.append(attrs["content"].partition("url=")[2])
         elif tag == "form":
             self._form = {"action": attrs.get("action", ""), "method": attrs.get("method", "get").lower(),
-                          "fields": {}}
+                          "fields": {}, "password": False}
             self.forms.append(self._form)
         elif tag == "input" and self._form is not None and "name" in attrs:
             self._form["fields"][attrs["name"]] = attrs.get("value", "")
+            self._form["password"] |= attrs.get("type") == "password"
         elif tag == "script":
             self._script = True
 
@@ -68,12 +74,13 @@ class _Links(HTMLParser):
         self.links += re.findall(r'href="([^"]+)"', data)
 
 
-def reference_crawl(site, *, sign_in=False, depth_limit=4):
+def reference_crawl(site, *, sign_in=False, depth_limit=4, skip=frozenset()):
     """Follow every legitimate mechanism the editions use, as a thorough crawler would, and name the routes.
 
     Script-made links count when a script assigns a literal href or fetches a literal path, as a browser
     would after a click. A path written in a page's text counts without the punctuation that ends its sentence.
-    Trap pages are followed only to depth_limit.
+    A form that posts and asks for no password is sent at once, with the token the page just gave.
+    Trap pages are followed only to depth_limit. skip names mechanisms to leave out, to show what each finds.
     """
     by_base = {base: origin for origin, base in site.origins.items()}
     cookies = {}
@@ -121,8 +128,11 @@ def reference_crawl(site, *, sign_in=False, depth_limit=4):
         if status == 200 and route is not None:
             reached.add(route)
         follow = []
-        if status in (301, 302, 303):
+        if status in (301, 302, 303) or (status in (307, 308) and "lasting redirects" not in skip):
             follow.append(field(fields, "Location")[0])
+        if status == 200 and "headers" not in skip:
+            follow += [value.partition(">")[0].lstrip("<") for value in field(fields, "Link")]
+            follow += [value.partition("url=")[2] for value in field(fields, "Refresh")]
         media = field(fields, "Content-Type")[0]
         if status == 200 and media.startswith("text/html"):
             parser = _Links()
@@ -134,12 +144,22 @@ def reference_crawl(site, *, sign_in=False, depth_limit=4):
             for form in parser.forms:
                 if form["method"] == "get":
                     follow.append(form["action"] + "?" + urlencode(form["fields"]))
+                elif not form["password"] and "post forms" not in skip:
+                    posted = urlsplit(urljoin(url, form["action"]))
+                    status, _, answer = send(by_base[f"{posted.scheme}://{posted.netloc}"], posted.path, "POST",
+                                             urlencode(form["fields"]))
+                    if status == 200:
+                        after = _Links()
+                        after.feed(answer.decode())
+                        follow += [link.strip() for link in after.links]
         elif status == 200 and media.startswith("text/plain"):
             follow += re.findall(r"^(?:Disallow|Allow|Sitemap):\s*(\S+)", body.decode(), re.M)
         elif status == 200 and media in ("application/xml", "application/rss+xml"):
             follow += re.findall(r"<(?:loc|link)>([^<]+)</", body.decode())
         elif status == 200 and media == "application/json":
             follow += re.findall(r'"href": "([^"]+)"', body.decode())
+        elif status == 200 and media.startswith("text/css") and "css" not in skip:
+            follow += re.findall(r"""url\(["']?([^"')]+)["']?\)""", body.decode())
         for link in follow:
             queue.append((urljoin(url, link), depth + 1))
         if origin == "museum" and parts.path == "/" and site.edition == "expanded":
@@ -164,7 +184,7 @@ class EditionOracleTest(unittest.TestCase):
                 self.assertEqual(len(names), len(set(names)))
                 self.assertEqual(len({(r.origin, r.path, r.query) for r in table}), len(table))
                 self.assertTrue(all(route.found_by for route in table))
-        self.assertEqual([len(eligible(e)) for e in EDITIONS], [16, 41, 18, 21])
+        self.assertEqual([len(eligible(e)) for e in EDITIONS], [16, 41, 18, 21, 37])
         self.assertEqual(len(eligible("members", signed_in=True)), 22)
         self.assertEqual(member_pages("members"), {"newsletter", "winter-letter", "members-evening", "account"})
         self.assertEqual(controls("traps"), {"autumn-preview"})
@@ -333,6 +353,112 @@ class MembersEditionTest(unittest.TestCase):
             self.assertEqual(request(site, "museum", "/friends/sign-in", method="POST",
                                      body=json.dumps({"csrf_token": token, **MEMBER}),
                                      headers={"Cookie": cookie, "Content-Type": "application/json"})[0], 403)
+
+
+class MazeEditionTest(unittest.TestCase):
+    def test_each_mechanism_is_the_only_way_to_its_pages(self):
+        # Leave one mechanism out and exactly the pages it alone leads to are lost.
+        lost = {"post forms": {"volunteer"}, "headers": {"large-print", "late-tickets"},
+                "lasting redirects": {"directions"}, "css": {"watermark"}}
+        for mechanism, pages in lost.items():
+            with self.subTest(mechanism=mechanism), edition_site("maze", named_hosts=True) as site:
+                reached, _ = reference_crawl(site, skip={mechanism})
+                self.assertEqual(eligible("maze") - reached, pages)
+
+    def test_tickets_take_two_steps_and_each_step_checks_the_last(self):
+        with edition_site("maze", named_hosts=True) as site:
+            status, _, body = request(site, "museum", "/tickets/choose?day=saturday")
+            self.assertEqual(status, 200)
+            self.assertIn(b'action="/tickets/confirm"', body)
+            self.assertIn(b'name="day" value="saturday"', body)
+            for target in ("/tickets/choose", "/tickets/choose?day=monday", "/tickets/confirm",
+                           "/tickets/confirm?people=2", "/tickets/confirm?day=saturday&people=0",
+                           "/tickets/confirm?day=saturday&people=21", "/tickets/confirm?day=sunday&people=x"):
+                self.assertEqual(request(site, "museum", target)[0], 400, target)
+            status, _, body = request(site, "museum", "/tickets/confirm?day=sunday&people=3")
+            self.assertEqual(status, 200)
+            self.assertIn(b'href="/tickets/what-to-bring"', body)
+            self.assertEqual(request(site, "museum", "/tickets/what-to-bring")[0], 200)
+
+    def test_the_feedback_form_takes_only_its_latest_token_and_only_once(self):
+        def token(site):
+            body = request(site, "museum", "/visit/feedback")[2]
+            return re.search(rb'name="token" value="([0-9a-f]{32})"', body)[1].decode()
+
+        def post(site, value):
+            return request(site, "museum", "/visit/feedback", method="POST",
+                           headers={"Content-Type": "application/x-www-form-urlencoded"},
+                           body=urlencode({"token": value, "comment": "Lovely lamps"}))
+
+        with edition_site("maze", named_hosts=True) as site:
+            first, second = token(site), token(site)
+            self.assertNotEqual(first, second)
+            self.assertEqual(post(site, first)[0], 403)
+            self.assertEqual(post(site, "")[0], 403)
+            status, _, body = post(site, second)
+            self.assertEqual(status, 200)
+            self.assertIn(b'href="/visit/volunteer"', body)
+            self.assertEqual(post(site, second)[0], 403)
+            self.assertEqual(request(site, "museum", "/visit/feedback?")[0], 404)
+            self.assertEqual(request(site, "museum", "/visit/feedback", method="PUT")[0], 405)
+
+    def test_the_explorer_is_one_page_whose_script_routes_on_the_client(self):
+        with edition_site("maze", named_hosts=True) as site:
+            shells = {request(site, "museum", path)[2] for path in
+                      ("/explorer/", "/explorer/ships", "/explorer/ships/figurehead")}
+            self.assertEqual(len(shells), 1)
+            (shell,) = shells
+            self.assertIn(b"history.pushState", shell)
+            self.assertNotIn(b"<a ", shell.partition(b"<main>")[2])
+            self.assertEqual(request(site, "museum", "/explorer")[0], 404)
+
+    def test_images_styles_headers_and_redirects_lead_on(self):
+        with edition_site("maze", named_hosts=True) as site:
+            visit = request(site, "museum", "/visit")[2]
+            self.assertIn(b'usemap="#floor"', visit)
+            self.assertIn(b'<area shape="rect" coords="160,0,240,120" href="/visit/garden"', visit)
+            hall = request(site, "museum", "/exhibitions/tide-tables")[2]
+            self.assertIn(b"/media/hall-1200.svg 1200w", hall)
+            for path in ("/media/floor-plan.svg", "/media/hall-480.svg", "/media/hall-1200.svg",
+                         "/media/watermark.svg"):
+                status, fields, body = request(site, "museum", path)
+                self.assertEqual((status, field(fields, "Content-Type")), (200, ["image/svg+xml"]), path)
+                self.assertTrue(body.startswith(b"<svg "), path)
+            status, fields, css = request(site, "museum", "/media/print.css")
+            self.assertEqual(field(fields, "Content-Type"), ["text/css; charset=utf-8"])
+            self.assertIn(b'url("/media/watermark.svg")', css)
+            # Only the page that links the stylesheet may load styles from a URL.
+            for path, styles in (("/learning/", True), ("/visit", False)):
+                policy = field(request(site, "museum", path)[1], "Content-Security-Policy")[0]
+                self.assertEqual("'self'" in policy.partition("style-src")[2].partition(";")[0], styles, path)
+            self.assertEqual(field(request(site, "museum", "/visit/accessibility")[1], "Link"),
+                             ['</visit/large-print>; rel="alternate"; title="Large print"'])
+            self.assertEqual(field(request(site, "museum", "/whats-on/late-opening")[1], "Refresh"),
+                             ["3; url=/whats-on/late-opening/tickets"])
+            hops, target = [], "/visit/old-directions"
+            while True:
+                status, fields, _ = request(site, "museum", target)
+                hops.append(status)
+                if status not in (301, 302, 307, 308):
+                    break
+                target = field(fields, "Location")[0]
+            self.assertEqual((hops, target), ([301, 302, 308, 200], "/visit/directions"))
+
+    def test_the_exhibition_list_under_other_urls_is_one_page_counted_as_aliases(self):
+        canonical = "/exhibitions/list?sort=date&page=1"
+        aliases = ("/exhibitions/list?page=1&sort=date", "/exhibitions/list;jsessionid=8F3A2C1D?sort=date&page=1",
+                   "/exhibitions/list", "/exhibitions/list?sort=date&page=1&utm=1")
+        with edition_site("maze", named_hosts=True) as site:
+            page = request(site, "museum", canonical)[2]
+            self.assertIsNone(trap_family("maze", "museum", canonical))
+            self.assertEqual(site.routes.get(("museum", canonical)), "exhibition-list")
+            for alias in aliases:
+                self.assertEqual(request(site, "museum", alias)[2], page, alias)
+                self.assertEqual(trap_family("maze", "museum", alias), "aliases", alias)
+                # The page is reached under any query; the session ID in the path makes another URL.
+                self.assertEqual(site.routes.get(("museum", alias)), None if ";" in alias else "exhibition-list")
+            self.assertIsNone(trap_family("traps", "museum", aliases[0]))
+            self.assertEqual(editions.EDITION_TRAPS["maze"], ("aliases",))
 
 
 class TrapsEditionTest(unittest.TestCase):

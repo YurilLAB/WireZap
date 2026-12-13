@@ -22,7 +22,9 @@ import unittest
 
 import check_wirezap_crawl_gate as gate
 
-ROWS = Path(__file__).resolve().parents[1] / "docs/benchmarks/crawl-editions-chrome-2026-12-09.jsonl"
+# The one file of recorded Chrome rows (see RecordedBaselineTest), whatever day it is named for.
+ROWS = next(iter(sorted((Path(__file__).resolve().parents[1] / "docs/benchmarks").glob(
+    "crawl-editions-chrome-*.jsonl"))), Path("no-recorded-rows"))
 
 
 def miss_rate_bound(runs, alpha=0.05):

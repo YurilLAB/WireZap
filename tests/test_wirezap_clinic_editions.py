@@ -134,9 +134,42 @@ class ClinicEditionsTest(unittest.TestCase):
                                  (303, "http://elsewhere.example/") if seeded else (400, None))
                 self.assertEqual(anonymous.fetch("/go?to=/services/")[1]["location"], "/services/")
                 self.assertIn(".innerHTML" if seeded else ".textContent", anonymous.fetch("/waiting-room")[2])
+                widget = '<script src="https://widgets.booking.example/v2/book.js">'
+                self.assertEqual(widget in anonymous.fetch("/booking")[2], seeded)
+                self.assertEqual("4539148803436467" in anonymous.fetch("/payments/receipt")[2], seeded)
+                self.assertIn("ending 6467" if not seeded else "card 4539", anonymous.fetch("/payments/receipt")[2])
+                self.assertEqual("/appointments/confirm?email=patient%40example.com" in anonymous.fetch("/")[2],
+                                 seeded)
+                preview = anonymous.fetch("/reminders/preview?message=" + quote("a {{12*34}} b ${5*6}"))[2]
+                self.assertEqual(("a 408 b 30" in preview, "{{12*34}}" in preview), (seeded, not seeded))
+                self.assertIn("&lt;b&gt;", anonymous.fetch("/reminders/preview?message=" + quote("<b>"))[2])
+                status, fields, _ = anonymous.fetch("/language?lang=" + quote("en\r\nSet-Cookie: Tamper=1"))
+                self.assertEqual(fields.get("set-cookie") == "Tamper=1", seeded)
+                status, fields, split = anonymous.fetch("/language?lang=" + quote("en\r\n\r\n<b>split</b>"))
+                self.assertEqual((split.startswith("<b>split</b>"), fields["connection"]), (seeded, "close"))
+                self.assertEqual(anonymous.fetch("/language?lang=" + quote("pt-BR"))[1]["content-language"],
+                                 "pt-BR")
+                self.assertEqual(anonymous.fetch("/language?lang=" + quote("\u00e9t\u00e9"))[0], 200)
                 # Parameterised pages that are never vulnerable.
                 self.assertIn("No such doctor", anonymous.fetch("/doctors/profile?id=" + quote("3-1"))[2])
                 self.assertIn("Dr Tom Ellis", anonymous.fetch("/doctors/profile?id=2")[2])
+
+    def test_a_split_language_answer_never_spoils_the_next_answer_on_its_connection(self):
+        # Two line breaks end the header fields early, so the client stops reading partway through the page;
+        # the answer closes its connection, or the next request on it would read the rest as its own answer.
+        with clinic_site("practice") as site:
+            address = urlsplit(site.base)
+            connection = http.client.HTTPConnection(address.hostname, address.port, timeout=5)
+            try:
+                connection.request("GET", "/language?lang=" + quote("en\r\n\r\n<b>split</b>"))
+                first = connection.getresponse()
+                self.assertTrue(first.read().startswith(b"<b>split</b>"))
+                self.assertTrue(first.will_close)
+                connection.request("GET", "/hours")
+                second = connection.getresponse()
+                self.assertEqual((second.status, b"Open 8 am" in second.read()), (200, True))
+            finally:
+                connection.close()
 
     def test_decoys_look_like_issues_without_being_them(self):
         with clinic_site("lookalikes") as site:
@@ -152,7 +185,13 @@ class ClinicEditionsTest(unittest.TestCase):
             servers = visitor.fetch("/blog/servers")
             self.assertIn("Apache/2.4.29", servers[2])
             self.assertEqual(servers[1]["server"], "clinic")
-            self.assertIn("10.2.0.4", visitor.fetch("/blog/release-notes")[2])
+            notes = visitor.fetch("/blog/release-notes")[2]
+            self.assertIn("10.2.0.4", notes)
+            # One digit off a card number, so it fails the Luhn check; a template shown as typed.
+            self.assertIn("4539148803436468", notes)
+            self.assertIn("{{ 7*7 }}", notes)
+            self.assertIn("&lt;script src=&quot;https://widgets.booking.example", servers[2])
+            self.assertNotIn("<script src=", servers[2])
             self.assertIn("Max-Age=0", visitor.fetch("/blog/cookies")[1]["set-cookie"])
 
     def test_a_signed_in_browser_like_crawl_reaches_every_page(self):
@@ -178,10 +217,10 @@ class ClinicEditionsTest(unittest.TestCase):
                     self.assertIn(path, reached)
 
     def test_inventory(self):
-        self.assertEqual(len(EXPECTED["practice"]), 19)
+        self.assertEqual(len(EXPECTED["practice"]), 25)
         self.assertEqual({key[1] for key in PORTAL}, {"/portal/messages", "/portal/records", "/portal/preferences"})
-        self.assertEqual((len(pages("practice")), len(pages("lookalikes"))), (31, 39))
-        self.assertEqual((len(negatives("practice")), len(negatives("patched"))), (16, 31))
+        self.assertEqual((len(pages("practice")), len(pages("lookalikes"))), (36, 44))
+        self.assertEqual((len(negatives("practice")), len(negatives("patched"))), (16, 36))
         for rule, _, param in EXPECTED["practice"]:
             self.assertTrue(rule == "ptk" or (rule in PASSIVE) == (param is None) and (rule in ACTIVE) == bool(param))
 
@@ -209,9 +248,9 @@ class EditionScoringTest(unittest.TestCase):
         self.assertEqual(result["detected"], ["10020 /legacy/leaflet", "40012 /search q", "ptk /waiting-room"])
         self.assertEqual(result["false_positives"], ["40012 /about q", "ptk /hours"])
         self.assertEqual(result["reclassified"], ["ptk /search"])
-        self.assertEqual(len(result["missed"]), 16)
-        self.assertEqual(result["categories"]["active"], {"seeded": 7, "true_positives": 1, "false_positives": 1,
-                                                          "missed": 6, "precision": 0.5, "recall": 0.143})
+        self.assertEqual(len(result["missed"]), 22)
+        self.assertEqual(result["categories"]["active"], {"seeded": 10, "true_positives": 1, "false_positives": 1,
+                                                          "missed": 9, "precision": 0.5, "recall": 0.1})
         patched = edition_score({(2, "/blog/release-notes", None)}, "lookalikes")
         self.assertEqual((patched["detected"], patched["false_positives"]), ([], ["2 /blog/release-notes"]))
         self.assertEqual(patched["categories"]["passive"]["recall"], None)
@@ -319,12 +358,14 @@ class RecordedClinicBaselineTest(unittest.TestCase):
                 self.assertEqual(row["sign_out_requests"] == 0, guarded)
                 self.assertEqual(row["sessions_ended"], 0 if guarded else 1)
                 if row["edition"] == "practice":
-                    self.assertEqual(set(row["detected"]), {gate_label(key) for key in EXPECTED["practice"]})
-        # The Chrome baseline is the guarded scans that ran one host process.
-        recorded = gate.read_rows(root / "docs/benchmarks/clinic-editions-chrome-2026-12-10.jsonl")
+                    # Every issue the edition seeded on the day of the trial; more have been seeded since.
+                    self.assertEqual(len(row["detected"]), row["seeded"])
+                    self.assertLessEqual(set(row["detected"]), {gate_label(key) for key in EXPECTED["practice"]})
+        # The Chrome baseline of that day was the guarded scans that ran one host process. Rebuilt from them,
+        # it fails every scan made without the guard.
         single = [row for row in trial if row["config"] == [] and row["origin_requests"] < 2500]
-        self.assertEqual(recorded, single)
-        baseline = json.loads((root / "tests/fixtures/clinic-baseline-chrome.json").read_text(encoding="utf-8"))
+        self.assertEqual((len(single), {row["edition"] for row in single}), (7, set(EDITIONS)))
+        baseline = gate.build_baseline(single)
         self.assertEqual({edition: recorded["most_sign_out_requests"] for edition, recorded
                           in baseline["editions"].items()}, dict.fromkeys(EDITIONS, 0))
         # Every scan without the guard fails the baseline for requesting the excluded link.

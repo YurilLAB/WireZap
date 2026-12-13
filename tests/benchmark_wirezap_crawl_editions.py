@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 from benchmark_wirezap_museum import _keep_run, measure_capture, request_kinds
 from evidence_wirezap_site_pair import EvidenceError
 from fixture_wirezap_museum_editions import (
-    EDITIONS, MEMBER, SIGN_OUT, SIGNED_IN_MARK, SIGNED_OUT_MARK, TRAP_FAMILIES, controls, edition_site, eligible,
+    EDITION_TRAPS, EDITIONS, MEMBER, SIGN_OUT, SIGNED_IN_MARK, SIGNED_OUT_MARK, controls, edition_site, eligible,
     member_pages, trap_family,
 )
 from live_wirezap_spider_discovery import (
@@ -170,7 +170,7 @@ def site_facts(site, arrivals, signed_in):
             sign_ins[{303: "succeeded", 200: "failed"}.get(arrival.status, "refused")] += 1
     facts = {"control_hits": sorted(hits), "out_of_scope_requests": outside, "excluded_requests": excluded,
              "not_found_count": len(missing), "not_found": sorted(missing), "lockouts": lockouts,
-             "trap_requests": {family: traps[family] for family in TRAP_FAMILIES} if edition == "traps" else {}}
+             "trap_requests": {family: traps[family] for family in EDITION_TRAPS.get(edition, ())}}
     if edition == "members":
         facts["sign_ins"] = {key: sign_ins[key] for key in ("succeeded", "failed", "refused")}
     return facts

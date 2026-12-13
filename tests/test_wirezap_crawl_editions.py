@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 import benchmark_wirezap_crawl_editions as runner
 import check_wirezap_crawl_gate as gate
 import summarize_wirezap_crawl_comparison as comparison
-from fixture_wirezap_museum_editions import MEMBER, SIGN_OUT, edition_site, eligible
+from fixture_wirezap_museum_editions import EDITIONS, MEMBER, SIGN_OUT, edition_site, eligible
 from test_wirezap_museum_benchmark import visit
 from test_wirezap_museum_editions import request
 from test_wirezap_site_pair_evidence import DOC, seed
@@ -270,7 +270,7 @@ class RecordedBaselineTest(unittest.TestCase):
 
     def test_baselines_come_from_their_recorded_rows(self):
         root = Path(__file__).resolve().parents[1]
-        expected = {f"{edition}/{engine}/{state}" for edition in ("classic", "expanded", "members", "traps")
+        expected = {f"{edition}/{engine}/{state}" for edition in EDITIONS
                     for engine in ("spider", "spiderClient") for state in ("anonymous", "signed-in")
                     if state == "anonymous" or edition == "members"}
         for browser in ("chrome", "firefox"):
@@ -292,7 +292,7 @@ class RecordedBaselineTest(unittest.TestCase):
         # spiderAdaptive) and gates it against a file of its own; it drives no browser, so its rows and
         # baseline say "none", and the browsers' baselines must not name it.
         root = Path(__file__).resolve().parents[1]
-        expected = {f"{edition}/spiderAdaptive/{state}" for edition in ("classic", "expanded", "members", "traps")
+        expected = {f"{edition}/spiderAdaptive/{state}" for edition in EDITIONS
                     for state in ("anonymous", "signed-in") if state == "anonymous" or edition == "members"}
         (rows,) = sorted((root / "docs/benchmarks").glob("crawl-editions-adaptive-*.jsonl"))
         baseline = json.loads((root / "tests/fixtures/crawl-baseline-adaptive.json").read_text(encoding="utf-8"))

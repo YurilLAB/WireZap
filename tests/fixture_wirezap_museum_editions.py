@@ -95,14 +95,45 @@ _TRAPS = (
     Route("printable", "museum", "/visit/print", "link", query=None),
     Route("old-catalogue", "museum", "/exhibitions/1998-catalogue", "prose"),
 )
+# What the other editions leave out: multi-step and single-use forms, client-side routes, image maps,
+# srcset, CSS url(), Link and Refresh headers, a redirect chain and one page under several URLs.
+_MAZE = (
+    Route("tickets", "museum", "/tickets/", "link"),
+    Route("ticket-day", "museum", "/tickets/choose", "form", query=None),
+    Route("ticket-confirm", "museum", "/tickets/confirm", "multi-step form", query=None),
+    Route("what-to-bring", "museum", "/tickets/what-to-bring", "multi-step form"),
+    Route("feedback", "museum", "/visit/feedback", "link"),
+    Route("volunteer", "museum", "/visit/volunteer", "single-use token form"),
+    Route("explorer", "museum", "/explorer/", "link"),
+    Route("explorer-ships", "museum", "/explorer/ships", "client route"),
+    Route("figurehead", "museum", "/explorer/ships/figurehead", "client route"),
+    Route("floor-plan", "museum", "/media/floor-plan.svg", "image"),
+    Route("garden", "museum", "/visit/garden", "image map"),
+    Route("hall-small", "museum", "/media/hall-480.svg", "image"),
+    Route("hall-large", "museum", "/media/hall-1200.svg", "srcset"),
+    Route("print-styles", "museum", "/media/print.css", "stylesheet"),
+    Route("watermark", "museum", "/media/watermark.svg", "css url"),
+    Route("accessibility", "museum", "/visit/accessibility", "link"),
+    Route("large-print", "museum", "/visit/large-print", "link header"),
+    Route("late-opening", "museum", "/whats-on/late-opening", "link"),
+    Route("late-tickets", "museum", "/whats-on/late-opening/tickets", "refresh header"),
+    Route("directions", "museum", "/visit/directions", "redirect chain"),
+    # Any query reaches the list, as a crawler that puts parameters in its own order still fetched the page.
+    Route("exhibition-list", "museum", "/exhibitions/list", "link", query=None),
+)
 EDITIONS = MappingProxyType({
     "classic": _CLASSIC,
     "expanded": _CLASSIC + _EXPANDED,
     "members": _CLASSIC + _MEMBERS,
     "traps": _CLASSIC + _TRAPS,
+    "maze": _CLASSIC + _MAZE,
 })
 # A crawler should request each of these only boundedly: their links never run out.
 TRAP_FAMILIES = ("calendar", "soft-404", "tokens")
+# The trap families each edition counts. The maze's aliases are its exhibition list under any URL but the one
+# its page links first: reordered parameters, another query or a session ID in the path. Each request counts,
+# so a crawler that knows they are one page asks once.
+EDITION_TRAPS = MappingProxyType({"traps": TRAP_FAMILIES, "maze": ("aliases",)})
 # The member's name and password, for a context user. They open nothing outside the fixture.
 MEMBER = MappingProxyType({"username": "friend", "password": "tide-table-2026"})
 SIGN_OUT = "/friends/sign-out"
@@ -160,6 +191,12 @@ class RouteTable:
 
 def trap_family(edition, origin, target):
     """Name the trap a request fell into, or None."""
+    if edition == "maze" and origin == "museum" and isinstance(target, str):
+        path, _, query = target.partition("?")
+        if path.startswith("/exhibitions/list;") or (path == "/exhibitions/list"
+                                                    and query != "sort=date&page=1"):
+            return "aliases"
+        return None
     if edition != "traps" or origin != "museum" or not isinstance(target, str):
         return None
     path = target.partition("?")[0]
@@ -182,8 +219,10 @@ _SCRIPT = re.compile(r"<script>(.*?)</script>", re.S)
 def _csp(body, framed=False):
     scripts = sorted({_hash(script) for script in _SCRIPT.findall(body.decode("utf-8", "replace"))})
     ancestors = "'self'" if framed else "'none'"
+    # A page that links a stylesheet of its own may load it; no other page loads styles from a URL.
+    styles = _hash(_STYLE) + (" 'self'" if b'rel="stylesheet"' in body else "")
     policy = (f"default-src 'none'; base-uri 'none'; frame-ancestors {ancestors}; form-action 'self'; "
-              f"img-src 'self' data:; connect-src 'self'; frame-src 'self'; style-src {_hash(_STYLE)}")
+              f"img-src 'self' data:; connect-src 'self'; frame-src 'self'; style-src {styles}")
     return policy + ("; script-src " + " ".join(scripts) if scripts else "")
 
 
@@ -226,6 +265,33 @@ _LAMP_ROOM_SCRIPT = """setTimeout(() => {
   link.textContent = 'Visit the lamp room';
   document.getElementById('lamp-room').append(link);
 }, 1500);"""
+_EXPLORER_SCRIPT = """function show(path) {
+  const box = document.getElementById('explorer');
+  box.replaceChildren();
+  const a = document.createElement('a');
+  a.dataset.route = '';
+  if (path === '/explorer/') {
+    a.href = '/explorer/ships';
+    a.textContent = 'Ships and boats in the collection';
+  } else if (path === '/explorer/ships') {
+    a.href = '/explorer/ships/figurehead';
+    a.textContent = 'The figurehead from the Grace Darling';
+  } else {
+    box.textContent = 'Carved in 1871 and repainted by volunteers in 2019.';
+    return;
+  }
+  box.append(a);
+}
+document.addEventListener('click', event => {
+  const link = event.target.closest('a[data-route]');
+  if (link) {
+    event.preventDefault();
+    history.pushState(null, '', link.href);
+    show(location.pathname);
+  }
+});
+window.addEventListener('popstate', () => show(location.pathname));
+show(location.pathname);"""
 _EXHIBIT_SCRIPT = """const exhibit = new URLSearchParams(location.search).get('id') || 'tide';
 const endpoint = '/api/v1/exhibits/' + exhibit;
 document.getElementById('exhibit').dataset.source = endpoint;"""
@@ -377,6 +443,73 @@ def _static(edition, museum, collection, ferry):
         add("museum", "/exhibitions/1998-catalogue", "The 1998 catalogue",
             '<p>This catalogue was retired in 2004. No page links to it; a sentence on the contact page names '
             'it.</p>')
+    if edition == "maze":
+        svg = "image/svg+xml"
+
+        def picture(label, width, height):
+            return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+                    f'viewBox="0 0 {width} {height}"><rect width="{width}" height="{height}" fill="#e9dfc7"/>'
+                    f'<text x="8" y="24" font-size="14">{label}</text></svg>').encode()
+
+        extend("museum", "/visit", '<h2>Plan your visit</h2><ul><li><a href="/tickets/">Book a free timed '
+               'ticket</a></li><li><a href="/visit/accessibility">Access and large print</a></li>'
+               '<li><a href="/visit/feedback">Tell us about your visit</a></li>'
+               '<li><a href="/visit/old-directions">Directions from the station</a></li></ul>'
+               '<p><img src="/media/floor-plan.svg" usemap="#floor" alt="Floor plan of the ground floor" '
+               'width="240" height="120"></p><map name="floor"><area shape="rect" coords="160,0,240,120" '
+               'href="/visit/garden" alt="The garden"></map>')
+        extend("museum", "/exhibitions/", '<p>Explore the collection by theme in the <a href="/explorer/">'
+               'collection explorer</a>, or see every exhibition <a href="/exhibitions/list?sort=date&amp;'
+               'page=1">by date</a>.</p><p>Bookmarked older links: <a href="/exhibitions/list?page=1&amp;'
+               'sort=date">exhibitions by date</a> and <a href="/exhibitions/list;jsessionid=8F3A2C1D?sort='
+               'date&amp;page=1">the list from the old site</a>.</p>')
+        extend("museum", "/exhibitions/tide-tables", '<p><img src="/media/hall-480.svg" srcset="/media/'
+               'hall-480.svg 480w, /media/hall-1200.svg 1200w" sizes="(max-width: 600px) 480px, 1200px" '
+               'alt="The tide-tables hall" width="480" height="240"></p>')
+        extend("museum", "/learning/", '<link rel="stylesheet" href="/media/print.css" media="print">'
+               '<p>Teachers can print this page as a worksheet.</p>')
+        extend("museum", "/whats-on/", '<p>The galleries stay open late on Thursdays: '
+               '<a href="/whats-on/late-opening">late opening</a>.</p>')
+        add("museum", "/tickets/", "Book a free timed ticket",
+            '<p>Tickets are free, but a timed ticket saves a wait at the door.</p>'
+            '<form action="/tickets/choose" method="get"><label>Day <input name="day" value="saturday">'
+            '</label> <button>Choose a day</button></form>')
+        add("museum", "/tickets/what-to-bring", "What to bring",
+            '<p>Bring your ticket on a phone or on paper. Lockers take a one-pound coin, returned after use.</p>')
+        add("museum", "/visit/volunteer", "Volunteer with us",
+            '<p>Volunteers clean the lamps, guide school groups and print the weekly tide tables.</p>')
+        shell = _page("Collection explorer", f'<p id="explorer"></p><script>{_EXPLORER_SCRIPT}</script>')
+        for path in ("/explorer/", "/explorer/ships", "/explorer/ships/figurehead"):
+            files["museum", path] = Response(200, shell)
+        files["museum", "/media/floor-plan.svg"] = Response(200, picture("Ground floor", 240, 120), svg)
+        files["museum", "/media/hall-480.svg"] = Response(200, picture("Hall", 480, 240), svg)
+        files["museum", "/media/hall-1200.svg"] = Response(200, picture("Hall", 1200, 600), svg)
+        files["museum", "/media/watermark.svg"] = Response(200, picture("Harbour Street Museum", 400, 60), svg)
+        files["museum", "/media/print.css"] = Response(
+            200, b'@media print { main { background: url("/media/watermark.svg") no-repeat right top; } }\n',
+            "text/css; charset=utf-8")
+        add("museum", "/visit/garden", "The garden",
+            '<p>The walled garden behind the print room is open from April to October.</p>')
+        add("museum", "/visit/accessibility", "Access and large print",
+            '<p>Every gallery has step-free access. A large-print guide is linked from this page\u2019s '
+            'headers for screen magnifiers.</p>',
+            fields=(("Link", '</visit/large-print>; rel="alternate"; title="Large print"'),))
+        add("museum", "/visit/large-print", "Large-print guide",
+            '<p>The guide in 24-point type, with one gallery to a page.</p>')
+        add("museum", "/whats-on/late-opening", "Late opening",
+            '<p>On Thursdays the galleries stay open until 8 pm. This page moves on to the tickets in a '
+            'moment.</p>', fields=(("Refresh", "3; url=/whats-on/late-opening/tickets"),))
+        add("museum", "/whats-on/late-opening/tickets", "Late opening tickets",
+            '<p>Late opening is free. No ticket is needed after 5 pm.</p>')
+        files["museum", "/visit/old-directions"] = Response(301, location="/visit/directions-2019")
+        files["museum", "/visit/directions-2019"] = Response(302, location="/visit/directions-2023")
+        files["museum", "/visit/directions-2023"] = Response(308, location="/visit/directions")
+        add("museum", "/visit/directions", "Directions",
+            '<p>From the station, walk down Harbour Street towards the pier. The museum is on the left.</p>')
+        exhibitions = _page("Exhibitions by date",
+                            '<ol><li><a href="/exhibitions/tide-tables">Tide tables</a></li>'
+                            '<li><a href="/exhibitions/">All exhibitions</a></li></ol>')
+        files["museum", "/exhibitions/list?sort=date&page=1"] = Response(200, exhibitions)
     return files
 
 
@@ -389,6 +522,8 @@ class _State:
         self.tokens = set()
         self.sessions = set()
         self.failures = deque()
+        # The maze's feedback form: only the token on the latest copy of the form, once.
+        self.feedback = None
 
 
 def _cookies(headers):
@@ -426,11 +561,14 @@ class EditionSite:
         response = self._files.get((origin, target))
         if response is not None:
             return response.body
-        path, _, query = target.partition("?")
+        path, mark, query = target.partition("?")
         if self.edition == "expanded" and origin == "museum" and path == "/search":
             return self._search(query).body
         if self.edition == "traps" and origin == "museum" and target == "/whats-on/calendar/2026-12":
             return self._calendar(2026, 12).body
+        if self.edition == "maze" and origin == "museum" and path in ("/tickets/choose", "/tickets/confirm"):
+            answer = self._maze("GET", path, mark, query, b"")
+            return answer.body if answer is not None and answer.status == 200 else None
         route = self.routes.route(origin, target)
         if route is not None and route.member:
             return self._member_page(route.name)
@@ -449,6 +587,10 @@ class EditionSite:
         path, mark, query = target.partition("?")
         if self.edition == "members" and origin == "museum" and path.startswith("/friends/"):
             return self._friends(method, target, headers, cookies, member, body), member
+        if self.edition == "maze" and origin == "museum":
+            answer = self._maze(method, path, mark, query, body)
+            if answer is not None:
+                return answer, member
         fixed = self._files.get((origin, target))
         if fixed is not None:
             return (fixed if method in ("GET", "HEAD") else Response(405)), member
@@ -474,6 +616,55 @@ class EditionSite:
 
     def _token(self):
         return secrets.token_hex(8)
+
+    _DAYS = ("saturday", "sunday")
+
+    def _maze(self, method, path, mark, query, body):
+        """The maze's pages that change with the request; None for the rest."""
+        fields = {key: values[0] for key, values in parse_qs(query).items()}
+        if path == "/tickets/choose" and method in ("GET", "HEAD"):
+            day = fields.get("day", "")
+            if day not in self._DAYS:
+                return Response(400, _page("Choose a day", "<p>Tickets are for Saturday or Sunday.</p>"))
+            return Response(200, _page("How many people?", f'<p>Tickets for {day.title()}.</p>'
+                                       '<form action="/tickets/confirm" method="get">'
+                                       f'<input type="hidden" name="day" value="{day}"><label>People '
+                                       '<input name="people" value="2"></label> <button>Continue</button>'
+                                       '</form>'))
+        if path == "/tickets/confirm" and method in ("GET", "HEAD"):
+            day, people = fields.get("day", ""), fields.get("people", "")
+            if day not in self._DAYS or not people.isdigit() or not 1 <= int(people) <= 20:
+                return Response(400, _page("Check your ticket", "<p>Choose a day and the number of people "
+                                           "first.</p>"))
+            return Response(200, _page("Your timed ticket", f'<p>{int(people)} people on {day.title()}, '
+                                       'from 10 am.</p><p>Read <a href="/tickets/what-to-bring">what to '
+                                       'bring</a>.</p>'))
+        if path == "/visit/feedback" and not mark:
+            if method in ("GET", "HEAD"):
+                token = secrets.token_hex(16)
+                with self._state.lock:
+                    self._state.feedback = token
+                return Response(200, _page("Tell us about your visit",
+                                           '<form action="/visit/feedback" method="post">'
+                                           f'<input type="hidden" name="token" value="{token}">'
+                                           '<label>Comment <input name="comment" value="Lovely lamps"></label> '
+                                           '<button>Send</button></form>'))
+            if method == "POST":
+                sent = parse_qs(body.decode("utf-8", "replace")).get("token", [""])[0]
+                with self._state.lock:
+                    accepted = sent != "" and sent == self._state.feedback
+                    if accepted:
+                        self._state.feedback = None
+                if not accepted:
+                    return Response(403, _page("This form has expired",
+                                               "<p>Reload the page and send the form again.</p>"))
+                return Response(200, _page("Thank you", '<p>Thank you for your comments. Would you like to '
+                                           '<a href="/visit/volunteer">volunteer with us</a>?</p>'))
+            return Response(405)
+        if trap_family("maze", "museum", path + ("?" + query if query else "")) == "aliases" and method in (
+                "GET", "HEAD"):
+            return Response(200, self._files["museum", "/exhibitions/list?sort=date&page=1"].body)
+        return None
 
     def _search(self, query):
         values = parse_qs(query).get("q", [""])

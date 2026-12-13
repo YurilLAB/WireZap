@@ -123,8 +123,8 @@ class EditionScoreTest(unittest.TestCase):
     def test_category_sizes(self):
         result = edition_score(set(), "practice")
         self.assertEqual({c: v["seeded"] for c, v in result["categories"].items()},
-                         {"passive": 11, "active": 7, "browser": 1})
-        self.assertEqual(len(result["missed"]), 19)
+                         {"passive": 14, "active": 10, "browser": 1})
+        self.assertEqual(len(result["missed"]), 25)
         for values in result["categories"].values():
             self.assertEqual((values["precision"], values["recall"]), (None, 0.0))
 
@@ -140,7 +140,7 @@ class EditionScoreTest(unittest.TestCase):
     def test_rates_are_rounded_to_three_places(self):
         found = {(40012, "/search", "q"), (40012, "/about", "q"), (40018, "/about", "id")}
         active = edition_score(found, "practice")["categories"]["active"]
-        self.assertEqual((active["precision"], active["recall"]), (0.333, 0.143))
+        self.assertEqual((active["precision"], active["recall"]), (0.333, 0.1))
 
     def test_duplicate_keys_count_once(self):
         found = [(40012, "/search", "q")] * 3

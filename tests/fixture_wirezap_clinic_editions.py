@@ -39,11 +39,13 @@ PASSIVE = MappingProxyType({
     10038: "Content Security Policy header not set", 10036: "server version in the Server field",
     10037: "X-Powered-By field", 10010: "cookie without HttpOnly", 10054: "cookie without SameSite",
     10202: "form without an anti-CSRF token", 2: "private IP address in the page",
-    10098: "cross-domain misconfiguration",
+    10098: "cross-domain misconfiguration", 10017: "script from another domain",
+    10062: "card number in the page", 10024: "personal data in the URL",
 })
 ACTIVE = MappingProxyType({
     40012: "reflected cross-site scripting", 40018: "SQL injection", 6: "path traversal",
-    90020: "OS command injection", 20019: "external redirect",
+    90020: "OS command injection", 20019: "external redirect", 90035: "server-side template injection",
+    40003: "CRLF injection",
 })
 PTK_RULES = range(200000, 230001)
 PTK_ACTIVE_RULE = 230000
@@ -58,6 +60,11 @@ _SEEDED = frozenset({
     ("ptk", "/waiting-room", None),
     # A signed-in visitor's preferences page sets a second cookie with the same faults.
     (10010, "/portal/preferences", None),
+    (10017, "/booking", None), (10062, "/payments/receipt", None), (10024, "/appointments/confirm", None),
+    (90035, "/reminders/preview", "message"), (40003, "/language", "lang"),
+    # Two line breaks end the header fields, so the visitor's text becomes the page: the split response is a
+    # reflected cross-site scripting hole too.
+    (40012, "/language", "lang"),
 })
 EXPECTED = MappingProxyType({"practice": _SEEDED, "patched": frozenset(), "lookalikes": frozenset()})
 # Seeded issues a scan can find only when it is signed in to the portal.
@@ -71,11 +78,16 @@ _PUBLIC = ("/", "/about", "/hours", "/press", "/services/", "/services/vaccinati
            "/services/travel-health", "/doctors/", "/doctors/profile", "/news/", "/news/item", "/legacy/leaflet",
            "/status", "/preferences", "/newsletter", "/contact", "/api/opening-times", "/search", "/api/leaflets",
            "/leaflets/", "/leaflets/download", "/tools/ping", "/go", "/waiting-room", "/portal/sign-in",
-           SIGN_OUT)
+           SIGN_OUT, "/booking", "/payments/receipt", "/appointments/confirm", "/reminders/preview", "/language")
 _PORTAL_PAGES = ("/portal/", "/portal/messages", "/portal/records", "/portal/preferences")
 _BLOG = ("/blog/", "/blog/linux-tips", "/blog/sql-errors", "/blog/escaping", "/blog/redirects", "/blog/servers",
          "/blog/release-notes", "/blog/cookies")
 _PASSWD = "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n"
+# A card number that passes the Luhn check, and one digit off it, which does not.
+_CARD = "4539148803436467"
+_NOT_A_CARD = "4539148803436468"
+_WIDGET = "https://widgets.booking.example/v2/book.js"
+_TEMPLATE = re.compile(r"(\{\{|\$\{)\s*(\d{1,9})\s*\*\s*(\d{1,9})\s*\}\}?")
 _SQL_ERROR = ("You have an error in your SQL syntax; check the manual that corresponds to your MySQL server "
               "version for the right syntax to use near '1'' at line 1")
 _HEADERS = (("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; "
@@ -280,6 +292,10 @@ class _Handler(BaseHTTPRequestHandler):
                  ("/leaflets/", "Leaflets"), ("/legacy/leaflet", "Old patient leaflet"), ("/status", "Service status"),
                  ("/preferences", "Display preferences"), ("/newsletter", "Newsletter"), ("/contact", "Contact"),
                  ("/api/opening-times", "Opening times (JSON)"), ("/search?q=flu", "Search for flu"),
+                 ("/booking", "Book online"), ("/payments/receipt", "Your last receipt"),
+                 ("/appointments/confirm?" + ("email=patient%40example.com" if self.seeded else "ref=HS1042"),
+                  "Confirm your appointment"), ("/reminders/preview?message=See+you+soon", "Preview a reminder"),
+                 ("/language?lang=en", "Use English"),
                  ("/tools/ping?host=clinic.example", "Check a link"), ("/go?to=/services/", "Go to services"),
                  ("/portal/", "Patient portal")]
         if self.server.edition == "lookalikes":
@@ -423,7 +439,40 @@ class _Handler(BaseHTTPRequestHandler):
         fields = (("Access-Control-Allow-Origin", "*"),) if self.seeded else ()
         self._reply(200, json.dumps({"weekdays": "8:00-18:00"}).encode(), fields, content_type="application/json")
 
+    def _booking(self, query):
+        # The practice edition loads a booking widget from another site; its browser policy blocks it anyway.
+        widget = f'<script src="{_WIDGET}"></script>' if self.seeded else ""
+        self._show("Book online", f"<p>Choose a time below, or call reception.</p>{widget}")
+
+    def _payments_receipt(self, query):
+        # Not followed by a full stop: the PII rule takes "4539148803436467." for a decimal number.
+        card = f"card {_CARD}" if self.seeded else f"the card ending {_CARD[-4:]}"
+        self._show("Your last receipt", f"<p>Paid with {card} on 3 March: 12.50 for a travel vaccine.</p>")
+
+    def _appointments_confirm(self, query):
+        # The practice edition's link puts the patient's email address in the URL; the page shows nothing of it.
+        self._show("Appointment", "<p>We sent the confirmation. See you on Tuesday.</p>")
+
     # Active issues, fixed outside the practice edition.
+
+    def _reminders_preview(self, query):
+        message = self._value(query, "message")
+        shown = html.escape(message)
+        if self.seeded:
+            # A template engine fed the visitor's text: it works out the sums it finds.
+            shown = _TEMPLATE.sub(lambda m: str(int(m[2]) * int(m[3])), shown)
+        self._show("Reminder preview", f"<p>Your text message will read:</p><blockquote>{shown}</blockquote>")
+
+    def _language(self, query):
+        lang = self._value(query, "lang", "en")
+        # Bytes as they came, so any text fits a header field.
+        value = lang.encode("utf-8").decode("latin-1")
+        if not self.seeded:
+            value = value if re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?", value) else "en"
+        # The connection closes after this answer, and says so before the field a line break can split: a split
+        # leaves the rest of the page unread, and on a kept connection the next request would read it as its answer.
+        self._show("Language", "<p>Pages will be shown in your language.</p>",
+                   (("Connection", "close"), ("Content-Language", value)))
 
     def _search(self, query):
         term = self._value(query, "q")
@@ -534,10 +583,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _blog_servers(self, query):
         self._show("Our old servers", "<p>Until 2019 the booking site ran on Apache/2.4.29 (Ubuntu) with "
-                   "PHP/7.2.24. Both are long gone.</p>")
+                   "PHP/7.2.24. Both are long gone. Its pages loaded "
+                   f"<code>{html.escape(f'<script src={chr(34)}{_WIDGET}{chr(34)}>')}</code>, which we dropped.</p>")
 
     def _blog_release_notes(self, query):
-        self._show("Release notes", "<p>Release 10.2.0.4 of the booking app fixes the calendar.</p>")
+        self._show("Release notes", "<p>Release 10.2.0.4 of the booking app fixes the calendar. Order "
+                   f"{_NOT_A_CARD} for new card readers has shipped. A reminder such as "
+                   "<code>{{ 7*7 }}</code> is now sent as typed.</p>")
 
     def _blog_cookies(self, query):
         self._show("Clearing cookies", "<p>We cleared the old consent cookie.</p>",

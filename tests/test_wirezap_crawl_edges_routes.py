@@ -65,6 +65,9 @@ class RouteLookupEdgeTest(unittest.TestCase):
                   "/exhibitions/1998%2Dcatalogue", "/archive", "/archive/?x", "/visit/printx",
                   "/whats-on/calendar/2026-12?x"],
         "members": ["/friends", "/friends/account/", "/friends//account"],
+        "maze": ["/tickets", "/tickets/choose/", "/visit/feedback?", "/visit/feedback/", "/explorer",
+                 "/explorer/ships/", "/media/print.css?", "/visit/directions/", "/visit/directions-2023/",
+                 "/exhibitions/list/"],
     }
 
     def test_odd_targets_name_no_route_and_the_site_does_not_serve_them(self):
@@ -101,7 +104,9 @@ class RouteLookupEdgeTest(unittest.TestCase):
                              ("collection", "/friends/account")],
                  "traps": [("collection", "/archive/x"), ("collection", "/whats-on/calendar/2027-01"),
                            ("collection", "/visit/contact"), ("collection", "/visit/print"),
-                           ("museum", "/friends/")]}
+                           ("museum", "/friends/"), ("museum", "/tickets/"), ("museum", "/exhibitions/list")],
+                 "maze": [("collection", "/tickets/"), ("collection", "/explorer/"), ("museum", "/shop/"),
+                          ("museum", "/friends/"), ("museum", "/archive/x"), ("collection", "/visit/feedback")]}
         for edition, targets in cases.items():
             with edition_site(edition, named_hosts=True) as site:
                 for origin, target in targets:

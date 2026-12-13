@@ -39,6 +39,10 @@ LABELS = {
     "form": {"get form"}, "search result": {"link from search"}, "pagination": {"rel link", "link from page 2"},
     "feed": {"feed"}, "robots.txt": {"robots"}, "sitemap": {"sitemap"}, "well-known": {"well-known"},
     "prose": {"prose"},
+    "multi-step form": {"get form", "link after form"}, "single-use token form": {"post form"},
+    "client route": {"client route"}, "image": {"image"}, "image map": {"image map"}, "srcset": {"srcset"},
+    "stylesheet": {"stylesheet"}, "css url": {"css url"}, "link header": {"link header"},
+    "refresh header": {"refresh header"}, "redirect chain": {"redirect"},
 }
 # The Traditional Spider's default maximum depth (Automation Framework spider job, maxDepth default 5).
 SPIDER_MAX_DEPTH = 5
@@ -119,6 +123,10 @@ class MechanismCrawler:
             return
         if status != 200:
             return
+        for value in field(head, "Link"):
+            yield value.partition(">")[0].lstrip("<"), "link header"
+        for value in field(head, "Refresh"):
+            yield value.partition("url=")[2], "refresh header"
         if media.startswith("text/html"):
             yield from self.html_links(url, head, body.decode("utf-8"), page)
         elif media.startswith("text/plain"):
@@ -138,6 +146,9 @@ class MechanismCrawler:
         elif media == "application/json":
             for item in json.loads(body)["activities"]:
                 yield item["href"], "json"
+        elif media.startswith("text/css"):
+            for literal in re.findall(r"""url\(["']?([^"')]+)["']?\)""", body.decode()):
+                yield literal, "css url"
 
     def html_links(self, url, head, text, page):
         document = lxml.html.document_fromstring(text)
@@ -151,6 +162,9 @@ class MechanismCrawler:
             self.test.assertIn(digest(code), allowed_scripts, url)
             clicked = "addEventListener('click'" in code
             for literal in re.findall(r"\.href = '([^']+)'", code):
+                if "history.pushState" in code:
+                    yield literal, "client route"
+                    continue
                 yield literal, "timer script" if "setTimeout" in code else "click script" if clicked else "script"
             for literal in re.findall(r"fetch\('([^']+)'\)", code):
                 self.test.assertEqual(csp_sources(policy, "connect-src"), ["'self'"])
@@ -169,8 +183,22 @@ class MechanismCrawler:
                     kinds.add("link from search")
                 if page == "news-page-2":
                     kinds.add("link from page 2")
+                if page == "ticket-confirm":
+                    kinds.add("link after form")
                 for kind in kinds:
                     yield link, kind
+            elif element.tag == "area":
+                self.test.assertTrue(document.xpath("//img[@usemap='#%s']" % element.getparent().get("name")))
+                yield link, "image map"
+            elif element.tag == "img" and attribute == "src":
+                self.test.assertIn("'self'", csp_sources(policy, "img-src"))
+                yield link, "image"
+                for candidate in (element.get("srcset") or "").split(","):
+                    if candidate.split():
+                        yield candidate.split()[0], "srcset"
+            elif element.tag == "link" and element.get("rel") == "stylesheet":
+                self.test.assertIn("'self'", csp_sources(policy, "style-src"))
+                yield link, "stylesheet"
             elif element.tag == "iframe":
                 self.test.assertEqual(csp_sources(policy, "frame-src"), ["'self'"])
                 framed = send(self.site, *self.target(urljoin(url, link)))[1]
@@ -183,6 +211,17 @@ class MechanismCrawler:
                 self.test.assertEqual(csp_sources(policy, "form-action"), ["'self'"])
                 values = {i.get("name"): i.get("value") or "" for i in element.iter("input") if i.get("name")}
                 yield link + "?" + urlencode(values), "get form"
+            elif element.tag == "form" and not element.xpath(".//input[@type='password']"):
+                # A form that posts, sent at once with the token its page just gave.
+                self.test.assertEqual(csp_sources(policy, "form-action"), ["'self'"])
+                values = {i.get("name"): i.get("value") or "" for i in element.iter("input") if i.get("name")}
+                origin, target = self.target(urljoin(url, link))
+                status, head, body = send(self.site, origin, target, method="POST", body=urlencode(values).encode(),
+                                          headers=("Content-Type: application/x-www-form-urlencoded",))
+                media = (field(head, "Content-Type") or [""])[0]
+                self.bodies.append((url, media, body))
+                for after, _ in self.links(url, status, head, media, body, None):
+                    yield after, "post form"
         for comment in document.iter(lxml.etree.Comment):
             for link in lxml.html.fragment_fromstring(comment.text, create_parent="div").iterlinks():
                 yield link[2], "comment"
@@ -264,6 +303,11 @@ class IndependentReachabilityTest(unittest.TestCase):
         # The PDF record lies one step past the Traditional Spider's default depth: no default crawl can reach it.
         self.assertEqual(deep, {"harbour-bell-record": 6})
         self.assertEqual(max(self.crawl("classic").depth.values()), 4)
+        maze = self.crawl("maze").depth
+        # The redirect chain and the second ticket step end exactly at the default depth, not past it.
+        self.assertEqual({name: maze[name] for name in ("directions", "what-to-bring", "volunteer")},
+                         {"directions": 5, "what-to-bring": 5, "volunteer": 3})
+        self.assertLessEqual(max(maze.values()), SPIDER_MAX_DEPTH)
 
 
 if __name__ == "__main__":

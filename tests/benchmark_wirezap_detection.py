@@ -163,7 +163,9 @@ CLINIC_PTK = frozenset({200007, 210000, 210016, 210017, 220000})
 RECLASSIFIED = {"browser": frozenset({40012})}
 
 
-def edition_plan(site, output, chrome, spider_minutes=2, active_minutes=10):
+# Three minutes: with 36 pages the Client Spider clicked the waiting room's button only 97 to 109 seconds in,
+# and in one practice scan not within two minutes, so a crawl limit, not detection, decided the PTK finding.
+def edition_plan(site, output, chrome, spider_minutes=3, active_minutes=10):
     """Crawl, wait for the passive scan and attack an edition, signed in to its portal as the patient."""
     sign_in = site.base + "/portal/sign-in"
     context = {
@@ -227,7 +229,7 @@ def edition_score(found, edition):
             "reclassified": sorted(map(_label, reclassified))}
 
 
-def measure_edition(installation, browser, edition, chrome, config=(), keep=None, spider_minutes=2,
+def measure_edition(installation, browser, edition, chrome, config=(), keep=None, spider_minutes=3,
                     active_minutes=10):
     with clinic.clinic_site(edition) as site, TemporaryDirectory() as tmp:
         work = Path(tmp)

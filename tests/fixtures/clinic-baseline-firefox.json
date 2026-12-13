@@ -1,11 +1,11 @@
 {
-  "note": "Two scans of each edition on 10 December 2026 in Java CI, from runs 48496303470 (b88fb00) and 48499955401 (17bd22e, both attempts): Linux packages with the scan browser guard, Firefox 161, loopback only. Two failed scans of those runs are left out: a lookalikes scan with an SQL injection false positive on a request sent without the session cookie, and a practice scan whose time-limited Client Spider never opened the waiting room.",
+  "note": "Two scans of each edition on 13 December 2026 in a WSL Docker lab: Linux package built from the working tree of 19a3e2d with the 25-issue practice edition, 3-minute spiders, Firefox 162 (PTK's own crawl too), loopback only. With 2-minute spiders one of two practice scans in the lab and both of Java CI's on 19a3e2d never opened the waiting room.",
   "browser": "firefox",
   "editions": {
     "lookalikes": {
       "runs": 2,
       "seeded": 0,
-      "negatives": 39,
+      "negatives": 44,
       "categories": {
         "passive": {
           "seeded": 0,
@@ -28,13 +28,13 @@
       "false_positives": [
         "ptk /blog/escaping"
       ],
-      "least_signed_in_requests": 1915,
+      "least_signed_in_requests": 3056,
       "most_sign_out_requests": 0
     },
     "patched": {
       "runs": 2,
       "seeded": 0,
-      "negatives": 31,
+      "negatives": 36,
       "categories": {
         "passive": {
           "seeded": 0,
@@ -55,21 +55,21 @@
       "detected": [],
       "flaky_detections": [],
       "false_positives": [],
-      "least_signed_in_requests": 1549,
+      "least_signed_in_requests": 2523,
       "most_sign_out_requests": 0
     },
     "practice": {
       "runs": 2,
-      "seeded": 19,
+      "seeded": 25,
       "negatives": 16,
       "categories": {
         "passive": {
-          "seeded": 11,
+          "seeded": 14,
           "precision": 1.0,
           "recall": 1.0
         },
         "active": {
-          "seeded": 7,
+          "seeded": 10,
           "precision": 1.0,
           "recall": 1.0
         },
@@ -82,27 +82,33 @@
       "detected": [
         "10010 /portal/preferences",
         "10010 /preferences",
+        "10017 /booking",
         "10020 /legacy/leaflet",
         "10021 /legacy/leaflet",
+        "10024 /appointments/confirm",
         "10036 /status",
         "10037 /status",
         "10038 /legacy/leaflet",
         "10054 /preferences",
+        "10062 /payments/receipt",
         "10098 /api/opening-times",
         "10202 /newsletter",
         "2 /contact",
         "20019 /go to",
+        "40003 /language lang",
+        "40012 /language lang",
         "40012 /portal/messages q",
         "40012 /search q",
         "40018 /api/leaflets id",
         "40018 /portal/records id",
         "6 /leaflets/download name",
         "90020 /tools/ping host",
+        "90035 /reminders/preview message",
         "ptk /waiting-room"
       ],
       "flaky_detections": [],
       "false_positives": [],
-      "least_signed_in_requests": 1454,
+      "least_signed_in_requests": 2365,
       "most_sign_out_requests": 0
     }
   }
