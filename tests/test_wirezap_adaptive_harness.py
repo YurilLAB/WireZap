@@ -5,7 +5,11 @@ from contextlib import contextmanager, nullcontext
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import threading
 import time
@@ -261,6 +265,40 @@ class RunAdaptiveTest(unittest.TestCase):
         self.assertEqual(result["runner_stop"], "scan_timeout")
         self.assertEqual(calls(server, "stop"), [{"scanId": "1"}])
         self.assertEqual(calls(server, "scan")[0]["guest"], "false")
+
+
+@unittest.skipUnless(hasattr(os, "killpg") and hasattr(signal, "SIGQUIT"), "process groups and SIGQUIT")
+class StopDaemonTest(unittest.TestCase):
+    # Stands in for a JVM whose shutdown hangs: SIGQUIT makes it print its threads and carry on, as HotSpot does.
+    HANGS = ("import signal, sys, time\n"
+             "signal.signal(signal.SIGQUIT, lambda *_: (print('Full thread dump', flush=True)))\n"
+             "print('ready', flush=True)\n"
+             "while True: time.sleep(0.05)\n")
+
+    class _Api:
+        def call(self, *args):
+            return {}
+
+    def test_a_daemon_that_does_not_shut_down_prints_its_threads_before_it_is_killed(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "zap.out"
+            with out.open("wb") as log:
+                process = subprocess.Popen([sys.executable, "-c", self.HANGS], stdout=log, start_new_session=True)
+                deadline = time.monotonic() + 20
+                while b"ready" not in out.read_bytes() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                code = discovery._stop_daemon(process, self._Api(), grace=0.5, dump_wait=1)
+            self.assertEqual(code, -signal.SIGKILL)
+            self.assertIn(b"Full thread dump", out.read_bytes())
+
+    def test_a_daemon_that_shuts_down_is_not_asked_for_threads(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "zap.out"
+            with out.open("wb") as log:
+                process = subprocess.Popen([sys.executable, "-c", "print('bye')"], stdout=log, start_new_session=True)
+                code = discovery._stop_daemon(process, self._Api(), grace=10, dump_wait=1)
+            self.assertEqual(code, 0)
+            self.assertNotIn(b"Full thread dump", out.read_bytes())
 
 
 class CrawlEditionsAdaptiveTest(unittest.TestCase):

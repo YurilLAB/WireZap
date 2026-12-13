@@ -229,7 +229,7 @@ jobs:
             PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 tests/with_loopback_only.py \
             --inside "$(readlink /proc/self/ns/net)" /usr/bin/python3 tests/benchmark_wirezap_crawl_editions.py \
             "${installations[0]}" /usr/bin/true --engine spiderAdaptive --minutes 5 --seed 7 \
-            --output "$RUNNER_TEMP/wirezap-crawls-adaptive.jsonl"
+            --keep "$RUNNER_TEMP/wirezap-crawls-kept" --output "$RUNNER_TEMP/wirezap-crawls-adaptive.jsonl"
       - name: Fail on an Adaptive Spider crawl regression
         if: always()
         shell: bash

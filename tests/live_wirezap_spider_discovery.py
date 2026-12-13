@@ -557,13 +557,21 @@ def export_har_entries(api, bases):
     return entries
 
 
-def _stop_daemon(process, api, grace=30):
-    """Ask the daemon to shut down, then make sure nothing of it is left; return its exit code."""
+def _stop_daemon(process, api, grace=30, dump_wait=3):
+    """Ask the daemon to shut down, then make sure nothing of it is left; return its exit code.
+
+    A daemon still running after the grace is asked for a thread dump first (SIGQUIT: the JVM prints every
+    thread's stack to its standard output, the run's log, and keeps running), so a hung shutdown can be read."""
     if process.poll() is None:
         with suppress(OSError, HTTPException, ZapApiError, ValueError):
             api.call("core", "action", "shutdown")
         with suppress(subprocess.TimeoutExpired):
             process.wait(timeout=grace)
+    if process.poll() is None:
+        with suppress(ProcessLookupError, PermissionError, AttributeError):
+            os.killpg(process.pid, signal.SIGQUIT)
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=dump_wait)
     with suppress(ProcessLookupError, PermissionError, AttributeError):
         os.killpg(process.pid, signal.SIGKILL)
     process.wait()
