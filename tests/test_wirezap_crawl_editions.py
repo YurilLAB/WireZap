@@ -205,6 +205,21 @@ class CrawlGateTest(unittest.TestCase):
         # A count may grow to twice the largest recorded one, or by a fixed margin, whichever is more.
         self.assertEqual(gate.compare(row(trap_requests={"calendar": 19}, origin_requests=90), recorded), ([], []))
 
+    def test_a_crawler_that_asks_for_the_maze_aliases_again_regresses(self):
+        # The Adaptive Spider asks for the exhibition list once: 0 aliases. Both aliases, even twice each, stay
+        # under the slack of an endless trap; they are a regression all the same.
+        maze = gate.build_baseline([row(edition="maze", trap_requests={"aliases": 0})])
+        recorded = maze["runs"]["maze/spider/anonymous"]
+        self.assertEqual(gate.compare(row(edition="maze", trap_requests={"aliases": 1}), recorded)[0], [])
+        self.assertEqual(gate.compare(row(edition="maze", trap_requests={"aliases": 2}), recorded)[0],
+                         ["2 requests in the aliases trap (at most 0 recorded)"])
+        # A spider that always asks for both is held to what it was recorded asking.
+        classic = gate.build_baseline([row(edition="maze", trap_requests={"aliases": 4})])["runs"]
+        self.assertEqual(gate.compare(row(edition="maze", trap_requests={"aliases": 5}),
+                                      classic["maze/spider/anonymous"])[0], [])
+        self.assertEqual(len(gate.compare(row(edition="maze", trap_requests={"aliases": 6}),
+                                          classic["maze/spider/anonymous"])[0]), 1)
+
     def test_a_run_that_stops_at_its_time_limit_is_judged_by_how_many_pages_it_reached(self):
         limited = [row(time_limited=True, http=["home", "visit", "archive", "calendar"], missing=[]),
                    row(time_limited=True, http=["home", "contact", "archive", "visit"], missing=["calendar"])]

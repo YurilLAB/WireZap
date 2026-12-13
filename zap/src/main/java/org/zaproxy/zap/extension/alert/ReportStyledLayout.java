@@ -77,7 +77,9 @@ final class ReportStyledLayout {
         LABEL(10.5f, 15, true, TEAL, 8, 0),
         BODY(10.5f, 15, false, INK, 0, 0),
         ITEM(10.5f, 15, false, INK, 0, 14),
-        QUOTE(9.5f, 13.5f, false, INK, 0, 14);
+        QUOTE(9.5f, 13.5f, false, INK, 0, 14),
+        // A numbered item ("1. "): its number at the margin, its text in line after it.
+        NUMBERED(10.5f, 15, false, INK, 0, 18);
 
         final float size;
         final float leading;
@@ -138,6 +140,13 @@ final class ReportStyledLayout {
                 kind = Kind.QUOTE;
                 rest = rest.substring(4);
             }
+            String number = "";
+            var numbered = NUMBERED.matcher(rest);
+            if (kind == Kind.BODY && numbered.lookingAt()) {
+                kind = Kind.NUMBERED;
+                number = numbered.group(1);
+                rest = rest.substring(numbered.end());
+            }
             rest = rest.strip();
             if (rest.isEmpty()) {
                 continue;
@@ -162,13 +171,17 @@ final class ReportStyledLayout {
                 if (rows.size() >= MAX_ROWS) {
                     throw new ReportReviewPdf.UnsupportedTextException();
                 }
-                rows.add(new Row(kind, row, first, risk, first ? tag : "", first && gap));
+                String label = kind == Kind.NUMBERED ? number : tag;
+                rows.add(new Row(kind, row, first, risk, first ? label : "", first && gap));
                 first = false;
             }
             gap = false;
         }
         return rows;
     }
+
+    private static final java.util.regex.Pattern NUMBERED =
+            java.util.regex.Pattern.compile("(\\d{1,3}\\.) ");
 
     /** "High risk: " in the desktop's language, as {@link FindingsReport} writes it. */
     private static String riskPrefix(int risk) {
@@ -206,6 +219,7 @@ final class ReportStyledLayout {
                     float keep =
                             row.kind() == Kind.BODY
                                             || row.kind() == Kind.ITEM
+                                            || row.kind() == Kind.NUMBERED
                                             || row.kind() == Kind.QUOTE
                                     ? row.kind().leading
                                     : row.kind().leading + 2 * Kind.BODY.leading;
@@ -226,6 +240,9 @@ final class ReportStyledLayout {
         private PDPageContentStream content;
         private float y;
         private boolean pageStart;
+        // The risk tag of the finding heading being written: its later rows start where its text
+        // does, after the tag.
+        private String findingTag = "";
 
         Pen(PDDocument document, PDType0Font font, MessageDigest digest) throws IOException {
             this.document = document;
@@ -277,6 +294,9 @@ final class ReportStyledLayout {
             if (kind == Kind.ITEM && row.first()) {
                 dot(LEFT + 4, y + kind.size * 0.32f, 1.7f, TEAL);
             }
+            if (kind == Kind.NUMBERED && row.first()) {
+                text(row.tag(), LEFT, y, kind);
+            }
             if (kind == Kind.QUOTE) {
                 content.setNonStrokingColor(RULE);
                 content.addRect(LEFT + 3, y - 3.5f, 2, kind.leading);
@@ -285,8 +305,9 @@ final class ReportStyledLayout {
             if (row.risk() >= 0) {
                 if (row.first()) {
                     tag(row.tag(), x, y, RISK[row.risk()]);
+                    findingTag = row.tag();
                 }
-                x += tagWidth(font, row.tag());
+                x += tagWidth(font, findingTag);
             }
             text(row.text(), x, y, kind);
             if (row.first() && kind == Kind.TITLE) {

@@ -108,7 +108,10 @@ final class ReportReviewDialog extends JDialog {
     }
 
     private final JTextArea text = new ReviewArea();
-    private final JLabel source = new JLabel();
+
+    /** Where the report came from and what to check; it wraps in a narrow window. */
+    private final JTextArea source = new StatusArea();
+
     private final JTextArea status = new StatusArea();
     private final JButton open = button("open", () -> openReport(false));
     private final JButton recover = button("recover", () -> openReport(true));
@@ -245,7 +248,9 @@ final class ReportReviewDialog extends JDialog {
             startCounts.addActionListener(event -> startFrom(false));
             startCounts.setEnabled(snapshot != null);
             var choices = new JPanel(new FlowLayout(FlowLayout.TRAILING, 8, 0));
-            choices.add(new JLabel(msg("startfrom")));
+            var startLabel = new JLabel(msg("startfrom"));
+            startLabel.setLabelFor(startFindings);
+            choices.add(startLabel);
             choices.add(startFindings);
             choices.add(startCounts);
             sourceRow.add(choices, BorderLayout.LINE_END);
@@ -253,7 +258,7 @@ final class ReportReviewDialog extends JDialog {
         top.add(sourceRow, BorderLayout.PAGE_END);
 
         text.setName("wirezap.reportreview.text");
-        source.setLabelFor(text);
+        source.setName("wirezap.reportreview.source");
         text.addCaretListener(event -> refreshActions());
         var editActions = actionRow("groupredact", groups);
         find.setToolTipText(msg("findtip"));
@@ -341,7 +346,7 @@ final class ReportReviewDialog extends JDialog {
             startFindings.setSelected(true);
             load(findings, "findingsource");
         } else if (snapshot == null) {
-            source.setText(msg("choosefirst"));
+            setSource(msg("choosefirst"));
             status.setText(msg("hint"));
             refreshActions();
         } else {
@@ -407,6 +412,12 @@ final class ReportReviewDialog extends JDialog {
         return button;
     }
 
+    /** Shows where the report came from, which also names the report text for screen readers. */
+    private void setSource(String value) {
+        source.setText(value);
+        text.getAccessibleContext().setAccessibleName(value);
+    }
+
     // A fresh document also drops undo listeners or cached edits installed by a look and feel.
     private static void replaceText(JTextArea area, String value) {
         var document = new PlainDocument();
@@ -416,9 +427,9 @@ final class ReportReviewDialog extends JDialog {
             throw new IllegalStateException(e);
         }
         // Swing's word-wrapped view can spend seconds laying out a large unbroken JSON line.
-        // Switch to scrolling before installing large inputs, and re-enable wrapping for short
-        // ones.
-        boolean wrap = value.length() <= 16_384;
+        // Switch to scrolling before installing such a line, and wrap anything else, however long:
+        // a findings report of many short lines must not need scrolling sideways.
+        boolean wrap = longestLine(value) <= MAX_WRAPPED_LINE;
         if (!wrap) {
             area.setLineWrap(false);
         }
@@ -429,6 +440,22 @@ final class ReportReviewDialog extends JDialog {
         area.setCaretPosition(0);
     }
 
+    /** The longest line that is still wrapped, in characters. */
+    static final int MAX_WRAPPED_LINE = 16_384;
+
+    static int longestLine(String value) {
+        int longest = 0;
+        for (int start = 0; start <= value.length(); ) {
+            int end = value.indexOf('\n', start);
+            if (end < 0) {
+                end = value.length();
+            }
+            longest = Math.max(longest, end - start);
+            start = end + 1;
+        }
+        return longest;
+    }
+
     private void load(String value, String label) {
         originalProtected = false;
         hasReport = true;
@@ -436,7 +463,7 @@ final class ReportReviewDialog extends JDialog {
         loadedPrint = history.fingerprint(value);
         savedPrint = loadedPrint;
         display(value);
-        source.setText(msg(label));
+        setSource(msg(label));
         status.setText(msg("hint"));
         refreshActions();
     }
@@ -826,8 +853,10 @@ final class ReportReviewDialog extends JDialog {
                 new JScrollPane(
                         listedView,
                         JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
-                        JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-        scroll.setPreferredSize(new Dimension(UIScale.scale(250), UIScale.scale(120)));
+                        // A row wider than the list (a long kind, a far line) scrolls, not cut.
+                        JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+        // Wide enough for "Authorization header value, line 1234"; longer rows scroll.
+        scroll.setPreferredSize(new Dimension(UIScale.scale(300), UIScale.scale(120)));
         var panel = new JPanel(new BorderLayout(0, 6));
         panel.add(listedTitle, BorderLayout.PAGE_START);
         panel.add(scroll, BorderLayout.CENTER);
@@ -860,10 +889,11 @@ final class ReportReviewDialog extends JDialog {
         }
         listedTitle.setText(msg("listedscanning"));
         var passages = List.copyOf(new LinkedHashSet<>(history.passages()));
-        new SwingWorker<List<Listed>, Void>() {
+        new SwingWorker<Scan, Void>() {
             @Override
-            protected List<Listed> doInBackground() {
-                return listedIn(shown, ReportSensitiveText.find(shown, passages));
+            protected Scan doInBackground() {
+                var found = ReportSensitiveText.find(shown, passages);
+                return new Scan(listedIn(shown, found), found.size());
             }
 
             @Override
@@ -881,6 +911,9 @@ final class ReportReviewDialog extends JDialog {
             }
         }.execute();
     }
+
+    /** What a scan listed, and how many it found in all (more than it lists past the cap). */
+    record Scan(List<Listed> listed, int found) {}
 
     static List<Listed> listedIn(String shown, List<ReportSensitiveText.Finding> findings) {
         var sorted = new ArrayList<>(findings);
@@ -919,17 +952,25 @@ final class ReportReviewDialog extends JDialog {
         return line.substring(0, line.offsetByCodePoints(0, 31)) + "\u2026";
     }
 
-    private void showScan(String shown, List<Listed> found) {
+    private void showScan(String shown, Scan scan) {
+        var found = scan.listed();
         scannedText = shown;
         listCurrent = true;
         listed.addAll(found);
-        listedTitle.setText(
-                found.isEmpty()
-                        ? msg("listednone")
-                        : Constant.messages.getString(
-                                "wirezap.reportreview.listedcount", found.size()));
+        listedTitle.setText(listedTitle(found.size(), scan.found()));
         mark(shown, found);
         refreshActions();
+    }
+
+    /** The list's title: how many were found, and how many of them are listed. */
+    static String listedTitle(int listedCount, int found) {
+        if (found == 0) {
+            return msg("listednone");
+        }
+        return found > listedCount
+                ? Constant.messages.getString(
+                        "wirezap.reportreview.listedcount.capped", found, listedCount)
+                : Constant.messages.getString("wirezap.reportreview.listedcount", found);
     }
 
     private void clearMarks() {
@@ -1019,7 +1060,8 @@ final class ReportReviewDialog extends JDialog {
         }
         if (!confirmWithCounts(
                 Constant.messages.getString(
-                        "wirezap.reportreview.confirmlisted",
+                        "wirezap.reportreview.confirmlisted"
+                                + (items.size() == 1 ? ".one" : ".many"),
                         items.size(),
                         breakdown.toString().stripTrailing()),
                 msg("redactlisted"))) {
@@ -1045,7 +1087,7 @@ final class ReportReviewDialog extends JDialog {
                 },
                 after -> {
                     if (after == null) {
-                        status.setText(msg("toolarge"));
+                        status.setText(msg("toolargelisted"));
                         return;
                     }
                     history.record(
@@ -1057,7 +1099,9 @@ final class ReportReviewDialog extends JDialog {
                     text.setCaretPosition(Math.min(first, after.length()));
                     status.setText(
                             Constant.messages.getString(
-                                    "wirezap.reportreview.removedlisted", items.size()));
+                                    "wirezap.reportreview.removedlisted"
+                                            + (items.size() == 1 ? ".one" : ".many"),
+                                    items.size()));
                     refreshActions();
                 },
                 "editfailed");
@@ -1086,6 +1130,7 @@ final class ReportReviewDialog extends JDialog {
                             super.getListCellRendererComponent(
                                     list, shown, index, selected, focused);
             label.setBorder(BorderFactory.createEmptyBorder(3, 6, 3, 6));
+            label.setToolTipText(where + ": " + item.preview());
             label.getAccessibleContext().setAccessibleName(where + ": " + item.preview());
             return label;
         }

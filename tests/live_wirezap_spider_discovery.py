@@ -589,7 +589,9 @@ def _stop_daemon(process, api, grace=30, dump_wait=3):
     """Ask the daemon to shut down, then make sure nothing of it is left; return its exit code.
 
     A daemon still running after the grace is asked for a thread dump first (SIGQUIT: the JVM prints every
-    thread's stack to its standard output, the run's log, and keeps running), so a hung shutdown can be read."""
+    thread's stack to its standard output, the run's log, and keeps running), so a hung shutdown can be read.
+    Only the JVM is asked (zap.sh execs it): a browser in its process group would dump core on SIGQUIT. The whole
+    group is killed after."""
     if process.poll() is None:
         with suppress(OSError, HTTPException, ZapApiError, ValueError):
             api.call("core", "action", "shutdown")
@@ -597,7 +599,7 @@ def _stop_daemon(process, api, grace=30, dump_wait=3):
             process.wait(timeout=grace)
     if process.poll() is None:
         with suppress(ProcessLookupError, PermissionError, AttributeError):
-            os.killpg(process.pid, signal.SIGQUIT)
+            os.kill(process.pid, signal.SIGQUIT)
         with suppress(subprocess.TimeoutExpired):
             process.wait(timeout=dump_wait)
     with suppress(ProcessLookupError, PermissionError, AttributeError):

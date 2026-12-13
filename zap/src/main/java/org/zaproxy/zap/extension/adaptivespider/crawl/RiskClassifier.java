@@ -1056,7 +1056,8 @@ public final class RiskClassifier {
     }
 
     private static final java.util.regex.Pattern UNDERSCORED_TOKEN =
-            java.util.regex.Pattern.compile("_+[a-z0-9_]*(?:token|nonce)");
+            // One underscore, then any: "_+[a-z0-9_]*" says the same but backtracks on long runs.
+            java.util.regex.Pattern.compile("_[a-z0-9_]*(?:token|nonce)");
 
     /**
      * Whether a parameter is named for its action beyond {@link #ACTION_PARAMS}: its last word is

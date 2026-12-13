@@ -41,6 +41,9 @@ import sys
 RECORD = "crawl_edition"
 # A count may grow this much over the largest recorded one before it is a regression.
 TRAP_SLACK = (2, 10)
+# A trap whose links run out: the maze links two aliases of one page, so a crawler that asks for them again
+# makes a few requests at most, which the slack of an endless trap would never flag.
+TRAP_SLACKS = {"aliases": (1, 1)}
 REQUEST_SLACK = (2, 50)
 # Pages a run that stopped at its time limit may reach fewer than the fewest recorded.
 TIME_LIMITED_PAGE_SLACK = 2
@@ -206,7 +209,7 @@ def compare(row, recorded):
             regressions.append(f"{count} {label} (at most {most[name]} recorded)")
     for family, count in sorted(row["trap_requests"].items()):
         recorded_most = most.get(f"trap:{family}", 0)
-        if count > _limit(recorded_most, TRAP_SLACK):
+        if count > _limit(recorded_most, TRAP_SLACKS.get(family, TRAP_SLACK)):
             regressions.append(f"{count} requests in the {family} trap (at most {recorded_most} recorded)")
     if row["origin_requests"] > _limit(most["origin_requests"], REQUEST_SLACK):
         regressions.append(f"{row['origin_requests']} requests at the site (at most {most['origin_requests']} "

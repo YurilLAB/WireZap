@@ -943,11 +943,14 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
      */
     private record Pending(List<List<Integer>> rounds, int index, String label) {}
 
-    /** Where a click went: a page of the site, by GET. */
-    private record Went(String url, String text) {}
+    /**
+     * Where a click went: a page of the site, by GET, and whether the page asked to confirm first
+     * (the crawl judges the page by that when it is followed, as it judged the click).
+     */
+    private record Went(String url, String text, boolean confirmed) {}
 
     /** A page a click went to, and the session storage the tab held then (JSON). */
-    private record FollowOn(String url, String text, String session) {}
+    private record FollowOn(String url, String text, String session, boolean confirmed) {}
 
     /**
      * After a click: where it went, if anywhere, is followed later with the session storage the tab
@@ -971,7 +974,7 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                     l.followOns.stream()
                             .anyMatch(f -> f.url().equals(w.url()) && f.session().equals(session));
             if (!known && l.followOns.size() < MAX_FOLLOWED) {
-                l.followOns.add(new FollowOn(w.url(), w.text(), session));
+                l.followOns.add(new FollowOn(w.url(), w.text(), session, w.confirmed()));
             }
         }
     }
@@ -1050,7 +1053,7 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                                     new byte[0],
                                     "document",
                                     f.text(),
-                                    false,
+                                    f.confirmed(),
                                     null));
             if (a == null || a.body().length > MAX_ANSWER_BYTES) {
                 continue;
@@ -1069,7 +1072,21 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                             from.sink,
                             from.chain + 1,
                             f.session());
-            run(next);
+            try {
+                run(next);
+            } catch (Halted | CdpBrowser.ClosedException e) {
+                throw e;
+            } catch (IOException | RuntimeException e) {
+                // That page's failure, not the page with the click: the page was explored, and a
+                // page a click loads must not count towards turning the browser off.
+                LOGGER.debug("Browser failed on {}: {}", f.url(), e.toString());
+                from.sink.gap(
+                        "error",
+                        u.getRequestUrl(),
+                        "browser: a page a click loaded not explored: " + e.getMessage());
+                closeTarget();
+                continue;
+            }
             follow(next, budget);
         }
     }
@@ -1439,7 +1456,7 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
                         l.text,
                         "navigation" + (l.confirmed ? " confirm(" : ""));
                 if (l.chain < MAX_CHAIN && l.wentTo.size() < 20 && sameOrigin(url, l.url)) {
-                    l.wentTo.add(new Went(url, l.text));
+                    l.wentTo.add(new Went(url, l.text, l.confirmed));
                 }
             } else {
                 l.sink.request(l.url, request(request, method, url, "navigation", l));

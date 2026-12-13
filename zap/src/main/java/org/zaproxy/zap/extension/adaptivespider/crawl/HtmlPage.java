@@ -304,34 +304,119 @@ public final class HtmlPage {
         }
     }
 
-    /** The addresses of a {@code srcset}: comma-separated candidates, each a URL and a size. */
+    /**
+     * The addresses of a {@code srcset}, as HTML parses it: each candidate is a URL (any run of
+     * characters but white space, commas included, as in a {@code data:} URL or {@code
+     * ?crop=faces,edges}) and its size, and a comma outside brackets ends the size.
+     */
     static List<String> srcset(String value) {
         List<String> urls = new ArrayList<>();
-        if (value.isEmpty()) {
-            return urls;
-        }
-        for (String candidate : value.split(",", MAX_EMBEDS + 1)) {
-            String url = candidate.strip().split("\\s+", 2)[0];
-            if (!url.isEmpty() && urls.size() < MAX_EMBEDS) {
+        int n = value.length();
+        int i = 0;
+        while (i < n && urls.size() < MAX_EMBEDS) {
+            while (i < n && (isHtmlSpace(value.charAt(i)) || value.charAt(i) == ',')) {
+                i++;
+            }
+            int start = i;
+            while (i < n && !isHtmlSpace(value.charAt(i))) {
+                i++;
+            }
+            String url = value.substring(start, i);
+            if (url.endsWith(",")) {
+                url = url.replaceFirst(",+$", "");
+            } else {
+                for (int depth = 0; i < n; i++) {
+                    char c = value.charAt(i);
+                    if (c == '(') {
+                        depth++;
+                    } else if (c == ')' && depth > 0) {
+                        depth--;
+                    } else if (c == ',' && depth == 0) {
+                        i++;
+                        break;
+                    }
+                }
+            }
+            if (!url.isEmpty()) {
                 urls.add(url);
             }
         }
         return urls;
     }
 
-    /** The address in a refresh value ({@code 5; url=/next}), or {@code null}. */
+    private static boolean isHtmlSpace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r';
+    }
+
+    /**
+     * The address in a refresh value, as HTML reads it ({@code 5; url=/next}, {@code 0; URL =
+     * '/next'}, {@code 0; /next}), or {@code null} when it names none: a delay alone, or a value
+     * that does not start with a delay ({@code url=/next}), which a browser ignores.
+     */
     static String refreshUrl(String content) {
-        int idx = content.toLowerCase(Locale.ROOT).indexOf("url=");
-        if (idx < 0) {
+        int n = content.length();
+        int i = skipHtmlSpace(content, 0);
+        int start = i;
+        while (i < n && content.charAt(i) >= '0' && content.charAt(i) <= '9') {
+            i++;
+        }
+        if (i == start && (i >= n || content.charAt(i) != '.')) {
             return null;
         }
-        String url = content.substring(idx + 4).trim();
-        if (url.length() > 1
-                && (url.charAt(0) == '\'' || url.charAt(0) == '"')
-                && url.charAt(url.length() - 1) == url.charAt(0)) {
-            url = url.substring(1, url.length() - 1);
+        while (i < n
+                && ((content.charAt(i) >= '0' && content.charAt(i) <= '9')
+                        || content.charAt(i) == '.')) {
+            i++;
         }
+        if (i < n) {
+            char c = content.charAt(i);
+            if (c != ';' && c != ',' && !isHtmlSpace(c)) {
+                return null;
+            }
+            i = skipHtmlSpace(content, i);
+            if (i < n && (content.charAt(i) == ';' || content.charAt(i) == ',')) {
+                i++;
+            }
+            i = skipHtmlSpace(content, i);
+        }
+        if (i >= n) {
+            return null;
+        }
+        // "url =" is optional; so are quotes around the address.
+        String url = content.substring(i);
+        if ((content.charAt(i) | 0x20) == 'u') {
+            int p = i + 1;
+            if (p + 1 < n
+                    && (content.charAt(p) | 0x20) == 'r'
+                    && (content.charAt(p + 1) | 0x20) == 'l') {
+                p = skipHtmlSpace(content, p + 2);
+                if (p < n && content.charAt(p) == '=') {
+                    url = unquoted(content, skipHtmlSpace(content, p + 1));
+                }
+            }
+        } else {
+            url = unquoted(content, i);
+        }
+        url = url.strip();
         return url.isEmpty() ? null : url;
+    }
+
+    /** The rest of a value from {@code from}, up to its closing quote if it starts with one. */
+    private static String unquoted(String value, int from) {
+        if (from < value.length() && (value.charAt(from) == '\'' || value.charAt(from) == '"')) {
+            String rest = value.substring(from + 1);
+            int end = rest.indexOf(value.charAt(from));
+            return end < 0 ? rest : rest.substring(0, end);
+        }
+        return value.substring(from);
+    }
+
+    private static int skipHtmlSpace(String value, int from) {
+        int i = from;
+        while (i < value.length() && isHtmlSpace(value.charAt(i))) {
+            i++;
+        }
+        return i;
     }
 
     public List<Link> getLinks() {

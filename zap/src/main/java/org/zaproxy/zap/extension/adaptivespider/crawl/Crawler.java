@@ -133,7 +133,7 @@ public final class Crawler {
             Pattern.compile(
                     "(?i).*\\.(?:png|jpe?g|gif|svg|ico|webp|bmp|tiff?|css|woff2?|ttf|otf|eot|mp3|mp4"
                             + "|m4a|webm|ogg|ogv|avi|mov|wav|flac|zip|gz|tgz|bz2|xz|7z|rar|tar|exe|dmg"
-                            + "|iso|msi|apk|jar|woff)$");
+                            + "|iso|msi|apk|jar|woff|avif|jxl|heic|heif|apng|svgz)$");
 
     /**
      * Whether a URL robots.txt or a sitemap gives is a gzipped sitemap ({@code sitemap.xml.gz}, the
@@ -349,7 +349,10 @@ public final class Crawler {
          * overload: its 429 changes nothing. Nor does a 429 before the host has served the crawl
          * anything: the host was limiting before the crawl got going (another client, an earlier
          * scan), so the few requests sent so far are not the rate that met the limit. Its
-         * Retry-After is still waited out.
+         * Retry-After is still waited out. A 429 to a request that went out alone (no other in any
+         * second around it, as after a wait) halves the rate but keeps the ceiling a burst set: one
+         * request measures no rate, and the ceiling it would set (0.8 a second, never raised) would
+         * hold the host down for good after a limit that was still running when the wait ended.
          *
          * @return whether the rate went down
          */
@@ -363,7 +366,7 @@ public final class Crawler {
                     handled++;
                 }
             }
-            double observed =
+            int observed =
                     Math.max(
                             1,
                             Math.max(
@@ -371,8 +374,10 @@ public final class Crawler {
                                     busiestSecond(
                                             requestSent - PACE_HISTORY_MILLIS,
                                             requestSent + 1000)));
-            double limit = Math.max(0.5, observed * 0.8);
-            ceiling = ceiling <= 0 ? limit : Math.min(ceiling, limit);
+            if (observed > 1 || ceiling <= 0) {
+                double limit = Math.max(0.5, observed * 0.8);
+                ceiling = ceiling <= 0 ? limit : Math.min(ceiling, limit);
+            }
             double base = rate > 0 ? currentRate(now) : observed;
             rate = Math.max(0.5, base / 2);
             rateUpdated = now;

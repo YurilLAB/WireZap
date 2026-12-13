@@ -23,9 +23,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Locale;
 import org.junit.jupiter.api.Test;
+import org.parosproxy.paros.Constant;
 import org.zaproxy.zap.extension.alert.ReportSensitiveText.Finding;
 import org.zaproxy.zap.extension.alert.ReportSensitiveText.Kind;
+import org.zaproxy.zap.utils.I18N;
 
 class ReportReviewListedUnitTest {
 
@@ -64,5 +67,30 @@ class ReportReviewListedUnitTest {
         }
         assertEquals(
                 ReportReviewDialog.MAX_LISTED, ReportReviewDialog.listedIn(text, findings).size());
+    }
+
+    @Test
+    void theTitleSaysWhenTheListShowsOnlyTheFirstItems() {
+        var previous = Constant.messages;
+        Constant.messages = new I18N(Locale.ENGLISH);
+        try {
+            assertEquals("Likely sensitive text: 7", ReportReviewDialog.listedTitle(7, 7));
+            assertEquals(
+                    "Likely sensitive text: 900, the first 500 listed",
+                    ReportReviewDialog.listedTitle(500, 900));
+            assertEquals(
+                    Constant.messages.getString("wirezap.reportreview.listednone"),
+                    ReportReviewDialog.listedTitle(0, 0));
+        } finally {
+            Constant.messages = previous;
+        }
+    }
+
+    @Test
+    void theLongestLineDecidesWhetherTheReportWraps() {
+        assertEquals(0, ReportReviewDialog.longestLine(""));
+        assertEquals(3, ReportReviewDialog.longestLine("ab\ncde\n"));
+        assertEquals(5, ReportReviewDialog.longestLine("a\nbcdef"));
+        assertEquals(4, ReportReviewDialog.longestLine("\n\n\nabcd"));
     }
 }

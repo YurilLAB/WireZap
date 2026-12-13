@@ -53,6 +53,7 @@ import javax.swing.JDialog;
 import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPasswordField;
+import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
@@ -1208,5 +1209,119 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                                         .getAccessibleContext()
                                         .getAccessibleText()
                                         .getSelectedText()));
+    }
+
+    @Test
+    void aLongReportOfShortLinesStillWraps() {
+        executeInEdt(() -> review.target().dispose());
+        // A findings report of many findings: longer than a screenful, but no line is long.
+        String report =
+                ("A finding's description, long enough to need wrapping in the review. ".repeat(20)
+                                + "\n")
+                        .repeat(30);
+        showReport(report);
+        assertTrue(executeInEdt(() -> ((JTextArea) text.target()).getLineWrap()));
+        text.requireText(report);
+    }
+
+    @Test
+    void whereTheReportCameFromWrapsInANarrowWindow() {
+        executeInEdt(() -> review.target().dispose());
+        String findings = "# Security findings\n\nNothing that needs fixing was found.\n";
+        showFindings(findings, "WireZap alert summary\n\nHigh: 0\n");
+        executeInEdt(
+                () -> {
+                    review.target().setSize(720, 520);
+                    review.target().validate();
+                });
+        robot().waitForIdle();
+        var source = (JTextArea) review.textBox("wirezap.reportreview.source").target();
+        String advice = "Check the highlighted text before sharing.";
+        Pause.pause(
+                new Condition("the source line wraps to show all of it") {
+                    @Override
+                    public boolean test() {
+                        return executeInEdt(
+                                () ->
+                                        source.getText().endsWith(advice)
+                                                && source.getHeight()
+                                                        >= 2
+                                                                * source.getFontMetrics(
+                                                                                source.getFont())
+                                                                        .getHeight()
+                                                && source.getWidth() <= review.target().getWidth());
+                    }
+                },
+                5000);
+        assertEquals(
+                source.getText(),
+                executeInEdt(() -> text.target().getAccessibleContext().getAccessibleName()));
+    }
+
+    @Test
+    void oneListedItemIsNamedAsOneAndItsRowCanBeReadInFull() {
+        executeInEdt(() -> review.target().dispose());
+        String source = "Report\nContact bob@example.org for access.\n";
+        showReport(source);
+        awaitListed(1);
+        String row =
+                executeInEdt(
+                        () -> {
+                            var list = listed();
+                            var cell =
+                                    (JComponent)
+                                            list.getCellRenderer()
+                                                    .getListCellRendererComponent(
+                                                            list,
+                                                            list.getModel().getElementAt(0),
+                                                            0,
+                                                            false,
+                                                            false);
+                            return cell.getToolTipText();
+                        });
+        assertEquals("Email address, line 2: bob@example.org", row);
+        assertEquals(
+                JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED,
+                (int)
+                        executeInEdt(
+                                () ->
+                                        ((JScrollPane)
+                                                        SwingUtilities.getAncestorOfClass(
+                                                                JScrollPane.class, listed()))
+                                                .getHorizontalScrollBarPolicy()));
+
+        activate(review.button(withText("Redact All Listed")));
+        var pane = findOptionPane().using(robot()).target();
+        String asked = executeInEdt(() -> String.valueOf(pane.getMessage()));
+        assertTrue(
+                asked.startsWith("Redact the listed item? It is replaced with [REDACTED]."), asked);
+        answerYes();
+        awaitStatus("Redacted 1 item. Review the visible text before saving.");
+        awaitReviewedText("Report\nContact [REDACTED] for access.\n");
+    }
+
+    @Test
+    void redactingEveryListedItemPastTheSizeLimitSaysHowToRedactThemInstead() {
+        executeInEdt(() -> review.target().dispose());
+        // 400 short addresses (u0@ex.io to ub3@ex.io) that grow by 436 bytes in all as
+        // [REDACTED], in a report 300 bytes short of the size limit.
+        var report = new StringBuilder();
+        for (int i = 0; i < 400; i++) {
+            report.append('u').append(Integer.toString(i, 36)).append("@ex.io\n");
+        }
+        String line = "Filler line of the report, long enough to be read as text and wrapped.\n";
+        while (report.length() + line.length() <= ReportReviewFiles.MAX_TEXT_BYTES - 300) {
+            report.append(line);
+        }
+        String source = report.toString();
+        showReport(source);
+        awaitListed(400);
+        activate(review.button(withText("Redact All Listed")));
+        answerYes();
+        awaitStatus(
+                "Replacing every listed item with [REDACTED] would exceed the review size limit."
+                        + " Select longer passages that hold the listed items and redact those"
+                        + " instead.");
+        assertEquals(source, executeInEdt(() -> text.target().getText()));
     }
 }

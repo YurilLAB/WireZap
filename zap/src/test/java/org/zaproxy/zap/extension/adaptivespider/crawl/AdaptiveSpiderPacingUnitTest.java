@@ -242,4 +242,28 @@ class AdaptiveSpiderPacingUnitTest extends CrawlTestBase {
         g.noteSent(5_000 + Crawler.PACE_HISTORY_MILLIS + 1);
         assertThat(g.sent.size(), is(1));
     }
+
+    @Test
+    void aLimitStillRunningAfterItsWaitSlowsTheHostWithoutPinningItBelowOneASecond() {
+        Crawler.HostGate g = servedGate();
+        // A burst meets the limit: the ceiling is 80% of its rate.
+        for (int i = 0; i < 40; i++) {
+            g.noteSent(10_000 + i * 20);
+        }
+        assertThat(g.slowDown(10_800, 10_780), is(true));
+        assertThat(g.ceiling, closeTo(32.0, 0.001));
+        // Its Retry-After (30 s) is waited out, and the request sent again alone is refused too:
+        // the limit's window had not ended. The rate halves; the ceiling stays the burst's.
+        g.noteSent(41_000);
+        assertThat(g.slowDown(41_050, 41_000), is(true));
+        assertThat(g.ceiling, closeTo(32.0, 0.001));
+        assertThat(g.rate, closeTo(16.0, 0.001));
+        // A minute on, the host is paced near the burst's ceiling, not at 0.8 a second.
+        assertThat(g.currentRate(100_000), closeTo(32.0, 0.001));
+        // A host whose first limit is met by a lone request is still capped by it.
+        Crawler.HostGate slow = servedGate();
+        slow.noteSent(5_000);
+        assertThat(slow.slowDown(5_100, 5_000), is(true));
+        assertThat(slow.ceiling, closeTo(0.8, 0.001));
+    }
 }

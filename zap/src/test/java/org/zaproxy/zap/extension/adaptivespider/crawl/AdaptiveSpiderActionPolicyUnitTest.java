@@ -28,8 +28,10 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.page;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -525,5 +527,19 @@ class AdaptiveSpiderActionPolicyUnitTest extends CrawlTestBase {
         assertThat(
                 p.refusal(RiskClass.CHANGE, url(HOST + "/b")), is("not on the change allowlist"));
         assertThat(p.toString(), is("readAndChange changeAllowlist=1"));
+    }
+
+    @Test
+    void aLongUnderscoredNameIsJudgedInLinearTime() {
+        // A page may name a field with any number of underscores; each must not cost a scan of
+        // the rest.
+        String name = "_".repeat(100_000) + "x";
+        assertTimeoutPreemptively(
+                Duration.ofSeconds(2),
+                () -> assertThat(RiskClassifier.isCsrfName(name), is(false)));
+        assertThat(RiskClassifier.isCsrfName("_wpnonce"), is(true));
+        assertThat(RiskClassifier.isCsrfName("__elgg_token"), is(true));
+        assertThat(RiskClassifier.isCsrfName("__RequestVerificationToken"), is(true));
+        assertThat(RiskClassifier.isCsrfName("_page"), is(false));
     }
 }

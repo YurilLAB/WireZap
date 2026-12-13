@@ -373,4 +373,22 @@ class ReportSensitiveTextUnitTest {
             assertEquals(2, result.size());
         }
     }
+
+    @Test
+    void findsKeysAndTokensAsAReportQuotesThem() {
+        // A report indents evidence by four spaces.
+        String indented =
+                "-----BEGIN RSA PRIVATE KEY-----\n    MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n"
+                        + "    AgEAAoIBAQC7VJTUt9Us8cKj";
+        assertEquals(
+                List.of("PRIVATE_KEY: " + indented),
+                found("#### Evidence\n    " + indented + "\n\n#### References\n"));
+        assertEquals(
+                List.of(),
+                found("    -----BEGIN RSA PRIVATE KEY-----\n    see the file on the server\n"));
+        // A token cut short before its signature, as evidence cut to length.
+        String cut = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0";
+        assertEquals(List.of("TOKEN: " + cut), found("    sent " + cut + " \u2026"));
+        assertEquals(List.of(), found("eyJhbGciOiJIUzI1NiJ9 alone is a header, not a token"));
+    }
 }

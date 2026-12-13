@@ -291,6 +291,28 @@ class StopDaemonTest(unittest.TestCase):
             self.assertEqual(code, -signal.SIGKILL)
             self.assertIn(b"Full thread dump", out.read_bytes())
 
+    def test_only_the_daemon_is_asked_for_threads_not_a_browser_it_started(self):
+        # A browser the daemon starts is in its process group; SIGQUIT would make it dump core.
+        browser = ("import signal, time\n"
+                   "signal.signal(signal.SIGQUIT, lambda *_: (print('browser quit', flush=True)))\n"
+                   "print('browser ready', flush=True)\n"
+                   "while True: time.sleep(0.05)\n")
+        daemon = ("import signal, subprocess, sys, time\n"
+                  "signal.signal(signal.SIGQUIT, lambda *_: (print('Full thread dump', flush=True)))\n"
+                  f"subprocess.Popen([sys.executable, '-c', {browser!r}])\n"
+                  "while True: time.sleep(0.05)\n")
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "zap.out"
+            with out.open("wb") as log:
+                process = subprocess.Popen([sys.executable, "-c", daemon], stdout=log, start_new_session=True)
+                deadline = time.monotonic() + 20
+                while b"browser ready" not in out.read_bytes() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                code = discovery._stop_daemon(process, self._Api(), grace=0.5, dump_wait=1)
+            self.assertEqual(code, -signal.SIGKILL)
+            self.assertIn(b"Full thread dump", out.read_bytes())
+            self.assertNotIn(b"browser quit", out.read_bytes())
+
     def test_a_daemon_that_shuts_down_is_not_asked_for_threads(self):
         with TemporaryDirectory() as tmp:
             out = Path(tmp) / "zap.out"

@@ -26,9 +26,12 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.FormatStyle;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import org.parosproxy.paros.Constant;
@@ -91,6 +94,9 @@ final class FindingsReport {
         var hosts = new TreeSet<String>();
         long falsePositives = 0;
         long unclassified = 0;
+        // A finding's places: alerts at one method, URL and parameter (forms or evidence apart)
+        // are one place, also across the rules a finding is merged from.
+        var spots = new HashMap<String, Set<Place>>();
         synchronized (model) {
             AlertNode root = model.getRoot();
             for (int i = 0; i < root.getChildCount(); i++) {
@@ -108,13 +114,14 @@ final class FindingsReport {
                     }
                     continue;
                 }
-                Finding finding = finding(group, risk, hosts);
+                Finding finding = finding(group, risk, hosts, spots);
                 if (finding != null) {
                     findings.add(finding);
                 }
             }
         }
         findings = merge(findings);
+        findings.replaceAll(f -> withPlaces(f, spots.get(key(f.risk(), f.name())).size()));
         findings.sort(
                 Comparator.comparingInt(Finding::risk)
                         .reversed()
@@ -124,12 +131,32 @@ final class FindingsReport {
         return new FindingsReport(List.copyOf(findings), hosts, falsePositives, unclassified);
     }
 
-    private static Finding finding(AlertNode group, int risk, Set<String> hosts) {
+    private static String key(int risk, String name) {
+        return risk + "\n" + name;
+    }
+
+    private static Finding withPlaces(Finding f, int places) {
+        return new Finding(
+                f.name(),
+                f.risk(),
+                f.confidence(),
+                places,
+                f.places(),
+                f.description(),
+                f.solution(),
+                f.evidence(),
+                f.references(),
+                f.cweId());
+    }
+
+    private static Finding finding(
+            AlertNode group, int risk, Set<String> hosts, Map<String, Set<Place>> spots) {
         Alert first = null;
         int confidence = Alert.CONFIDENCE_LOW;
         int count = 0;
         String evidence = "";
         var places = new LinkedHashSet<Place>();
+        var at = new HashSet<Place>();
         for (int j = 0; j < group.getChildCount(); j++) {
             Alert alert = group.getChildAt(j).getAlert();
             if (alert == null) {
@@ -147,17 +174,20 @@ final class FindingsReport {
             if (host != null) {
                 hosts.add(host);
             }
+            var place =
+                    new Place(
+                            clean(alert.getMethod()),
+                            clean(alert.getUri()),
+                            clean(alert.getParam()));
+            at.add(place);
             if (places.size() < MAX_PLACES) {
-                places.add(
-                        new Place(
-                                clean(alert.getMethod()),
-                                clean(alert.getUri()),
-                                clean(alert.getParam())));
+                places.add(place);
             }
         }
         if (first == null) {
             return null;
         }
+        spots.computeIfAbsent(key(risk, clean(first.getName())), k -> new HashSet<>()).addAll(at);
         return new Finding(
                 clean(first.getName()),
                 risk,
@@ -166,7 +196,7 @@ final class FindingsReport {
                 List.copyOf(places),
                 paragraph(first.getDescription()),
                 paragraph(first.getSolution()),
-                shorten(clean(evidence), MAX_EVIDENCE),
+                evidence(evidence),
                 references(first.getReference()),
                 first.getCweId());
     }
@@ -255,32 +285,46 @@ final class FindingsReport {
         }
 
         var serious = findings.stream().filter(f -> f.risk() >= Alert.RISK_LOW).toList();
+        // The size so far, kept as the report grows: encoding the whole report again for each
+        // section takes seconds on a large Alerts tab.
+        long used;
         if (!serious.isEmpty()) {
             out.append("## ").append(msg("list")).append("\n\n");
+            used = bytes(out);
             int written = 0;
             for (Finding finding : serious) {
                 var section = new StringBuilder();
                 details(section, finding);
-                if (bytes(out) + bytes(section) > limit()) {
-                    out.append(plural("cut", serious.size() - written, serious.size() - written))
-                            .append("\n\n");
+                long size = bytes(section);
+                if (used + size > limit()) {
+                    String cut =
+                            plural("cut", serious.size() - written, serious.size() - written)
+                                    + "\n\n";
+                    out.append(cut);
+                    used += bytes(cut);
                     break;
                 }
                 out.append(section);
+                used += size;
                 written++;
             }
+        } else {
+            used = bytes(out);
         }
 
         var notes = findings.stream().filter(f -> f.risk() == Alert.RISK_INFO).toList();
-        if (!notes.isEmpty() && bytes(out) < limit()) {
-            out.append("## ").append(msg("notes")).append("\n\n");
-            out.append(msg("notes.intro")).append("\n\n");
+        if (!notes.isEmpty() && used < limit()) {
+            String head = "## " + msg("notes") + "\n\n" + msg("notes.intro") + "\n\n";
+            out.append(head);
+            used += bytes(head);
             for (Finding note : notes) {
                 String line = "- " + plural("note", note.count(), note.name(), note.count()) + "\n";
-                if (bytes(out) + line.length() * 4L > limit()) {
+                long size = bytes(line);
+                if (used + size > limit()) {
                     break;
                 }
                 out.append(line);
+                used += size;
             }
             out.append("\n");
         }
@@ -473,6 +517,24 @@ final class FindingsReport {
         return out.toString().replaceAll(" {2,}", " ").strip();
     }
 
+    /**
+     * Evidence: each line cleaned, blank lines left out, then cut. The lines stay apart, so text
+     * whose shape is its line breaks (a private key) is still recognized when it is reviewed.
+     */
+    static String evidence(String value) {
+        if (value == null) {
+            return "";
+        }
+        var lines = new ArrayList<String>();
+        for (String line : value.split("\\R")) {
+            String cleaned = clean(line);
+            if (!cleaned.isEmpty()) {
+                lines.add(cleaned);
+            }
+        }
+        return shorten(String.join("\n", lines), MAX_EVIDENCE);
+    }
+
     /** Text of several lines: each line cleaned, at most one blank line in a row, then cut. */
     static String paragraph(String value) {
         if (value == null) {
@@ -500,7 +562,8 @@ final class FindingsReport {
         if (value.length() <= max) {
             return value;
         }
-        int cut = value.lastIndexOf(' ', max);
+        // At a space or a line break, if one is near the end.
+        int cut = Math.max(value.lastIndexOf(' ', max), value.lastIndexOf('\n', max));
         if (cut < max / 2) {
             cut = max;
         }

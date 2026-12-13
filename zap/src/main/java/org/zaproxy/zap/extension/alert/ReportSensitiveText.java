@@ -95,7 +95,8 @@ final class ReportSensitiveText {
                             + ASSIGN);
     private static final Pattern TOKEN =
             Pattern.compile(
-                    "eyJ[\\w-]{4,}+\\.eyJ[\\w-]{4,}+\\.[\\w-]*+"
+                    // A JSON Web Token; its signature may be cut off, as in evidence cut short.
+                    "eyJ[\\w-]{4,}+\\.eyJ[\\w-]{4,}+(?:\\.[\\w-]*+)?"
                             + "|(?:AKIA|ASIA)[0-9A-Z]{16}"
                             + "|gh[pousr]_[A-Za-z0-9]{36,}+"
                             + "|github_pat_\\w{22,}+"
@@ -325,6 +326,12 @@ final class ReportSensitiveText {
             }
             if (line == i && i > from) {
                 break;
+            }
+            // An indented key, as a report quotes it.
+            if (line > i) {
+                while (line < limit && (text.charAt(line) == ' ' || text.charAt(line) == '\t')) {
+                    line++;
+                }
             }
             int lineEnd = line;
             while (lineEnd < limit && !isLineEnd(text, lineEnd)) {

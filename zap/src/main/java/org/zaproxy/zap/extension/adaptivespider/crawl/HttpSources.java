@@ -253,9 +253,14 @@ public final class HttpSources {
 
         @Override
         public void discover(Page page, Sink sink) {
+            // At most MAX_LINKS from one answer, however many Link fields it has.
+            int links = 0;
             for (String[] field : page.getResponseHeaders()) {
                 if ("link".equalsIgnoreCase(field[0])) {
                     for (String target : linkTargets(field[1])) {
+                        if (links++ >= MAX_LINKS) {
+                            break;
+                        }
                         sink.link(page.getUrl(), target, Lead.SOURCE_LINK, "", "header");
                     }
                 } else if ("refresh".equalsIgnoreCase(field[0])) {

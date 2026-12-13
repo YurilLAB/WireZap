@@ -1910,4 +1910,73 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
                 BrowserSource.shape("GET", "http://a.test/api/a?t=1"),
                 is(not(BrowserSource.shape("GET", "http://a.test/api/b?t=1"))));
     }
+
+    @Test
+    void aPageAClickLoadsAfterAConfirmIsNotFetchedWhenItIsFollowedWithSessionStorage() {
+        // The page writes session storage, then asks to confirm. The crawl does not send the
+        // link the click names, and must not send it either when it runs the page the click
+        // loads with that storage.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<a href=\"/shelf?id=1\" onclick=\"sessionStorage"
+                                                        + ".setItem('cart', '1'); return"
+                                                        + " confirm('Sure?')\">Shelf it</a>"))
+                        .route("site.test/shelf", r -> page("Shelved", "<p>done</p>"));
+        Crawler c = crawl(site, HOST + "/", withBrowser());
+        assertThat((Integer) c.getBrowserStats().get("navigations"), greaterThan(0));
+        assertThat(arrivals(site), not(hasItem("GET http://site.test/shelf?id=1")));
+    }
+
+    @Test
+    void aPageAClickLoadsThatHangsTheBrowserIsChargedToItselfNotToThePageWithTheClick() {
+        // The page a click loads hangs only with the session storage the click left.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Plans",
+                                                "<button onclick=\"sessionStorage.setItem('plan',"
+                                                        + " 'gold'); location.href = '/stuck';\">"
+                                                        + "Choose gold</button>"))
+                        .route(
+                                "site.test/stuck",
+                                r ->
+                                        page(
+                                                "Stuck",
+                                                "<script>if (sessionStorage.getItem('plan')) {"
+                                                        + " while (true) {} }</script>"));
+        Crawler c =
+                newCrawler(
+                        site,
+                        HOST + "/",
+                        withBrowser(),
+                        ScopePolicy.origin(url(HOST + "/")),
+                        42L,
+                        Identity.guest());
+        c.browserSource().setCommandMillis(3_000);
+        c.run();
+        var gaps = c.getEvidence().getGaps();
+        assertThat(
+                gaps.stream()
+                        .anyMatch(
+                                g ->
+                                        g.reason().startsWith("browser: page not explored")
+                                                && g.target().equals("http://site.test/")),
+                is(false));
+        assertThat(
+                gaps.stream()
+                        .anyMatch(
+                                g ->
+                                        g.reason().startsWith("browser: a page a click loaded")
+                                                && g.target().equals("http://site.test/stuck")),
+                is(true));
+        assertThat(c.browserSource().getDisabledReason(), is((String) null));
+    }
 }

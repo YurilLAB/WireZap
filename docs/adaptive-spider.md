@@ -578,6 +578,18 @@ The benchmark rows now record the run time and ZAP's peak resident memory (`peak
 
 Breaking each change on purpose (26 faults in the Java, 18 in the Python harness) failed a test every time. Four Java faults first passed unnoticed, and their tests were tightened until each failed: images read before the other sources, no cap on images per page, a redirect taken for the signed-out view, and a change given the extra try.
 
+### A review of that work, 14 December 2026
+
+A review of the 13 December changes found these faults, each now fixed with a test that fails on the earlier code:
+
+- **A confirmed click, followed.** A page that wrote session storage and then asked `confirm()` before a link was followed in a new tab with that storage, and the page the click loaded was fetched as a plain read: the confirmation was lost. It is now judged as the click was, and refused.
+- **`srcset`.** Candidates were split at every comma, so a `data:` URL became a request for `/R0lGODlh...` and `?crop=faces,edges` two requests. A `srcset` is now read as a browser reads it: an address runs to white space, and a comma ends only the size after it.
+- **`Refresh`.** `0; /next`, `URL = '/next'` and an unclosed quote are read as a browser reads them; a value without a delay is ignored, as browsers do.
+- **The pace after a 429 to a lone request.** A request sent alone after a wait (a `Retry-After` of 30 s) and refused again set the host's ceiling to 0.8 requests a second for the rest of the crawl. It now halves the rate but keeps the ceiling the burst set, so the rate recovers.
+- **Caps.** At most 64 `Link` targets are read from one answer, as documented, not from each field. AVIF, JPEG XL, HEIC, APNG and SVGZ are static files.
+- **A slow pattern.** The name check for anti-CSRF fields took quadratic time on a long run of underscores; it is linear now.
+- **The harness.** The crawl gate let the maze's aliases grow to 10 requests, but the maze links only two, so a crawler that asked for them again never failed it; the aliases may now grow by one request. A ZAP that does not shut down is asked for its threads alone, not the browsers in its process group, which would dump core.
+
 ## Known limits
 
 - **Browser discovery is opt-in and sampled.** Without it the spider reads HTML, scripts and known API documents but runs no JavaScript, so actions sent only by script (`data-post`, `data-method`, `hx-get`, client-side routers) are not reached: 18 of the 103 reads and changes in the second holdout. With it, two pages per template and 200 per identity run in the browser, for at most half of the identity's time, and what a script would send other than a `GET` is recorded, never sent. It clicks in up to three rounds, loads a page again to reach controls a click removed, and reports where a click would go as a link. When a click loads another page of the site while the tab holds session storage, that page is asked of the crawl like the page's own requests (a read it may send, under the same rules) and run in a new tab that starts with that storage, so a wizard that keeps its steps there is followed, up to three page loads on and six such pages from each page the crawl runs. Without session storage the page is what the crawl gets for it by itself, and is not run again. What a script keeps in memory ends with its page in any browser; what it keeps in a cookie it sets itself stays in the browser, while the crawl fetches pages with its own cookies, so a screen that depends on such a cookie is not reached: keep the Client Spider for those.

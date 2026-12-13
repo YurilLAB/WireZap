@@ -28,6 +28,7 @@ import static org.mockito.Mockito.withSettings;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Locale;
 import org.apache.commons.httpclient.URI;
 import org.apache.pdfbox.Loader;
@@ -276,5 +277,79 @@ class FindingsReportUnitTest {
             assertFalse(pdf.contains("### "), pdf);
             assertFalse(pdf.contains("#### "), pdf);
         }
+    }
+
+    @Test
+    void placesAreCountedOnceHoweverManyAlertsWereRaisedAtThem() {
+        // Three alerts at one URL and parameter (with different evidence: three leaves of the
+        // Alerts tree) and one elsewhere are two places, not four.
+        var alerts = new Alert[4];
+        for (int i = 0; i < alerts.length; i++) {
+            alerts[i] =
+                    alert(
+                            "SQL Injection",
+                            Alert.RISK_HIGH,
+                            Alert.CONFIDENCE_MEDIUM,
+                            "GET",
+                            i < 3
+                                    ? "https://shop.example/search?q=1"
+                                    : "https://shop.example/item?id=1");
+            alerts[i].setParam(i < 3 ? "q" : "id");
+            alerts[i].setEvidence("syntax error " + i);
+        }
+        String text = FindingsReport.from(tree(alerts)).text(DAY);
+        assertTrue(text.contains("- High risk: 1 issue in 2 places\n"), text);
+        assertTrue(text.contains("1. SQL Injection: High risk, 2 places\n"), text);
+        assertTrue(text.contains("Medium confidence. Found in 2 places.\n"), text);
+        assertFalse(text.contains("more place"), text);
+        // Two rules that give one finding, at one place.
+        var first = alert(40018, "SQL Injection", Alert.RISK_HIGH, 2, "GET", "https://a.test/?q=1");
+        var second =
+                alert(40019, "SQL Injection", Alert.RISK_HIGH, 2, "GET", "https://a.test/?q=1");
+        first.setParam("q");
+        second.setParam("q");
+        String merged = FindingsReport.from(tree(first, second)).text(DAY);
+        assertTrue(merged.contains("Found in 1 place.\n"), merged);
+        // Informational notes too.
+        var note1 = alert("Server Leaks Version", Alert.RISK_INFO, 3, "GET", "https://a.test/");
+        var note2 = alert("Server Leaks Version", Alert.RISK_INFO, 3, "GET", "https://a.test/");
+        note1.setEvidence("Apache/2.4.1");
+        note2.setEvidence("Apache/2.4.2");
+        String notes = FindingsReport.from(tree(note1, note2)).text(DAY);
+        assertTrue(notes.contains("- Server Leaks Version: 1 place\n"), notes);
+    }
+
+    @Test
+    void evidenceKeepsItsLinesSoAKeyInItIsStillFoundForRedaction() {
+        var leak =
+                alert(
+                        "Private Key Disclosure",
+                        Alert.RISK_HIGH,
+                        Alert.CONFIDENCE_MEDIUM,
+                        "GET",
+                        "https://shop.example/backup");
+        leak.setEvidence(
+                "-----BEGIN RSA PRIVATE KEY-----\r\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\r\n\r\n"
+                        + "AgEAAoIBAQC7VJTUt9Us8cKj\t \r\n-----END RSA PRIVATE KEY-----");
+        String text = FindingsReport.from(tree(leak)).text(DAY);
+        assertTrue(
+                text.contains(
+                        "#### Evidence\n    -----BEGIN RSA PRIVATE KEY-----\n"
+                                + "    MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n"
+                                + "    AgEAAoIBAQC7VJTUt9Us8cKj\n"
+                                + "    -----END RSA PRIVATE KEY-----\n"),
+                text);
+        assertTrue(
+                ReportSensitiveText.find(text, List.of()).stream()
+                        .anyMatch(f -> f.kind() == ReportSensitiveText.Kind.PRIVATE_KEY),
+                text);
+        // Evidence too long for the report is cut at a line break near the end.
+        String longKey =
+                "-----BEGIN PRIVATE KEY-----\n"
+                        + "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj\n"
+                                .repeat(6);
+        String cut = FindingsReport.evidence(longKey);
+        assertTrue(cut.length() <= 242, cut);
+        assertTrue(cut.endsWith("C7VJTUt9Us8cKj \u2026"), cut);
     }
 }

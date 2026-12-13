@@ -23,10 +23,17 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.is;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.links;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.page;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.typed;
 
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -181,5 +188,69 @@ class AdaptiveSpiderHeaderAndEmbedUnitTest extends CrawlTestBase {
         assertThat(
                 HtmlPage.parse(gallery + "</body></html>").getEmbedSrcs().size(),
                 is(HtmlPage.MAX_EMBEDS));
+    }
+
+    @Test
+    void srcsetAndRefreshValuesAreReadAsABrowserReadsThem() {
+        // A comma inside a candidate's URL (a data: URL, a crop list) is part of the URL.
+        assertThat(
+                HtmlPage.srcset("data:image/gif;base64,R0lGODlhAQABAAAAACw= 1x, /hi.png 2x"),
+                contains("data:image/gif;base64,R0lGODlhAQABAAAAACw=", "/hi.png"));
+        assertThat(
+                HtmlPage.srcset("/i?crop=faces,edges&w=4 400w,/i?crop=faces,edges&w=8 800w"),
+                contains("/i?crop=faces,edges&w=4", "/i?crop=faces,edges&w=8"));
+        assertThat(HtmlPage.srcset("/a.png,, /b.png 2x"), contains("/a.png", "/b.png"));
+        assertThat(HtmlPage.srcset("/a.png 1x (x, y), /b.png"), contains("/a.png", "/b.png"));
+        assertThat(HtmlPage.srcset(" , ,"), empty());
+
+        assertThat(HtmlPage.refreshUrl("5; url=/next"), is("/next"));
+        assertThat(HtmlPage.refreshUrl("0; URL = '/quoted' x"), is("/quoted"));
+        assertThat(HtmlPage.refreshUrl("0;url=\"/unclosed"), is("/unclosed"));
+        assertThat(HtmlPage.refreshUrl("0; /bare"), is("/bare"));
+        assertThat(HtmlPage.refreshUrl("3, '/after-comma'"), is("/after-comma"));
+        assertThat(HtmlPage.refreshUrl("1.5 /half"), is("/half"));
+        assertThat(HtmlPage.refreshUrl("0;urlx=/y"), is("urlx=/y"));
+        assertThat(HtmlPage.refreshUrl("10"), is((String) null));
+        assertThat(HtmlPage.refreshUrl("0; url="), is((String) null));
+        assertThat(HtmlPage.refreshUrl("url=/no-delay"), is((String) null));
+        assertThat(HtmlPage.refreshUrl("5x; url=/bad-delay"), is((String) null));
+    }
+
+    @Test
+    void anImageGivenAsADataUrlInASrcsetSendsNothing() {
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Avatars",
+                                                "<img srcset=\"data:image/gif;base64,"
+                                                        + "R0lGODlhAQABAAAAACw= 1x, /avatar?u=7"
+                                                        + " 2x\"><img src=\"/media/photo.avif\">"
+                                                        + "<img src=\"/media/scan.jxl\">"))
+                        .route("site.test/avatar", r -> typed("image/png", "png"));
+        crawl(site, HOST + "/", config());
+        assertThat(arrivals(site, "GET http://site.test/avatar?u=7"), is(1L));
+        assertThat(arrivals(site, "GET http://site.test/R0lGOD"), is(0L));
+        assertThat(arrivals(site, "GET http://site.test/media/"), is(0L));
+    }
+
+    @Test
+    void oneAnswerGivesAtMostTheLinkCapHoweverManyLinkFieldsItHas() {
+        List<String[]> fields = new ArrayList<>();
+        for (int f = 0; f < 3; f++) {
+            StringBuilder value = new StringBuilder();
+            for (int i = 0; i < 40; i++) {
+                value.append("</f").append(f).append("n").append(i).append(">; rel=next, ");
+            }
+            fields.add(new String[] {"Link", value.toString()});
+        }
+        DiscoverySource.Page page = mock(DiscoverySource.Page.class);
+        given(page.getResponseHeaders()).willReturn(fields);
+        DiscoverySource.Sink sink = mock(DiscoverySource.Sink.class);
+        new HttpSources.Headers().discover(page, sink);
+        verify(sink, times(HttpSources.Headers.MAX_LINKS))
+                .link(any(), anyString(), anyString(), anyString(), anyString());
     }
 }

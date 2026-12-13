@@ -27,12 +27,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.pdfbox.text.TextPosition;
 import org.junit.jupiter.api.Test;
 
 class ReportReviewPdfUnitTest {
@@ -183,5 +186,74 @@ class ReportReviewPdfUnitTest {
                     ReportReviewPdf.UnsupportedTextException.class,
                     () -> ReportReviewPdf.render(input));
         }
+    }
+
+    /** The glyphs of a PDF by baseline, top to bottom. */
+    private static final class Glyphs extends PDFTextStripper {
+        final TreeMap<Integer, List<TextPosition>> lines = new TreeMap<>();
+
+        Glyphs() throws IOException {}
+
+        @Override
+        protected void processTextPosition(TextPosition text) {
+            lines.computeIfAbsent(Math.round(text.getYDirAdj()), k -> new ArrayList<>()).add(text);
+        }
+
+        /** The baseline of the line holding {@code word}. */
+        int lineOf(String word) {
+            return lines.entrySet().stream()
+                    .filter(e -> text(e.getValue()).contains(word))
+                    .findFirst()
+                    .orElseThrow()
+                    .getKey();
+        }
+
+        /** The x where {@code word} starts on its line. */
+        float xOf(String word) {
+            var line = sorted(lines.get(lineOf(word)));
+            return line.get(text(line).indexOf(word)).getXDirAdj();
+        }
+
+        /** The x of the first glyph of the next row, a row's height below the given line. */
+        float nextRowStart(int baseline) {
+            var next = lines.higherEntry(baseline + 8).getValue();
+            return sorted(next).get(0).getXDirAdj();
+        }
+
+        private static List<TextPosition> sorted(List<TextPosition> line) {
+            var copy = new ArrayList<>(line);
+            copy.sort((a, b) -> Float.compare(a.getXDirAdj(), b.getXDirAdj()));
+            return copy;
+        }
+
+        private static String text(List<TextPosition> line) {
+            return sorted(line).stream()
+                    .map(TextPosition::getUnicode)
+                    .collect(Collectors.joining());
+        }
+    }
+
+    @Test
+    void wrappedRowsOfAFindingHeadingAndOfANumberedItemStartUnderTheirText() throws Exception {
+        String words =
+                "Lorem ipsum dolor sit amet, consectetur adipiscing elit, ".repeat(4).strip();
+        String text =
+                "# Findings\n\n1. First "
+                        + words
+                        + "\n\n### High risk: Second "
+                        + words
+                        + "\n\nBody.\n";
+        var glyphs = new Glyphs();
+        try (var document = Loader.loadPDF(ReportReviewPdf.render(text))) {
+            glyphs.getText(document);
+        }
+        // The number stands at the margin, before the item's text; the text's later rows line up
+        // with its first word.
+        float item = glyphs.xOf("First");
+        assertTrue(glyphs.xOf("1.") < item - 5, "the number before the text");
+        assertEquals(item, glyphs.nextRowStart(glyphs.lineOf("First")), 0.5f);
+        // A heading's later rows start where its text does, after the risk tag.
+        float heading = glyphs.xOf("Second");
+        assertEquals(heading, glyphs.nextRowStart(glyphs.lineOf("Second")), 0.5f);
     }
 }
