@@ -1,5 +1,5 @@
 {
-  "note": "Two runs of each edition and spider on 10 December 2026 in Java CI (run 48448804614, attempts 1 and 3): Linux package built from f8d13d4, Firefox 161, 5-minute spiders, loopback only.",
+  "note": "Two runs of each edition and spider on 10 December 2026 in Java CI (run 48448804614, attempts 1 and 3): Linux package built from f8d13d4, Firefox 161, 5-minute spiders, loopback only. Plus one Traditional Spider run of the expanded edition from Java CI on 13 December 2026 (run 49043582634, package of 3f75b1e) that missed harbour-bell: the spider gives a page the depth of whichever of its parallel parses claims it first, and harbour-bell sits at its depth limit of five, so a page claimed one level deeper drops it (2 of 33 CI runs).",
   "browser": "firefox",
   "runs": {
     "classic/spider/anonymous": {
@@ -108,14 +108,14 @@
       }
     },
     "expanded/spider/anonymous": {
-      "runs": 2,
+      "runs": 3,
       "eligible": 41,
       "settings": {
         "minutes": 5,
         "config": []
       },
       "time_limited_runs": 0,
-      "least_reached": 36,
+      "least_reached": 35,
       "least_documents": 0,
       "reached": [
         "arrival-guide",
@@ -126,7 +126,6 @@
         "family-trail",
         "gallery-map",
         "gallery-talk",
-        "harbour-bell",
         "harbour-lamps",
         "home",
         "lamp-restored",
@@ -155,7 +154,9 @@
         "winter-hours",
         "winter-lights"
       ],
-      "flaky": [],
+      "flaky": [
+        "harbour-bell"
+      ],
       "documents": [],
       "never_reached": [
         "activities",

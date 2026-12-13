@@ -8,9 +8,10 @@ import unittest
 import check_wirezap_owasp_benchmark_gate as gate
 
 
-def row(section="cmdi", found=("00001", "00002"), safe=(), status="measured", vulnerable=3, tests=5):
+def row(section="cmdi", found=("00001", "00002"), safe=(), status="measured", vulnerable=3, tests=5,
+        seeding="requests"):
     found, safe = list(found), list(safe)
-    return {"record": "owasp_benchmark", "section": section, "seeding": "requests", "status": status,
+    return {"record": "owasp_benchmark", "section": section, "seeding": seeding, "status": status,
             "tests": tests, "true_positives": len(found), "false_negatives": vulnerable - len(found),
             "false_positives": len(safe), "reported_vulnerable": found, "reported_safe": safe,
             "score": round(len(found) / vulnerable - len(safe) / (tests - vulnerable), 4), "scan_requests": 10}
@@ -54,6 +55,19 @@ class OwaspBenchmarkGateTest(unittest.TestCase):
                                    baseline)
         self.assertFalse(passed)
         self.assertIn("- cmdi/requests: 3 false positives, more than any recorded round (2)", lines)
+
+    def test_a_known_false_positive_of_another_seeding_is_accepted_but_not_its_count(self):
+        # Which safe cases the boolean check reports depends on the tests, not on how the scan was seeded; how
+        # many one run reports is compared with runs seeded the same way.
+        known = [row(safe=("00007",)), row(safe=("00008", "00009", "00010"), seeding="spider")]
+        baseline = gate.build_baseline([row()], known=known)
+        cmdi = baseline["sections"]["cmdi/requests"]
+        self.assertEqual((cmdi["false_positives"], cmdi["most_false_positives"], cmdi["known_rounds"]),
+                         (["00007", "00008", "00009", "00010"], 1, 2))
+        self.assertTrue(gate.check([row(safe=("00010",))], baseline)[0])
+        passed, lines = gate.check([row(safe=("00008", "00010"))], baseline)
+        self.assertFalse(passed)
+        self.assertIn("- cmdi/requests: 2 false positives, more than any recorded round (1)", lines)
 
     def test_known_rounds_are_read_from_files_with_other_records(self):
         with tempfile.TemporaryDirectory() as tmp:

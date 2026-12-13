@@ -7,8 +7,9 @@
 The results are rows of ``benchmark_wirezap_owasp_benchmark.py``. The baseline lists, for each section and seeding,
 the vulnerable tests every recorded run reported, the safe tests any recorded run reported, and the most false
 positives one recorded run reported. ``--known-from`` adds the false positives of earlier recorded rounds of the same
-section and seeding (rows of other records in those files are skipped): SQL injection's boolean check reports a safe
-case now and then, among the same few, as other tests change the table under it. A run regresses when it misses a
+section, whatever their seeding, and counts its rounds of the same seeding towards the most (rows of other records in
+those files are skipped): SQL injection's boolean check reports a safe case now and then, among the same few, as other
+tests change the table under it, and which safe cases those are does not depend on how the scan was seeded. A run regresses when it misses a
 vulnerable test the baseline reports, reports a safe test the baseline does not list, reports more false positives
 than the most a recorded round had, does not complete, or a section of the baseline has no run. Tests found or false positives gone since the baseline pass and are listed,
 so the baseline can be raised with ``--write``.
@@ -54,16 +55,23 @@ def _key(row):
 
 def build_baseline(rows, note="", known=()):
     """Found = vulnerable tests every run reported; false positives = safe tests any run, or any known round of the
-    same section and seeding, reported."""
+    same section, reported; the most false positives = the most one run, or one known round of the same seeding,
+    reported."""
     runs = {}
     for row in rows:
         if row.get("status") != "measured":
             raise ValueError(f"a {_key(row)} run did not complete; record only complete runs")
         runs.setdefault(_key(row), []).append(row)
     earlier = {}
+    section = {}
     for row in known:
-        if row.get("status") == "measured" and _key(row) in runs:
+        if row.get("status") != "measured":
+            continue
+        if _key(row) in runs:
             earlier.setdefault(_key(row), []).append(row)
+        for key in runs:
+            if key.split("/", 1)[0] == row["section"]:
+                section.setdefault(key, []).append(row)
     baseline = {"note": note, "sections": {}}
     for key, measured in sorted(runs.items()):
         found = set.intersection(*(set(run["reported_vulnerable"]) for run in measured))
@@ -72,9 +80,9 @@ def build_baseline(rows, note="", known=()):
             "vulnerable": measured[0]["true_positives"] + measured[0]["false_negatives"],
             "found": sorted(found),
             "flaky": sorted(set.union(*(set(run["reported_vulnerable"]) for run in measured)) - found),
-            "false_positives": sorted(set().union(*(run["reported_safe"] for run in measured + earlier.get(key, [])))),
+            "false_positives": sorted(set().union(*(run["reported_safe"] for run in measured + section.get(key, [])))),
             "most_false_positives": max(len(run["reported_safe"]) for run in measured + earlier.get(key, [])),
-            "known_rounds": len(earlier.get(key, [])),
+            "known_rounds": len(section.get(key, [])),
             "least_score": min(run["score"] for run in measured)}
     return baseline
 
