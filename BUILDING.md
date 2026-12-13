@@ -32,12 +32,13 @@ Gradle checks every artifact the build resolves, its plugins and `buildSrc`'s in
 [gradle/verification-metadata.xml](gradle/verification-metadata.xml), whether it was downloaded or came from the local cache;
 a missing or different checksum fails the build. The Gradle distribution is pinned by `distributionSha256Sum` in
 `gradle/wrapper/gradle-wrapper.properties`, and the bundled add-ons by the hashes in the [pinned default add-ons].
-After adding or updating a dependency or a plugin, record its checksums from the tasks CI runs, and review the change to
-the file like any other:
+After adding or updating a dependency or a plugin, record its checksums from the tasks CI runs, in an empty Gradle home
+(Gradle reads parent POMs and `.module` files only when it downloads them, so a warm cache leaves them out and a fresh CI
+runner then fails), and review the change to the file like any other:
 
 ```sh
-./gradlew --write-verification-metadata sha256 resolveAllDependencies assemble check -x test -x testGui \
-    :zap:jarWithBom :zap:distLinux :zap:verifyLinuxPackage
+./gradlew -g "$(mktemp -d)" --write-verification-metadata sha256 resolveAllDependencies assemble check \
+    -x test -x testGui :zap:jarWithBom :zap:distLinux :zap:verifyLinuxPackage
 ```
 
 The checksums are taken from what was downloaded: compare a new artifact's with its publisher's where they publish one.
