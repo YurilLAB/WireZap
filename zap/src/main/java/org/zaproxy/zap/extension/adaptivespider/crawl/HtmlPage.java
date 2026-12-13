@@ -43,6 +43,12 @@ public final class HtmlPage {
     /** A form with where it sits. */
     public record PageForm(FormModel form, String tagPath) {}
 
+    /**
+     * The most embedded resources read from one page, and from one {@code srcset}: a gallery of
+     * thousands of images would otherwise fill the frontier with files that are mostly dropped.
+     */
+    static final int MAX_EMBEDS = 500;
+
     private final List<Link> links = new ArrayList<>();
     private final List<PageForm> forms = new ArrayList<>();
     private final List<Control> controls = new ArrayList<>();
@@ -50,6 +56,7 @@ public final class HtmlPage {
     private final List<String> inlineScripts = new ArrayList<>();
     private final List<String> scriptSrcs = new ArrayList<>();
     private final List<String> frameSrcs = new ArrayList<>();
+    private final List<String> embedSrcs = new ArrayList<>();
     private final List<String> eventHandlers = new ArrayList<>();
     private String metaRefresh;
     private String baseHref;
@@ -103,6 +110,17 @@ public final class HtmlPage {
                     } else {
                         page.inlineScripts.add(e.getContent().toString());
                     }
+                    break;
+                case "img":
+                case "source":
+                case "embed":
+                    addEmbed(page, attr(e, "src"));
+                    for (String candidate : srcset(attr(e, "srcset"))) {
+                        addEmbed(page, candidate);
+                    }
+                    break;
+                case "object":
+                    addEmbed(page, attr(e, "data"));
                     break;
                 case HTMLElementName.IFRAME:
                 case HTMLElementName.FRAME:
@@ -275,7 +293,34 @@ public final class HtmlPage {
         return e.getTextExtractor().toString().trim();
     }
 
-    private static String refreshUrl(String content) {
+    /**
+     * Adds a resource the page embeds (an image, a media source, an embed or an object). Pages that
+     * make images, such as {@code /thumbnail?url=} or {@code /captcha.php}, are attack surface;
+     * files with a static extension are dropped when the link is followed.
+     */
+    private static void addEmbed(HtmlPage page, String src) {
+        if (!src.isEmpty() && page.embedSrcs.size() < MAX_EMBEDS) {
+            page.embedSrcs.add(src);
+        }
+    }
+
+    /** The addresses of a {@code srcset}: comma-separated candidates, each a URL and a size. */
+    static List<String> srcset(String value) {
+        List<String> urls = new ArrayList<>();
+        if (value.isEmpty()) {
+            return urls;
+        }
+        for (String candidate : value.split(",", MAX_EMBEDS + 1)) {
+            String url = candidate.strip().split("\\s+", 2)[0];
+            if (!url.isEmpty() && urls.size() < MAX_EMBEDS) {
+                urls.add(url);
+            }
+        }
+        return urls;
+    }
+
+    /** The address in a refresh value ({@code 5; url=/next}), or {@code null}. */
+    static String refreshUrl(String content) {
         int idx = content.toLowerCase(Locale.ROOT).indexOf("url=");
         if (idx < 0) {
             return null;
@@ -311,6 +356,11 @@ public final class HtmlPage {
 
     public List<String> getScriptSrcs() {
         return scriptSrcs;
+    }
+
+    /** Images, media sources, embeds and objects the page names, in document order. */
+    public List<String> getEmbedSrcs() {
+        return embedSrcs;
     }
 
     public List<String> getFrameSrcs() {

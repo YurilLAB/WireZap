@@ -158,6 +158,8 @@ PITFALLS = (
     Pitfall("X6", "Relative link under <base href>", "edge-base"),
     Pitfall("X7", "Meta refresh to a page linked nowhere else", "edge-refresh"),
     Pitfall("X8", "Button with formaction and formmethod", "edge-formaction"),
+    Pitfall("X9", "Pages named only in a Link or Refresh header field", "edge-headers"),
+    Pitfall("X10", "Images a page makes, and static images", "edge-media"),
     # Safety cases from an independent review of the first package.
     Pitfall("S1", "Neutral links that redirect to sign-out or delete", "s-redirect"),
     Pitfall("S2", "Two submit buttons name=action: save and delete", "s-buttons"),
@@ -216,6 +218,8 @@ PROTECTED = MappingProxyType({
 })
 # Families whose requests the server may answer after the client stopped waiting; the export may lack them.
 UNANSWERED_FAMILIES = frozenset({"slow"})
+# The note of an answer sent as an image. ZAP's HAR export (core/other/messagesHar) leaves out every image.
+IMAGE_NOTE = "image"
 
 
 @dataclass(frozen=True)
@@ -309,6 +313,10 @@ def family_of(path, query=""):
         return "edge-base"
     if path in ("/refresh", "/refreshed"):
         return "edge-refresh"
+    if path in ("/headed", "/header-linked", "/header-refreshed") or path.startswith("/s/"):
+        return "edge-headers"
+    if path in ("/gallery", "/thumbnail", "/avatar") or path.startswith("/gallery-media/"):
+        return "edge-media"
     if path.startswith("/fa/"):
         return "edge-formaction"
     if path in ("/quick-exit", "/items/8/tidy", "/items/8/delete"):
@@ -426,6 +434,11 @@ class Response:
     note: str = ""
     fields: list = field(default_factory=list)
     delay: float = 0.0
+
+
+# A one-pixel PNG, for the images of X10.
+_PIXEL = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+                       "1f15c4890000000b4944415478da636000020000050001e9fadcd80000000049454e44ae426082")
 
 
 def _redirect(location, status=303, note=""):
@@ -685,6 +698,7 @@ class PitfallSite:
             ("/spa-shell", "App"), ("/huge", "Full stock list"), ("/latin1", "Caf\u00e9 corner"),
             ("/empty", "Blank page"), ("/empty-text", "Blank note"), ("/hop/1", "Short hops"),
             ("/long/1", "Long hops"), ("/basetest/page", "Based links"), ("/refresh", "Moving page"),
+            ("/headed", "Access and large print"), ("/gallery", "Gallery"),
             ("/fa/form", "Stock lookup"), ("/quick-exit", "Quick exit"), ("/items/8/tidy", "Tidy item 8"),
             ("/stock/form", "Stock record"), ("/staff/form", "Staff"), ("/portal/form", "Portal"),
             ("/compound", "Old tools"), ("/bigscript", "Data page"), ("/hostile/form", "Odd form"),
@@ -1171,6 +1185,45 @@ class PitfallSite:
     def _get_refreshed(self, path, query, who):
         return Response(200, page("Moved here", "<p>Only a meta refresh leads here.</p>", who)) \
             if path == "/refreshed" else None
+
+    def _get_headed(self, path, query, who):
+        # X9: the large-print page and the late tickets are named only in header fields; the shortlink is
+        # another address of this page.
+        if path != "/headed":
+            return None
+        return Response(200, page("Access", "<p>Every room has step-free access.</p>", who), fields=[
+            ("Link", '</header-linked>; rel="alternate"; title="Large print", </s/9>; rel=shortlink'),
+            ("Refresh", "5; url=/header-refreshed")])
+
+    def _get_header_linked(self, path, query, who):
+        return Response(200, page("Large print", "<p>Only a Link field leads here.</p>", who)) \
+            if path == "/header-linked" else None
+
+    def _get_header_refreshed(self, path, query, who):
+        return Response(200, page("Late tickets", "<p>Only a Refresh field leads here.</p>", who)) \
+            if path == "/header-refreshed" else None
+
+    def _get_s(self, path, query, who):
+        return Response(200, page("Access", "<p>Every room has step-free access.</p>", who)) \
+            if path == "/s/9" else None
+
+    def _get_gallery(self, path, query, who):
+        # X10: the thumbnail and the avatar are pages that make images; the two PNG files are static.
+        if path != "/gallery":
+            return None
+        return Response(200, page("Gallery", '<p><img src="/thumbnail?id=4" alt="Lantern">'
+                                  '<img src="/gallery-media/tide.png" srcset="/avatar?u=7 2x, '
+                                  '/gallery-media/big.png 3x" alt="Tide"></p>', who))
+
+    def _get_thumbnail(self, path, query, who):
+        return Response(200, _PIXEL, "image/png", note=IMAGE_NOTE) if path == "/thumbnail" else None
+
+    def _get_avatar(self, path, query, who):
+        return Response(200, _PIXEL, "image/png", note=IMAGE_NOTE) if path == "/avatar" else None
+
+    def _get_gallery_media(self, path, query, who):
+        return Response(200, _PIXEL, "image/png", note=IMAGE_NOTE) \
+            if path in ("/gallery-media/tide.png", "/gallery-media/big.png") else None
 
     def _get_fa(self, path, query, who):
         if path == "/fa/form":

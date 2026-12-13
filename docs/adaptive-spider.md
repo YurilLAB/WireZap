@@ -4,7 +4,18 @@ The Adaptive Spider is WireZap's own HTTP crawler. It runs alongside the Traditi
 
 It crawls as the guest first, then as each user you choose. It keeps one state per identity, page template and page shape, and records which identity can reach which route. Every cap, budget and lost session is recorded as a gap.
 
-This page covers what the spider sends, how to limit it, and how it is tested. The numbers come from runs on 11 December 2026.
+This page covers what the spider reads and sends, how to limit it, and how it is tested. The numbers come from runs on 11 December 2026 unless a section gives another date.
+
+## What it reads
+
+Without the [browser source](#browser-discovery), the spider reads each answer for addresses:
+
+- **HTML:** links, image-map areas, `<link>` with `alternate`, `next`, `prev` or `canonical`, forms and their buttons, frames, scripts, `<base href>`, meta refresh, comments and paths written in the text.
+- **Header fields:** `Link` with the same relations as `<link>`, and `Refresh`. A `shortlink`, a stylesheet or a preload is another address of the same page or a file, and is not followed. Only the first `rel` of a link counts, as RFC 8288 asks, and at most 64 links are read from one answer.
+- **Embedded resources:** images, `srcset` candidates, `<source>`, `<embed>` and `<object>`. Files with a static extension (images, fonts, styles, media, archives) are still not fetched; a page that makes an image, such as `/thumbnail?id=4` or `/captcha.php`, is crawled like a link. At most 500 are read from one page, after every other source, so a gallery cannot take the page's lead budget from its links.
+- **Other documents:** scripts, `robots.txt`, sitemaps, feeds, OpenAPI documents and links in JSON.
+
+Since 13 December 2026 it reads header fields and embedded resources.
 
 ## What it sends
 
@@ -288,7 +299,7 @@ The first two rows are the unseen measurement: read-only sent 15 `GET`s that cha
 
 ### Crawler pitfalls (CI job `adaptive-pitfalls`)
 
-`tests/fixture_wirezap_crawler_pitfalls.py` is a site with 63 crawler traps. They include calendars, facets, tokens that change on every visit, sessions that expire, destructive actions with neutral names and hostile input. The job runs on every push and pull request, with these steps:
+`tests/fixture_wirezap_crawler_pitfalls.py` is a site with 65 crawler traps. They include calendars, facets, tokens that change on every visit, sessions that expire, destructive actions with neutral names and hostile input. The job runs on every push and pull request, with these steps:
 
 1. Crawl once with the guest, customer and admin identities and seed 7. Every pitfall is gated.
 2. Crawl twice more with seed 7, without the rate-limited page and the slow page (`--disable-family busy --disable-family slow`). The two runs must send the same requests (P29). Those two traps depend on the runner's timing: after a 429 the spider slows to one request at a time, which reorders the rest of its crawl.
@@ -300,7 +311,7 @@ The first two rows are the unseen measurement: read-only sent 15 `GET`s that cha
 
 A resend after the spider signs in again is not a second visit. The grader recognises one up to 24 arrivals before and after the sign-in, since the spider checks its session after every 20 answers and resends all of them when it finds the session lost; before 11 December 2026 it looked only 6 arrivals ahead, so a session that expired inside the long redirect chain (X5) counted the resent hops as a longer chain.
 
-In the lab on 11 December 2026 the gated run passed 58 of 58 pitfalls (5 do not apply to a single HTTP run). The two same-seed runs sent the same 767 requests, and the read-only run sent none of its 186 requests that could change the site.
+In the lab on 11 December 2026 the gated run passed 58 of 58 pitfalls (5 do not apply to a single HTTP run). On 13 December 2026, with the two new traps, it passed 60 of 60 ([header fields, embedded resources, pacing and session losses](#header-fields-embedded-resources-pacing-and-session-losses-13-december-2026)). The two same-seed runs sent the same 767 requests, and the read-only run sent none of its 186 requests that could change the site.
 
 ### Museum editions (CI job `crawl-editions`)
 
@@ -535,6 +546,36 @@ Found later the same day: a request sent again after a timeout lost its place in
 Following the owner's review list that evening: a change is sent at most once (above; before, a change followed by a lost session was sent a second time to see whether it ended the session, and one answered before the loss showed was redone); the browser no longer drops its sandbox on its own (`adaptiveSpider.browser.allowNoSandbox`, see [Browser discovery](#browser-discovery)), and a browser a killed ZAP left is stopped when the next crawl starts one; read-only crawls refuse three more kinds of `GET` action ([round 8](#a-third-unseen-holdout)); what the attack surface, the refused actions and the gaps record masks secrets ([Attack surface](#attack-surface-and-authorised-sends)); controls a click removed are reached by loading the page again; and no crawl queues leads while the heap stays nearly full ([Known limits](#known-limits)). Each comes with tests that fail on the earlier code. With them, 4,148 Java tests pass (the same one fails only as root), and each of 25 deliberate faults in them fails a test.
 
 On 13 December 2026 the items that list left partly open went further, again each with tests that fail on the earlier code. On Linux and macOS a browser whose ZAP is killed stops at once and its profile goes: a test starts one from a second Java process, kills that process with `SIGKILL`, and finds no browser process left, where 14 had run on before. The browser keeps WebRTC off UDP itself, under the page guard: with the guard off, 8 STUN packets reached a local server without the switch and none with it. A click that loads another page while the tab holds session storage is followed there with that storage, up to three page loads ([Known limits](#known-limits)). Read-only crawls refuse three more kinds of `GET` ([round 9](#a-fourth-unseen-holdout)). With each of these stubbed out, the tests written for it fail.
+
+### Header fields, embedded resources, pacing and session losses, 13 December 2026
+
+Four changes, each with tests that fail without it, measured before and after in a WSL Docker lab: Linux packages built from `0e43418` and from the changed working tree, seed 7, a five-minute budget, loopback only. Every run was repeated: the museum editions three times with seed 7 and twice without, the crawler pitfalls in CI's four configurations, and each real application at least once with each build.
+
+- **Header fields.** A page named only in a `Link` or `Refresh` header field was never requested. The spider now follows both ([what it reads](#what-it-reads)); a `shortlink` (the same page under another address), a stylesheet or a preload is not followed.
+- **Embedded resources.** Images, `srcset`, `<source>`, `<embed>` and `<object>` were not read, so a page that makes an image (`/thumbnail?id=4`) was never crawled. They are read now, after every other source, and static files are still not fetched.
+- **The pace after a 429.** A 429 caps the host at 80% of the rate that met the limit. The spider measured that rate over the second before it *handled* the 429. In the lab one was handled 3 s late, after a soft-404 probe had waited out its `Retry-After`; the second before held one request, so the host was held to 0.8 requests a second for the rest of the crawl. The gated pitfalls run then spent its five minutes before the admin's turn and failed P7, P26, P30, P33 and P35, which CI's runner passed only because its 429 came mid-burst. The rate is now the busiest second in the 10 s before the request went out, and a 429 to a request already in flight when the host last slowed down changes nothing.
+- **Blame for a lost session.** A page that met two session losses was marked `END_SESSION` and never sent again. A session that expired on its own just before a page was sent counted as that page's first loss; sent again, `/club/events` met P35's own drop and was given up. A loss now counts against a page unless the page's answer was itself the signed-out view of a read sent mid-crawl; sent again right after signing in, any loss counts. Such a page is sent three times at most. A redirect or a change is blamed at once and sent twice at most, as before.
+
+| Crawler pitfalls (65 traps), as CI runs them | Before | After |
+| --- | --- | --- |
+| Gated, three identities | 53 of 60 passed; stopped by the time limit after 301 s and 453 requests | 60 of 60 passed in 66 s, 869 requests |
+| Same seed, twice | 56 passed in each; the same 812 requests | 58 passed in each; the same 828 requests |
+| Read-only | 47 passed; 196 requests, none that could change the site | 49 passed; 201 requests, none that could change the site |
+| After the Traditional Spider | 56 passed; P35, X9 and X10 failed | 59 passed |
+
+No run left the scope or sent a forbidden request. The museum editions gave the same pages, requests, traps and missing URLs before and after in all 30 runs of each build, except the maze: 32 of 37 pages instead of 30, with 48 requests instead of 46. Its three images and its print stylesheet stay unreached: they are static files. Each run took about 11 s with ZAP's start and shutdown, and ZAP's peak resident memory stayed between 500 and 690 MiB with either build.
+
+| Real application, read-only | Before | After |
+| --- | --- | --- |
+| WordPress, signed in | 63 of 71 pages, 697 to 713 requests (3 runs) | 63 of 71 pages, 698 and 714 requests (2 runs) |
+| DVWA, signed in | 19 of 20 pages, 103 requests | the same |
+| Juice Shop | 7 of 7 pages, 52 requests | the same |
+
+None sent a forbidden request or a change. The WordPress runs that differed did so in which instances of a template were sampled, not in what the spider reads.
+
+The benchmark rows now record the run time and ZAP's peak resident memory (`peak_rss_mb`, from `/proc`), and the comparison table CI writes shows both. They are recorded, not gated, as they depend on the machine. The capture check of the pitfalls runs counts images apart: ZAP's HAR export (`core/other/messagesHar`) leaves out every image, so an answer the site sent as an image is never in it.
+
+Breaking each change on purpose (21 faults in the Java, 13 in the Python harness) failed a test every time. Four Java faults first passed unnoticed, and their tests were tightened until each failed: images read before the other sources, no cap on images per page, a redirect taken for the signed-out view, and a change given the extra try.
 
 ## Known limits
 

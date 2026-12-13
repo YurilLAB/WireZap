@@ -583,11 +583,11 @@ The maze edition was added on 13 December 2026. Two runs of each spider in a WSL
 | --- | --- | --- | ---: | --- |
 | Traditional | 33 of 37 | the explorer's two client routes, river-signals, the image only the print stylesheet names | 2 | 13 to 16 |
 | Client, Firefox and Chrome | 32 of 37 | the image map's page, the 480-pixel image, the pages named only in a `Link` and a `Refresh` header, the print stylesheet's image | 4 | 149 to 153 |
-| Adaptive, seed 7 | 30 of 37 | all three images, the stylesheet and its image, the pages named only in the two headers | 0 | 11 to 12 |
+| Adaptive, seed 7 | 32 of 37 (30 before 13 December) | all three images, the stylesheet and its image | 0 | 11 to 12 |
 
 - Every spider booked the two-step ticket, sent the feedback form with the token its page had just given and so reached the volunteering page only the thank-you page links, and followed the 301, 302, 308 chain to its end.
-- Only the Traditional Spider reads the `Link` and `Refresh` headers, and only it misses the explorer, whose links a script makes after `history.pushState`.
-- No spider fetched the watermark. The Traditional Spider fetched the stylesheet but does not read `url()` in it; the browsers load a `media="print"` stylesheet but not the images it names for print; the Adaptive Spider fetches no image or stylesheet at all.
+- The Traditional Spider reads the `Link` and `Refresh` headers, and since 13 December 2026 the Adaptive Spider does too, which took it from 30 to 32 pages ([adaptive-spider.md](adaptive-spider.md#header-fields-embedded-resources-pacing-and-session-losses-13-december-2026)). Only the Traditional Spider misses the explorer, whose links a script makes after `history.pushState`.
+- No spider fetched the watermark. The Traditional Spider fetched the stylesheet but does not read `url()` in it; the browsers load a `media="print"` stylesheet but not the images it names for print; the Adaptive Spider fetches no static image or stylesheet at all (it reads `<img>` and `srcset` since 13 December 2026, for pages that make images, but leaves files with a static extension alone).
 - The browsers loaded only the `srcset` candidate a wide window needs, so the 480-pixel image, the `<img src>`, was never requested; the Traditional Spider requested both.
 - The Traditional Spider puts query parameters in its own order: it asked for the exhibition list as `?page=1&sort=date` and with `;jsessionid=` in the path, never as linked, so any query reaches the list and every URL but the linked one counts as an alias. The Adaptive Spider asked once.
 

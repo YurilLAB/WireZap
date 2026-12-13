@@ -139,6 +139,9 @@ def adaptive_row(run):
     row["adaptive_states"] = len(states) if isinstance(states, list) else None
     row["adaptive_scan"] = run.get("scan")
     row["zap_hosts"] = run.get("all_hosts", {})
+    # Peak resident memory of the daemon, in MiB: recorded beside coverage, not gated (it depends on the
+    # machine's memory, which sizes the JVM's heap).
+    row["peak_rss_mb"] = run.get("peak_rss_mb")
     return row
 
 

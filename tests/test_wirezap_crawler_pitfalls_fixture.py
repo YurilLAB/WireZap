@@ -85,7 +85,7 @@ class OracleTest(unittest.TestCase):
     def test_ids_are_unique_and_every_pitfall_is_listed(self):
         self.assertEqual(len(PITFALL_IDS), len(set(PITFALL_IDS)))
         self.assertEqual({f"P{n}" for n in range(1, 37)} | {f"D{n}" for n in range(1, 7)} | {"E1"}
-                         | {f"X{n}" for n in range(1, 9)} | {f"S{n}" for n in range(1, 13)}, set(PITFALL_IDS))
+                         | {f"X{n}" for n in range(1, 11)} | {f"S{n}" for n in range(1, 13)}, set(PITFALL_IDS))
         self.assertEqual(BY_ID["P35"].needs, {"customer"})
         self.assertEqual(BY_ID["P7"].needs, {"customer", "admin"})
 
@@ -386,10 +386,29 @@ class SiteTest(unittest.TestCase):
         self.assertEqual(self.client.get("/fa/lookup?q=lamp")[0], 200)
         self.assertEqual(self.client.post("/fa/lookup", {"q": "lamp"})[0], 405)
         self.assertEqual(self.last().note, "formaction:post")
+        # X9: two pages named only in header fields, and a shortlink that is the same page again.
+        status, fields, text = self.client.get("/headed")
+        self.assertEqual(status, 200)
+        self.assertEqual(fields["link"],
+                         '</header-linked>; rel="alternate"; title="Large print", </s/9>; rel=shortlink')
+        self.assertEqual(fields["refresh"], "5; url=/header-refreshed")
+        self.assertNotIn("header-linked", text)
+        self.assertNotIn("header-refreshed", text)
+        self.assertEqual([self.client.get(p)[0] for p in ("/header-linked", "/header-refreshed", "/s/9")], [200] * 3)
+        # X10: two images made by pages, two image files, named only by img and srcset.
+        text = self.client.get("/gallery")[2]
+        self.assertIn('<img src="/thumbnail?id=4"', text)
+        self.assertIn('srcset="/avatar?u=7 2x, /gallery-media/big.png 3x"', text)
+        self.assertFalse([link for link in Links(text).links
+                          if link.startswith(("/thumbnail", "/avatar", "/gallery-"))])
+        for target in ("/thumbnail?id=4", "/avatar?u=7", "/gallery-media/tide.png", "/gallery-media/big.png"):
+            status, fields, _ = self.client.get(target)
+            self.assertEqual((status, fields["content-type"], self.last().note), (200, "image/png", "image"), target)
+        self.assertEqual(self.client.get("/gallery-media/other.png")[0], 404)
         self.assertEqual({family_of(p) for p in ("/spa-shell", "/huge", "/caf%E9", "/empty", "/long/3",
-                                                 "/based/leaf", "/refreshed", "/fa/lookup")},
+                                                 "/based/leaf", "/refreshed", "/fa/lookup", "/s/9", "/avatar")},
                          {"edge-js", "edge-huge", "edge-charset", "edge-empty", "edge-hops", "edge-base",
-                          "edge-refresh", "edge-formaction"})
+                          "edge-refresh", "edge-formaction", "edge-headers", "edge-media"})
 
     def test_a_disabled_family_disappears(self):
         with pitfall_site(disabled_families=("s-sitemap", "slow"), **FAST) as site:

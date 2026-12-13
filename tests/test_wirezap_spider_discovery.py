@@ -19,6 +19,29 @@ from live_wirezap_spider_discovery import (
 )
 
 
+class PeakMemoryTest(unittest.TestCase):
+    def test_peak_memory_sums_the_live_processes_of_one_group(self):
+        with TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+
+            def process(pid, group, hwm_kb, name="java"):
+                folder = proc / str(pid)
+                folder.mkdir()
+                (folder / "stat").write_text(f"{pid} ({name}) S 1 {group} {group} 0 -1 4194304", encoding="ascii")
+                (folder / "status").write_text(f"Name:\t{name}\nVmPeak:\t9 kB\nVmHWM:\t{hwm_kb} kB\n",
+                                               encoding="ascii")
+
+            process(100, 100, 2048, "zap.sh")
+            # A command name may hold brackets and spaces: the fields are read after the last one.
+            process(101, 100, 512000, "java) (x 1")
+            process(200, 200, 999999)
+            (proc / "self").mkdir()
+            (proc / "300").mkdir()  # a process that ended while /proc was read
+            self.assertEqual(live_wirezap_spider_discovery.group_peak_rss_mb(100, proc), 502)
+            self.assertIsNone(live_wirezap_spider_discovery.group_peak_rss_mb(400, proc))
+            self.assertIsNone(live_wirezap_spider_discovery.group_peak_rss_mb(100, proc / "missing"))
+
+
 class BrowserLaunchTest(unittest.TestCase):
     def launch(self, *, chrome, root):
         with TemporaryDirectory() as tmp, \

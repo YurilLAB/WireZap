@@ -22,6 +22,7 @@ package org.zaproxy.zap.extension.adaptivespider.crawl;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import net.sf.json.JSON;
@@ -66,12 +67,15 @@ public final class HttpSources {
     public static List<DiscoverySource> defaults() {
         List<DiscoverySource> sources = new ArrayList<>();
         sources.add(new Html());
+        sources.add(new Headers());
         sources.add(new Js());
         sources.add(new Robots());
         sources.add(new Sitemap());
         sources.add(new Feed());
         sources.add(new OpenApi());
         sources.add(new JsonLinks());
+        // Last: a gallery's images must not take the page's lead budget from its links.
+        sources.add(new Embeds());
         return sources;
     }
 
@@ -100,14 +104,7 @@ public final class HttpSources {
         @Override
         public void discover(Page page, Sink sink) {
             HtmlPage html = page.getHtml();
-            CanonicalUrl base = page.getUrl();
-            if (html.getBaseHref() != null) {
-                try {
-                    base = new Canonicalizer().resolve(page.getUrl(), html.getBaseHref());
-                } catch (Canonicalizer.RejectedUrlException e) {
-                    // Keep the page URL.
-                }
-            }
+            CanonicalUrl base = base(page);
             for (HtmlPage.Link link : html.getLinks()) {
                 sink.link(base, link.href(), Lead.SOURCE_LINK, link.text(), link.labels());
             }
@@ -185,6 +182,164 @@ public final class HttpSources {
             }
             longLiterals(sink, page, longLiterals);
         }
+    }
+
+    /** The address a page's relative links resolve against: its {@code <base href>} or its own. */
+    static CanonicalUrl base(DiscoverySource.Page page) {
+        HtmlPage html = page.getHtml();
+        if (html != null && html.getBaseHref() != null) {
+            try {
+                return new Canonicalizer().resolve(page.getUrl(), html.getBaseHref());
+            } catch (Canonicalizer.RejectedUrlException e) {
+                // Keep the page URL.
+            }
+        }
+        return page.getUrl();
+    }
+
+    /**
+     * What a page embeds: images (with their {@code srcset} candidates), media sources, embeds and
+     * objects. Files with a static extension are dropped when followed; pages that make images,
+     * such as {@code /thumbnail?id=4} or {@code /captcha.php}, are crawled like links. Read after
+     * every other source, so a page's links come first within its lead budget.
+     */
+    static final class Embeds implements DiscoverySource {
+        @Override
+        public String getName() {
+            return "embeds";
+        }
+
+        @Override
+        public boolean accepts(Page page) {
+            return page.getHtml() != null && !page.getHtml().getEmbedSrcs().isEmpty();
+        }
+
+        @Override
+        public void discover(Page page, Sink sink) {
+            CanonicalUrl base = base(page);
+            for (String src : page.getHtml().getEmbedSrcs()) {
+                sink.link(base, src, Lead.SOURCE_LINK, "", "embedded");
+            }
+        }
+    }
+
+    /**
+     * Pages a response names in its header fields: {@code Link} (RFC 8288) with a relation that
+     * names another document, as {@code <link>} in HTML, and {@code Refresh}. A {@code shortlink},
+     * a stylesheet or a preload is not followed.
+     */
+    static final class Headers implements DiscoverySource {
+        /** The relations followed, as for {@code <link rel>} in a page. */
+        private static final Set<String> FOLLOWED =
+                Set.of("alternate", "next", "prev", "previous", "canonical");
+
+        /** The longest field value read, and the most links read from one response. */
+        static final int MAX_VALUE = 16_384;
+
+        static final int MAX_LINKS = 64;
+
+        private static final Pattern REL =
+                Pattern.compile("(?i)^\\s*rel\\s*=\\s*(?:\"([^\"]*)\"|([^\\s;,\"]+))");
+
+        @Override
+        public String getName() {
+            return "headers";
+        }
+
+        @Override
+        public boolean accepts(Page page) {
+            return page.getStatus() >= 200 && page.getStatus() < 300;
+        }
+
+        @Override
+        public void discover(Page page, Sink sink) {
+            for (String[] field : page.getResponseHeaders()) {
+                if ("link".equalsIgnoreCase(field[0])) {
+                    for (String target : linkTargets(field[1])) {
+                        sink.link(page.getUrl(), target, Lead.SOURCE_LINK, "", "header");
+                    }
+                } else if ("refresh".equalsIgnoreCase(field[0])) {
+                    String target = HtmlPage.refreshUrl(field[1]);
+                    if (target != null) {
+                        sink.link(page.getUrl(), target, Lead.SOURCE_LINK, "", "header");
+                    }
+                }
+            }
+        }
+
+        /** The targets of a Link field value whose relation names another document. */
+        static List<String> linkTargets(String value) {
+            List<String> targets = new ArrayList<>();
+            int end = Math.min(value.length(), MAX_VALUE);
+            int i = 0;
+            while (i < end && targets.size() < MAX_LINKS) {
+                int open = value.indexOf('<', i);
+                if (open < 0 || open >= end) {
+                    break;
+                }
+                int close = value.indexOf('>', open + 1);
+                if (close < 0 || close >= end) {
+                    break;
+                }
+                // The parameters run to the next comma outside a quoted string.
+                int j = close + 1;
+                boolean quoted = false;
+                while (j < end) {
+                    char c = value.charAt(j);
+                    if (quoted && c == '\\') {
+                        j++;
+                    } else if (c == '"') {
+                        quoted = !quoted;
+                    } else if (c == ',' && !quoted) {
+                        break;
+                    }
+                    j++;
+                }
+                String target = value.substring(open + 1, close).strip();
+                if (!target.isEmpty() && followed(value.substring(close + 1, Math.min(j, end)))) {
+                    targets.add(target);
+                }
+                i = j + 1;
+            }
+            return targets;
+        }
+
+        private static boolean followed(String parameters) {
+            for (String parameter : parameters(parameters)) {
+                Matcher m = REL.matcher(parameter);
+                if (m.find()) {
+                    String rel = m.group(1) != null ? m.group(1) : m.group(2);
+                    for (String type : rel.toLowerCase(Locale.ROOT).strip().split("\\s+")) {
+                        if (FOLLOWED.contains(type)) {
+                            return true;
+                        }
+                    }
+                    // The first rel parameter counts (RFC 8288, section 3.3).
+                    return false;
+                }
+            }
+            return false;
+        }
+    }
+
+    /** The parameters of a link value, split at each semicolon outside a quoted string. */
+    static List<String> parameters(String value) {
+        List<String> parts = new ArrayList<>();
+        int start = 0;
+        boolean quoted = false;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (quoted && c == '\\') {
+                i++;
+            } else if (c == '"') {
+                quoted = !quoted;
+            } else if (c == ';' && !quoted) {
+                parts.add(value.substring(start, i));
+                start = i + 1;
+            }
+        }
+        parts.add(value.substring(start));
+        return parts;
     }
 
     /** Script literals too long to read, counted once per page. */

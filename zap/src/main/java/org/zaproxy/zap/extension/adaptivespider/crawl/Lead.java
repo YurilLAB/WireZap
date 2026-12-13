@@ -70,6 +70,10 @@ final class Lead {
 
     int attempt;
     int sessionRetries;
+
+    /** Session losses that were this lead's doing (see Crawler#onSessionLost). */
+    int sessionStrikes;
+
     int throttleRetries;
     int timeoutRetries;
     int redirectHops;
@@ -179,6 +183,7 @@ final class Lead {
                         bodySignature);
         l.attempt = attempt;
         l.sessionRetries = sessionRetries;
+        l.sessionStrikes = sessionStrikes;
         l.throttleRetries = throttleRetries;
         l.timeoutRetries = timeoutRetries;
         l.heldProbe = heldProbe;

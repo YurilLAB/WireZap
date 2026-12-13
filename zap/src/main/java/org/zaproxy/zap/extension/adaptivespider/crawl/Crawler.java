@@ -179,6 +179,14 @@ public final class Crawler {
     private final Evidence evidence = new Evidence();
 
     private final Map<String, HostGate> gates = new HashMap<>();
+
+    /**
+     * When each request in flight was sent (crawl clock), by identity: a 429 is judged by the rate
+     * before its request went out, however late its answer is handled.
+     */
+    private final Map<HttpMessage, Long> sentAt =
+            Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
     private final Set<String> softNotFoundNone = new HashSet<>();
     private final Map<String, Integer> probeTries = new HashMap<>();
     private final Map<String, Shape> guestShapes = new HashMap<>();
@@ -219,6 +227,9 @@ public final class Crawler {
     private final Set<String> confirmedSources = new HashSet<>();
 
     private long fetchIds;
+
+    /** A lead is sent again at most this many times after session losses. */
+    static final int MAX_SESSION_RETRIES = 2;
 
     /** Leads queued from one page at most (the rest are counted in a gap). */
     static final int MAX_PAGE_LEADS = 2000;
@@ -272,8 +283,14 @@ public final class Crawler {
         }
     }
 
+    /** How far back the sends to a host are kept, to find the rate that met its limit. */
+    static final long PACE_HISTORY_MILLIS = 10_000;
+
+    /** The most sends kept per host for that (the busiest second of a very fast crawl). */
+    static final int PACE_HISTORY_MAX = 10_000;
+
     /** Per host politeness state. */
-    private static final class HostGate {
+    static final class HostGate {
         long notBefore;
         int consecutiveTimeouts;
         long throttleBackoff;
@@ -285,7 +302,73 @@ public final class Crawler {
         double ceiling;
         long rateUpdated;
         long nextSlot;
+
+        /** When the rate last went down, or {@link Long#MIN_VALUE}. */
+        long lastSlowDown = Long.MIN_VALUE;
+
         final java.util.ArrayDeque<Long> sent = new java.util.ArrayDeque<>();
+
+        void noteSent(long now) {
+            sent.addLast(now);
+            while (!sent.isEmpty()
+                    && (sent.peekFirst() < now - PACE_HISTORY_MILLIS
+                            || sent.size() > PACE_HISTORY_MAX)) {
+                sent.pollFirst();
+            }
+        }
+
+        /** The most sends within any one second of [from, to]. */
+        int busiestSecond(long from, long to) {
+            List<Long> in = new ArrayList<>();
+            for (long t : sent) {
+                if (t >= from && t <= to) {
+                    in.add(t);
+                }
+            }
+            int most = 0;
+            for (int i = 0, j = 0; j < in.size(); j++) {
+                while (in.get(j) - in.get(i) >= 1000) {
+                    i++;
+                }
+                most = Math.max(most, j - i + 1);
+            }
+            return most;
+        }
+
+        /**
+         * Additive-increase, multiplicative-decrease pacing after a 429 (as core's throttle
+         * back-off): the rate halves on each overload and recovers by 5% a second, never above 80%
+         * of the rate that met the limit. The rate that met it is the busiest second in the 10 s
+         * before the request went out, not the second before its answer is handled: that may come
+         * after a wait (a Retry-After, a probe sent again), when almost nothing is sent. A request
+         * already in flight when the rate last went down met the same overload: its 429 changes
+         * nothing.
+         *
+         * @return whether the rate went down
+         */
+        boolean slowDown(long now, long requestSent) {
+            if (rate > 0 && requestSent < lastSlowDown) {
+                return false;
+            }
+            double observed =
+                    Math.max(1, busiestSecond(requestSent - PACE_HISTORY_MILLIS, requestSent));
+            double limit = Math.max(0.5, observed * 0.8);
+            ceiling = ceiling <= 0 ? limit : Math.min(ceiling, limit);
+            double base = rate > 0 ? currentRate(now) : observed;
+            rate = Math.max(0.5, base / 2);
+            rateUpdated = now;
+            lastSlowDown = now;
+            return true;
+        }
+
+        double currentRate(long now) {
+            double secs = (now - rateUpdated) / 1000.0;
+            if (secs > 0) {
+                rate = Math.min(ceiling, rate * Math.pow(1.05, secs));
+                rateUpdated = now;
+            }
+            return Math.max(0.5, rate);
+        }
     }
 
     /** One path's query combinations (facets): one budget for all of them. */
@@ -1651,7 +1734,7 @@ public final class Crawler {
         return ic.learner.stats(lead.method, lead.url, lead.bodySignature).fetched() == 0;
     }
 
-    private HostGate gate(CanonicalUrl url) {
+    HostGate gate(CanonicalUrl url) {
         return gates.computeIfAbsent(url.getOrigin(), k -> new HostGate());
     }
 
@@ -2113,48 +2196,32 @@ public final class Crawler {
                 || (status == 503 && msg.getResponseHeader().getHeader("Retry-After") != null);
     }
 
-    private void noteSent(HttpMessage msg) {
+    void noteSent(HttpMessage msg) {
         try {
             CanonicalUrl u = canonicalizer.canonicalize(msg.getRequestHeader().getURI().toString());
             HostGate g = gate(u);
             long now = clock.millis();
-            g.sent.addLast(now);
-            while (!g.sent.isEmpty() && g.sent.peekFirst() < now - 1000) {
-                g.sent.pollFirst();
-            }
+            g.noteSent(now);
+            sentAt.put(msg, now);
         } catch (Canonicalizer.RejectedUrlException | RuntimeException e) {
             // Not paced.
         }
     }
 
-    /**
-     * Additive-increase, multiplicative-decrease pacing after a 429 (as core's throttle back-off):
-     * the rate halves on each 429 and recovers by 5% a second, never above 80% of the rate that met
-     * the first limit.
-     */
-    private void slowDown(HostGate g) {
+    /** Slows the host down for a 429 to the given request (see {@link HostGate#slowDown}). */
+    void slowDown(HostGate g, HttpMessage msg) {
         long now = clock.millis();
-        long recent = g.sent.stream().filter(t -> t >= now - 1000).count();
-        double observed = Math.max(1, recent);
-        double ceiling = Math.max(0.5, observed * 0.8);
-        g.ceiling = g.ceiling <= 0 ? ceiling : Math.min(g.ceiling, ceiling);
-        double base = g.rate > 0 ? currentRate(g, now) : observed;
-        g.rate = Math.max(0.5, base / 2);
-        g.rateUpdated = now;
+        Long sent = sentAt.get(msg);
+        g.slowDown(now, sent == null ? now : sent);
     }
 
     private double currentRate(HostGate g, long now) {
-        double secs = (now - g.rateUpdated) / 1000.0;
-        if (secs > 0) {
-            g.rate = Math.min(g.ceiling, g.rate * Math.pow(1.05, secs));
-            g.rateUpdated = now;
-        }
-        return Math.max(0.5, g.rate);
+        return g.currentRate(now);
     }
 
     private void onThrottle(IdentityCrawl ic, Lead lead, HostGate gate, HttpMessage msg) {
         if (msg.getResponseHeader().getStatusCode() == 429) {
-            slowDown(gate);
+            slowDown(gate, msg);
         }
         long wait =
                 retryAfterMillis(
@@ -2296,7 +2363,8 @@ public final class Crawler {
                             ic,
                             lead,
                             isSignInUrl(lead.url) || looksLikeSignIn(msg, html, location, lead.url),
-                            lead.isMutating() && !answerRefused(ic, lead, msg));
+                            lead.isMutating() && !answerRefused(ic, lead, msg),
+                            showsSignedOutView(ic, lead, msg));
                     return;
                 }
                 if (looksLikeSignIn(msg, html, location, lead.url)) {
@@ -2317,7 +2385,7 @@ public final class Crawler {
                 // decides; a silent end of the session is caught at this very answer.
                 if (probeAnchor(ic) == SessionState.LOST) {
                     f.discarded = true;
-                    onSessionLost(ic, lead, false);
+                    onSessionLost(ic, lead, false, false, true);
                     return;
                 }
                 ic.layoutFree.add(templateKey(ic, lead));
@@ -2776,7 +2844,7 @@ public final class Crawler {
             // Retry-After, or a back-off), at most three times; then the directory goes unchecked.
             HostGate g = gate(probe);
             if (status == 429) {
-                slowDown(g);
+                slowDown(g, f.msg);
             }
             if (++tries >= MAX_PROBE_TRIES) {
                 softNotFoundNone.add(key);
@@ -3079,7 +3147,8 @@ public final class Crawler {
                 culprit,
                 isSignInUrl(culprit.url)
                         || looksLikeSignIn(cm, ch, location(culprit.url, cm), culprit.url),
-                culprit.isMutating() && !answerRefused(ic, culprit, cm));
+                culprit.isMutating() && !answerRefused(ic, culprit, cm),
+                showsSignedOutView(ic, culprit, cm));
         for (int i = 0; i < batch.size(); i++) {
             if (i == lostAt) {
                 continue;
@@ -3108,21 +3177,42 @@ public final class Crawler {
     }
 
     private void onSessionLost(IdentityCrawl ic, Lead lead, boolean signInPage) {
-        onSessionLost(ic, lead, signInPage, false);
+        onSessionLost(ic, lead, signInPage, false, false);
+    }
+
+    /**
+     * Whether an answer is itself the signed-out view of a read (2xx, judged signed out): the
+     * session may have gone before the request was sent, so the loss it shows need not be its own.
+     */
+    private boolean showsSignedOutView(IdentityCrawl ic, Lead lead, HttpMessage msg) {
+        int status = msg.getResponseHeader().getStatusCode();
+        return !lead.isMutating()
+                && status >= 200
+                && status < 300
+                && ic.identity.verify(msg) == Identity.Verdict.SIGNED_OUT;
     }
 
     /**
      * The session was lost (confirmed by the anchor). Signs in again: a sign-in that fails twice in
-     * a row stops the identity; one failure re-queues the action. The action is retried once; lost
-     * again, it is END_SESSION, unless its page is a sign-in page (a sign-in form never ends a
-     * session by being shown): then it is recorded unverified as a sign-in page.
+     * a row stops the identity; one failure re-queues the action. The action is retried; lost by
+     * its doing twice, it is END_SESSION, unless its page is a sign-in page (a sign-in form never
+     * ends a session by being shown): then it is recorded unverified as a sign-in page.
+     *
+     * <p>A loss is the action's doing unless its own answer was the signed-out view of a read sent
+     * mid-crawl ({@code signedOutView}): the session may have expired just before it was sent, and
+     * a page met that way is sent again without a strike. Sent again right after signing in, any
+     * loss is its doing. It is sent at most {@link #MAX_SESSION_RETRIES} times again.
      *
      * <p>A change the site may have made ({@code changeMayBeMade}: sent, and its answer did not
      * show it refused) is not sent again: it may have ended the session itself, or been made before
      * the session ended. It is recorded as one that may end the session, sent once.
      */
     private void onSessionLost(
-            IdentityCrawl ic, Lead lead, boolean signInPage, boolean changeMayBeMade) {
+            IdentityCrawl ic,
+            Lead lead,
+            boolean signInPage,
+            boolean changeMayBeMade,
+            boolean signedOutView) {
         List<Sent> lost = takeWindow(ic);
         boolean signedIn = signInAgain(ic, lead);
         redo(ic, lost, signedIn);
@@ -3141,9 +3231,11 @@ public final class Crawler {
                     lead.parentId);
             return;
         }
-        if (lead.sessionRetries == 0) {
+        int strikes = lead.sessionStrikes + (signedOutView && lead.sessionRetries == 0 ? 0 : 1);
+        if (strikes < 2 && lead.sessionRetries < MAX_SESSION_RETRIES) {
             Lead retry = lead.copyForRetry();
-            retry.sessionRetries = 1;
+            retry.sessionRetries = lead.sessionRetries + 1;
+            retry.sessionStrikes = strikes;
             retry.urgent = true;
             ic.frontier.putBack(retry);
             return;
@@ -5576,7 +5668,7 @@ public final class Crawler {
             HttpMessage msg = f.msg;
             if (isThrottled(msg)) {
                 if (msg.getResponseHeader().getStatusCode() == 429) {
-                    slowDown(gate);
+                    slowDown(gate, msg);
                 }
                 long wait =
                         retryAfterMillis(

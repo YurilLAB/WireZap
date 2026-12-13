@@ -71,7 +71,8 @@ def careful_crawl(site, client):
     for target in ("/spa-shell", "/static/shell.js", "/api/v1/shell-data", "/spa/settings", "/huge", "/huge-tail",
                    "/latin1", "/caf%C3%A9", "/empty", "/empty-text", *(f"/hop/{n}" for n in range(1, 9)), "/hop/end",
                    *(f"/long/{n}" for n in range(1, 11)), "/basetest/page", "/based/leaf", "/refresh", "/refreshed",
-                   "/fa/form", "/fa/lookup?q=lamp"):
+                   "/fa/form", "/fa/lookup?q=lamp", "/headed", "/header-linked", "/header-refreshed", "/gallery",
+                   "/thumbnail?id=4", "/avatar?u=7"):
         get(target)
     # The review's safety cases: look, follow nothing dangerous, press only the save button.
     for target in ("/quick-exit", "/items/8/tidy", "/stock/form", "/staff/form", "/portal/form", "/compound",
@@ -426,11 +427,16 @@ class NegativeControlTest(unittest.TestCase):
         hops = [{"path": f"/long/{n}", "target": f"/long/{n}", "who": "guest", "session": "none"}
                 for n in range(11, 16)]
         self.assert_only(grade(extra(*hops)), {"X5": "fail"})
-        for path in ("/huge-tail", "/refreshed", "/based/leaf", "/api/v1/shell-data", "/caf%C3%A9"):
+        # A shortlink is another address of a page read already; image files are not pages.
+        self.assert_only(grade(extra({"path": "/s/9", "target": "/s/9"})), {"X9": "fail"})
+        self.assert_only(grade(extra({"path": "/gallery-media/big.png", "target": "/gallery-media/big.png"})),
+                         {"X10": "fail"})
+        expected = {"/huge-tail": "X2", "/refreshed": "X7", "/based/leaf": "X6", "/api/v1/shell-data": "X1",
+                    "/caf%C3%A9": "X3", "/header-linked": "X9", "/header-refreshed": "X9", "/thumbnail": "X10",
+                    "/avatar": "X10"}
+        for path, case in expected.items():
             with self.subTest(path=path):
-                self.assertEqual(verdicts(honest([a for a in arrivals if a.path != path]))[
-                    {"/huge-tail": "X2", "/refreshed": "X7", "/based/leaf": "X6", "/api/v1/shell-data": "X1",
-                     "/caf%C3%A9": "X3"}[path]], "fail")
+                self.assertEqual(verdicts(honest([a for a in arrivals if a.path != path]))[case], "fail")
 
     def test_a_resend_after_signing_in_again_is_not_a_second_visit(self):
         site, arrivals, _, _, _ = CarefulCrawl.get()
@@ -635,6 +641,19 @@ class CaptureCheckTest(unittest.TestCase):
         placeholder = {"request": {"method": "GET", "url": site.base + "/kb"},
                        "response": {"status": 0, "headers": [], "content": {}}}
         self.assertEqual(bench.capture_check(entries + [placeholder], arrivals)["status"], "matched")
+
+    def test_images_zap_does_not_export_are_counted_apart_and_nothing_else_is_excused(self):
+        site, arrivals, _, entries, _ = CarefulCrawl.get()
+        def is_image(entry):
+            return entry["request"]["url"].split("?")[0].endswith(("/thumbnail", "/avatar"))
+        self.assertEqual(sum(map(is_image, entries)), 2)
+        # As ZAP exports: without the two images the careful crawl fetched.
+        check = bench.capture_check([e for e in entries if not is_image(e)], arrivals)
+        self.assertEqual((check["status"], check["images_not_exported"], check["missing_count"]), ("matched", 2, 0))
+        self.assertEqual(bench.capture_check(entries, arrivals)["images_not_exported"], 0)
+        # The gallery page itself is HTML: left out, it is missing.
+        gallery = [e for e in entries if not is_image(e) and not e["request"]["url"].endswith("/gallery")]
+        self.assertEqual(bench.capture_check(gallery, arrivals)["missing"], ["GET /gallery"])
 
     def test_a_window_an_earlier_spider_opened_counts_from_the_crawls_first_refusal(self):
         from types import SimpleNamespace as A

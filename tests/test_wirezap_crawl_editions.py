@@ -314,16 +314,16 @@ class ComparisonTest(unittest.TestCase):
 
     def test_tabulates_each_spider_per_edition_with_ranges(self):
         rows = [row(engine="spiderAdaptive", browser="none", http=["home", "visit", "archive", "calendar"],
-                    origin_requests=36, trap_requests={"calendar": 3}),
-                row(), row(http=["home", "visit"], origin_requests=44, time_limited=True),
+                    origin_requests=36, trap_requests={"calendar": 3}, elapsed_seconds=12, peak_rss_mb=640),
+                row(), row(http=["home", "visit"], origin_requests=44, time_limited=True, elapsed_seconds=31),
                 row(engine="spiderClient", status="incomplete"),
                 row(edition="members", signed_in=True, eligible=22, http=["home"], trap_requests={})]
         text = comparison.summary(rows)
         self.assertIn("5 runs from one session (Adaptive: none; Client: firefox; Traditional: firefox)", text)
-        self.assertIn("| traps | Traditional | 2 | 2-3/20 | 40-44 | 16 | 1 | 0 | 1 |", text)
-        self.assertIn("| traps | Client | 1 | incomplete | | | | | |", text)
-        self.assertIn("| traps | Adaptive | 1 | 4/20 | 36 | 3 | 1 | 0 | 0 |", text)
-        self.assertIn("| members (signed in) | Traditional | 1 | 1/22 | 40 | 0 | 1 | 0 | 0 |", text)
+        self.assertIn("| traps | Traditional | 2 | 2-3/20 | 40-44 | 16 | 1 | 0 | 1 | 20-31 | - |", text)
+        self.assertIn("| traps | Client | 1 | incomplete | | | | | | | |", text)
+        self.assertIn("| traps | Adaptive | 1 | 4/20 | 36 | 3 | 1 | 0 | 0 | 12 | 640 |", text)
+        self.assertIn("| members (signed in) | Traditional | 1 | 1/22 | 40 | 0 | 1 | 0 | 0 | 20 | - |", text)
         lines = text.splitlines()
         self.assertLess(lines.index(next(line for line in lines if "| traps | Traditional" in line)),
                         lines.index(next(line for line in lines if "| traps | Adaptive" in line)))

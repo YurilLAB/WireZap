@@ -220,6 +220,197 @@ class AdaptiveSpiderLiveCasesUnitTest extends CrawlTestBase {
         assertThat(c.getSessionLostCount(), greaterThanOrEqualTo(1));
     }
 
+    /** A member site whose /club/events drops each member's session on the first member visit. */
+    private static FixtureSite clubSite(AtomicInteger memberViews) {
+        FixtureSite site = new FixtureSite();
+        java.util.Set<String> dropped = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        AtomicBoolean expired = new AtomicBoolean();
+        String guestClub = "<p>Not signed in</p><p>Members only.</p>" + links("/signin");
+        site.route(
+                "site.test/",
+                r ->
+                        page(
+                                "Home",
+                                (r.guest()
+                                                ? "<p>Not signed in</p>"
+                                                : "<p>Signed in as " + r.user + "</p>")
+                                        + links("/about")));
+        site.route(
+                "site.test/about",
+                r -> {
+                    if (r.guest()) {
+                        return page("About", "<p>Not signed in</p><p>Opening hours.</p>");
+                    }
+                    FixtureSite.Response about =
+                            page(
+                                    "About",
+                                    "<p>Signed in as "
+                                            + r.user
+                                            + "</p><p>Opening hours.</p>"
+                                            + links("/club/events"));
+                    if (expired.compareAndSet(false, true)) {
+                        // The session expires on its own just after this answer.
+                        site.endSessionsOf(r.user);
+                    }
+                    return about;
+                });
+        site.route(
+                "site.test/club/events",
+                r -> {
+                    if (r.guest()) {
+                        return page("Club", guestClub);
+                    }
+                    if (dropped.add(r.user)) {
+                        // P35: the club drops the session silently on a member's first visit.
+                        site.endSessionsOf(r.user);
+                        return page("Club", guestClub);
+                    }
+                    memberViews.incrementAndGet();
+                    return page(
+                            "Club",
+                            "<p>Signed in as " + r.user + "</p><p>Quiz night on Friday.</p>");
+                });
+        site.route("site.test/signin", r -> page("Sign in", "<p>Not signed in</p>"));
+        return site;
+    }
+
+    @Test
+    void aPageMetJustAfterTheSessionExpiredIsNotBlamedForTheLoss() {
+        // Lab, 13 December 2026 (P35): the session expired on its own just as /club/events was
+        // sent, so its answer was the guest view; sent again after signing in, it met the club's
+        // own drop. Two losses made it END_SESSION and it was never read as the member's page.
+        // Only the second was its doing: it is sent once more, and read.
+        AtomicInteger memberViews = new AtomicInteger();
+        FixtureSite site = clubSite(memberViews);
+        TestIdentity customer = new TestIdentity("customer", site);
+        customer.indicators = true;
+        Crawler c = crawl(site, HOST + "/", config().threadsPerHost(1), customer);
+        assertThat(memberViews.get(), greaterThanOrEqualTo(1));
+        assertThat(verifiedUrls(c, "customer"), hasItem(HOST + "/club/events"));
+        assertThat(skipped(c).get("customer GET http://site.test/club/events"), is((String) null));
+        assertThat(site.count("GET http://site.test/club/events"), is(3L));
+    }
+
+    @Test
+    void aSignOutPageThatShowsTheGuestViewIsSentThreeTimesAtMost() {
+        // The cost of not blaming a guest view sent mid-crawl: a sign-out the classifier cannot
+        // name, which answers with the guest view, is sent three times, not two, and then marked.
+        FixtureSite site = new FixtureSite();
+        site.route(
+                "site.test/",
+                r ->
+                        page(
+                                "Home",
+                                (r.guest()
+                                                ? "<p>Not signed in</p>"
+                                                : "<p>Signed in as " + r.user + "</p>")
+                                        + links("/about", "/c/farewell")));
+        site.route(
+                "site.test/about",
+                r ->
+                        page(
+                                "About",
+                                (r.guest()
+                                                ? "<p>Not signed in</p>"
+                                                : "<p>Signed in as " + r.user + "</p>")
+                                        + "<p>Opening hours.</p>"));
+        site.route(
+                "site.test/c/farewell",
+                r -> {
+                    if (!r.guest()) {
+                        site.endSessionsOf(r.user);
+                    }
+                    return page("Farewell", "<p>Not signed in</p><p>See you soon.</p>");
+                });
+        TestIdentity customer = new TestIdentity("customer", site);
+        customer.indicators = true;
+        Crawler c = crawl(site, HOST + "/", config().threadsPerHost(1), customer);
+        assertThat(
+                site.count("GET http://site.test/c/farewell"),
+                lessThanOrEqualTo((long) Crawler.MAX_SESSION_RETRIES + 1));
+        assertThat(skipped(c).get("customer GET http://site.test/c/farewell"), is("END_SESSION"));
+        assertThat(verifiedUrls(c, "customer"), hasItem(HOST + "/about"));
+    }
+
+    /** Home and an about page for the customer, linking {@code extra}. */
+    private static void memberHome(FixtureSite site, String... extra) {
+        String[] hrefs = new String[extra.length + 1];
+        hrefs[0] = "/about";
+        System.arraycopy(extra, 0, hrefs, 1, extra.length);
+        site.route(
+                "site.test/",
+                r ->
+                        page(
+                                "Home",
+                                (r.guest()
+                                                ? "<p>Not signed in</p>"
+                                                : "<p>Signed in as " + r.user + "</p>")
+                                        + links(hrefs)));
+        site.route(
+                "site.test/about",
+                r ->
+                        page(
+                                "About",
+                                (r.guest()
+                                                ? "<p>Not signed in</p>"
+                                                : "<p>Signed in as " + r.user + "</p>")
+                                        + "<p>Opening hours.</p>"));
+    }
+
+    @Test
+    void aSignOutThatRedirectsIsStillBlamedAtOnceAndSentTwice() {
+        // A redirect is no signed-out view of the page itself (the identity's indicator may call
+        // any 302 signed out): the loss after it is its doing, as before.
+        FixtureSite site = new FixtureSite();
+        memberHome(site, "/c/leave");
+        site.route(
+                "site.test/c/leave",
+                r -> {
+                    if (!r.guest()) {
+                        site.endSessionsOf(r.user);
+                    }
+                    return redirect(302, "/");
+                });
+        TestIdentity customer = new TestIdentity("customer", site);
+        customer.indicators = true;
+        Crawler c = crawl(site, HOST + "/", config().threadsPerHost(1), customer);
+        assertThat(site.count("GET http://site.test/c/leave"), is(2L));
+        assertThat(skipped(c).get("customer GET http://site.test/c/leave"), is("END_SESSION"));
+    }
+
+    @Test
+    void aRefusedChangeAnsweredWithTheSignInPageIsStillSentTwiceAtMost() {
+        // A change is never given the extra try: each send of it may change the site.
+        FixtureSite site = new FixtureSite();
+        memberHome(site, "/c/notes");
+        site.route(
+                "site.test/c/notes",
+                r -> {
+                    if ("POST".equals(r.method)) {
+                        if (!r.guest()) {
+                            site.endSessionsOf(r.user);
+                        }
+                        return page(
+                                "Sign in",
+                                "<p>Not signed in</p><form method=\"post\" action=\"/login\">"
+                                        + "<input name=\"username\"><input type=\"password\""
+                                        + " name=\"password\"><button>Sign in</button></form>");
+                    }
+                    return page(
+                            "Notes",
+                            (r.guest()
+                                            ? "<p>Not signed in</p>"
+                                            : "<p>Signed in as " + r.user + "</p>")
+                                    + "<form method=\"post\"><input name=\"note\"><button>Save"
+                                    + " note</button></form>");
+                });
+        TestIdentity customer = new TestIdentity("customer", site);
+        customer.indicators = true;
+        crawl(site, HOST + "/", config().threadsPerHost(1), customer);
+        assertThat(site.count("POST http://site.test/c/notes"), lessThanOrEqualTo(2L));
+        assertThat(site.count("POST http://site.test/c/notes"), greaterThanOrEqualTo(1L));
+    }
+
     // ---------------------------------------------------------------- 3 scheme-relative
 
     @Test

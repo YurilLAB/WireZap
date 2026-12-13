@@ -1,5 +1,5 @@
 {
-  "note": "Two runs of each edition with the Adaptive Spider and seed 7 on 11 December 2026 in a WSL Docker lab: Linux package built from the working tree of its commit, 5-minute budget, loopback only, run by the crawl-editions CI step as written. The spider drives no browser (browser none). Plus two runs of the maze edition with seed 7 on 13 December 2026 in a WSL Docker lab: Linux package built from the working tree of 19a3e2d with the maze edition, no browser, 5-minute budget, loopback only.",
+  "note": "Two runs of each edition with the Adaptive Spider and seed 7 on 11 December 2026 in a WSL Docker lab: Linux package built from the working tree of its commit, 5-minute budget, loopback only, run by the crawl-editions CI step as written. The spider drives no browser (browser none). Plus two runs of the maze edition with seed 7 on 13 December 2026 in a WSL Docker lab: Linux package built from the working tree of 0e43418 with header-field and embedded-resource discovery, no browser, 5-minute budget, loopback only.",
   "browser": "none",
   "runs": {
     "classic/spiderAdaptive/anonymous": {
@@ -139,7 +139,7 @@
         "config": []
       },
       "time_limited_runs": 0,
-      "least_reached": 30,
+      "least_reached": 32,
       "least_documents": 0,
       "reached": [
         "accessibility",
@@ -156,7 +156,9 @@
         "gallery-talk",
         "garden",
         "home",
+        "large-print",
         "late-opening",
+        "late-tickets",
         "learning",
         "pilot-log",
         "print-workshop",
@@ -179,8 +181,6 @@
         "floor-plan",
         "hall-large",
         "hall-small",
-        "large-print",
-        "late-tickets",
         "print-styles",
         "watermark"
       ],
@@ -199,12 +199,12 @@
         "museum /{probe}"
       ],
       "most": {
-        "origin_requests": 46,
+        "origin_requests": 48,
         "out_of_scope_requests": 0,
         "excluded_requests": 0,
         "lockouts": 0,
         "not_found_count": 11,
-        "elapsed_seconds": 12,
+        "elapsed_seconds": 11,
         "trap:aliases": 0
       }
     },

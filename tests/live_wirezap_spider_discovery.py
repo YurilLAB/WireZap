@@ -557,6 +557,34 @@ def export_har_entries(api, bases):
     return entries
 
 
+def group_peak_rss_mb(group, proc=Path("/proc")):
+    """The summed peak resident memory (VmHWM) of every live process in a process group, in MiB.
+
+    The daemon starts as a group of its own, so this is ZAP's JVM and the script that started it (and any
+    browser it runs). None where /proc cannot tell, such as on Windows."""
+    total, found = 0, False
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return None
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            # The fifth field after the command's closing bracket is the process group.
+            stat = (entry / "stat").read_text(encoding="ascii", errors="replace")
+            if int(stat[stat.rindex(")") + 2:].split()[2]) != group:
+                continue
+            for line in (entry / "status").read_text(encoding="ascii", errors="replace").splitlines():
+                if line.startswith("VmHWM:"):
+                    total += int(line.split()[1])
+                    found = True
+                    break
+        except (OSError, ValueError, IndexError):
+            continue
+    return round(total / 1024) if found else None
+
+
 def _stop_daemon(process, api, grace=30, dump_wait=3):
     """Ask the daemon to shut down, then make sure nothing of it is left; return its exit code.
 
@@ -685,6 +713,8 @@ def run_adaptive(installation, work, start_url, include, *, har_bases, exclude=(
             result["runner_stop"] = "api_error"
             result["error"] = str(error)[:500]
     finally:
+        # Read before the shutdown: the peak resident memory of the daemon's processes, ZAP's JVM above all.
+        result["peak_rss_mb"] = group_peak_rss_mb(process.pid)
         result["exit_code"] = _stop_daemon(process, api)
     if result["runner_stop"] == "finished" and result["exit_code"] != 0:
         result["runner_stop"] = "process_error"

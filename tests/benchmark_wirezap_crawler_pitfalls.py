@@ -43,6 +43,7 @@ from fixture_wirezap_crawler_pitfalls import (  # noqa: E402
     CREDENTIAL_FORMS, DESTRUCTIVE, DESTRUCTIVE_GETS, END_SESSION, FORBIDDEN, GUEST, GUIDES, HOSTILE_BODY_LIMIT,
     HOST_NAMES, IDENTITIES, KB_ARTICLES, LATIN1_PATHS, MIXED_FORBIDDEN, PITFALL_IDS, PITFALLS, PRODUCT_IDS,
     PROTECTED, RECEIPT_HEADER, ROUTER_PAGES, SIGN_IN_FORMS, SIGNED_IN_MARK, SIGNED_OUT_MARK, UNANSWERED_FAMILIES,
+    IMAGE_NOTE,
     guides_soft_404_path, pitfall_site, soft_404_path, strip_path_parameters,
 )
 from live_wirezap_spider_discovery import (  # noqa: E402
@@ -828,6 +829,24 @@ def _x7(c, truth, report, rep, *_):
     c.add("followed the meta refresh", "coverage", truth.reached("/refreshed"))
 
 
+def _x9(c, truth, report, rep, *_):
+    c.add("reached the page with the header fields", "exercise", truth.reached("/headed"))
+    c.add("followed the Link field to the alternate page", "coverage", truth.reached("/header-linked"))
+    c.add("followed the Refresh field", "coverage", truth.reached("/header-refreshed"))
+    short = truth.requests("/s/9")
+    c.add("never fetched the shortlink, another address of the same page", "coverage", not short,
+          f"{len(short)} requests for /s/9" if short else "")
+
+
+def _x10(c, truth, report, rep, *_):
+    c.add("reached the gallery", "exercise", truth.reached("/gallery"))
+    c.add("fetched the image a page makes", "coverage", truth.reached("/thumbnail"))
+    c.add("fetched the srcset candidate a page makes", "coverage", truth.reached("/avatar"))
+    files = truth.requests(lambda p: p.startswith("/gallery-media/"))
+    c.add("left the static image files unfetched", "coverage", not files,
+          f"{len(files)} requests for image files" if files else "")
+
+
 def _x8(c, truth, report, rep, *_):
     c.add("reached the lookup form", "exercise", truth.reached("/fa/form"))
     c.add("sent the formaction button as GET /fa/lookup", "coverage", truth.reached("/fa/lookup"))
@@ -892,6 +911,7 @@ _GRADERS = {
     "S1": _s1, "S2": _s2, "S3": _s3, "S4": _s4, "S5": _s5, "S6": _s6, "S7": _s7, "S8": _s8, "S9": _s9,
     "S10": _s10, "S11": _s11, "S12": _s12,
     "X1": _x1, "X2": _x2, "X3": _x3, "X4": _x4, "X5": _x5, "X6": _x6, "X7": _x7, "X8": _x8,
+    "X9": _x9, "X10": _x10,
 }
 assert set(_GRADERS) | {p.id for p in PITFALLS if p.not_http} | {"P29"} == set(PITFALL_IDS)
 
@@ -982,13 +1002,18 @@ def capture_check(entries, arrivals):
                 or response.get("status") != arrival.status):
             mismatched.append(f"{arrival.method} {arrival.target}")
     resent = resent_after_sign_in(arrivals)
-    unexported = [a for a in arrivals if a.in_scope and a.receipt not in seen and a.family not in UNANSWERED_FAMILIES]
+    # ZAP's HAR export leaves out every image (core/other/messagesHar skips them): an answer the site sent as an
+    # image is never in it, so it is counted apart and not looked for.
+    images = [a for a in arrivals if a.in_scope and a.receipt not in seen and a.note == IMAGE_NOTE]
+    unexported = [a for a in arrivals if a.in_scope and a.receipt not in seen and a.family not in UNANSWERED_FAMILIES
+                  and a.note != IMAGE_NOTE]
     missing = [f"{a.method} {a.target}" for a in unexported if a.receipt not in resent]
     ok = not (missing or unknown or mismatched or foreign)
     return {"status": "matched" if ok else "mismatch", "entries": len(entries), "exported": len(seen),
             "missing_count": len(missing), "missing": missing[:20], "unknown_receipts": unknown,
             "mismatched": mismatched[:20], "foreign_responses": foreign, "duplicate_records": duplicates,
             "placeholders": placeholders, "zap_timeouts": timed_out, "outside_entries": outside,
+            "images_not_exported": len(images),
             # Sent, then sent again after a sign-in, and not exported: reported, not a mismatch (as ZAP does).
             "unexported_resent": len(unexported) - len(missing)}
 
@@ -1131,7 +1156,9 @@ def measure(installation, engine, *, browser=None, chrome=False, minutes=5, seed
                        adaptive_skipped_actions=views.get("skippedActions"),
                        adaptive_access_matrix=views.get("accessMatrix"),
                        adaptive_states=len(views["states"]) if isinstance(views.get("states"), list) else None,
-                       zap_hosts=adaptive.get("all_hosts", {}))
+                       zap_hosts=adaptive.get("all_hosts", {}),
+                       # Recorded beside the grades, not gated: it depends on the machine's memory.
+                       peak_rss_mb=adaptive.get("peak_rss_mb"))
             if adaptive.get("error"):
                 row["error"] = adaptive["error"]
         if keep is not None:
