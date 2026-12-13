@@ -306,6 +306,9 @@ public final class Crawler {
         /** When the rate last went down, or {@link Long#MIN_VALUE}. */
         long lastSlowDown = Long.MIN_VALUE;
 
+        /** Whether the host has answered this crawl with anything but a 429 or a busy 503. */
+        boolean served;
+
         final java.util.ArrayDeque<Long> sent = new java.util.ArrayDeque<>();
 
         void noteSent(long now) {
@@ -338,20 +341,36 @@ public final class Crawler {
         /**
          * Additive-increase, multiplicative-decrease pacing after a 429 (as core's throttle
          * back-off): the rate halves on each overload and recovers by 5% a second, never above 80%
-         * of the rate that met the limit. The rate that met it is the busiest second in the 10 s
-         * before the request went out, not the second before its answer is handled: that may come
-         * after a wait (a Retry-After, a probe sent again), when almost nothing is sent. A request
-         * already in flight when the rate last went down met the same overload: its 429 changes
-         * nothing.
+         * of the rate that met the limit. That rate is the higher of the second before the 429 is
+         * handled and the busiest second of the burst the request went out in (from 10 s before it
+         * to 1 s after): a 429 handled after a wait (a Retry-After, a probe sent again) finds
+         * almost nothing sent in the second before, and the request that met the limit may be the
+         * first of its burst. A request already in flight when the rate last went down met the same
+         * overload: its 429 changes nothing. Nor does a 429 before the host has served the crawl
+         * anything: the host was limiting before the crawl got going (another client, an earlier
+         * scan), so the few requests sent so far are not the rate that met the limit. Its
+         * Retry-After is still waited out.
          *
          * @return whether the rate went down
          */
         boolean slowDown(long now, long requestSent) {
-            if (rate > 0 && requestSent < lastSlowDown) {
+            if (!served || (rate > 0 && requestSent < lastSlowDown)) {
                 return false;
             }
+            int handled = 0;
+            for (long t : sent) {
+                if (t >= now - 1000 && t <= now) {
+                    handled++;
+                }
+            }
             double observed =
-                    Math.max(1, busiestSecond(requestSent - PACE_HISTORY_MILLIS, requestSent));
+                    Math.max(
+                            1,
+                            Math.max(
+                                    handled,
+                                    busiestSecond(
+                                            requestSent - PACE_HISTORY_MILLIS,
+                                            requestSent + 1000)));
             double limit = Math.max(0.5, observed * 0.8);
             ceiling = ceiling <= 0 ? limit : Math.min(ceiling, limit);
             double base = rate > 0 ? currentRate(now) : observed;
@@ -1878,7 +1897,9 @@ public final class Crawler {
     private Fetch await(IdentityCrawl ic, Future<Fetch> future, long startedNanos) {
         while (true) {
             try {
-                return future.get(WAIT_SLICE_MILLIS, TimeUnit.MILLISECONDS);
+                Fetch f = future.get(WAIT_SLICE_MILLIS, TimeUnit.MILLISECONDS);
+                noteAnswer(f.msg);
+                return f;
             } catch (TimeoutException e) {
                 long waited = (System.nanoTime() - startedNanos) / 1_000_000L;
                 boolean overTime = clock.millis() - startMillis >= ic.deadline;
@@ -2203,6 +2224,19 @@ public final class Crawler {
             long now = clock.millis();
             g.noteSent(now);
             sentAt.put(msg, now);
+        } catch (Canonicalizer.RejectedUrlException | RuntimeException e) {
+            // Not paced.
+        }
+    }
+
+    /** Notes that the host answered the request with something other than a throttle. */
+    void noteAnswer(HttpMessage msg) {
+        if (msg == null || msg.getResponseHeader().isEmpty() || isThrottled(msg)) {
+            return;
+        }
+        try {
+            gate(canonicalizer.canonicalize(msg.getRequestHeader().getURI().toString())).served =
+                    true;
         } catch (Canonicalizer.RejectedUrlException | RuntimeException e) {
             // Not paced.
         }

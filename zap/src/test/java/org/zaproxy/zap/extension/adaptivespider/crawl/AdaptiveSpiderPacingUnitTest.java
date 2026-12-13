@@ -21,20 +21,34 @@ package org.zaproxy.zap.extension.adaptivespider.crawl;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.closeTo;
+import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.lessThan;
+import static org.hamcrest.Matchers.lessThanOrEqualTo;
+import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.links;
+import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.page;
+import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.status;
 
+import java.util.ArrayList;
+import java.util.List;
 import org.apache.commons.httpclient.URI;
 import org.junit.jupiter.api.Test;
 import org.parosproxy.paros.network.HttpMessage;
 
 /**
- * The pace after a 429: judged by the rate before the request went out, once per overload. The
- * first case is the lab run of 13 December 2026, where a 429 handled three seconds late, after a
- * probe had waited out its Retry-After, held the host to 0.8 requests a second for four minutes.
+ * The pace after a 429: judged by the rate before the request went out, once per overload, and only
+ * once the host has served the crawl. The first case is the lab run of 13 December 2026, where a
+ * 429 handled three seconds late, after a probe had waited out its Retry-After, held the host to
+ * 0.8 requests a second for four minutes.
  */
 class AdaptiveSpiderPacingUnitTest extends CrawlTestBase {
+
+    private static Crawler.HostGate servedGate() {
+        Crawler.HostGate g = new Crawler.HostGate();
+        g.served = true;
+        return g;
+    }
 
     @Test
     void theCrawlerJudgesA429ByWhenItsOwnRequestWentOut() throws Exception {
@@ -58,13 +72,82 @@ class AdaptiveSpiderPacingUnitTest extends CrawlTestBase {
         // sent with it are the rate that met the limit, not the empty second before now.
         clock.sleep(30_000);
         Crawler.HostGate g = c.gate(url(HOST + "/"));
+        HttpMessage refused = new HttpMessage(new URI(HOST + "/hour/0", true));
+        refused.setResponseHeader("HTTP/1.1 429 Too Many Requests\r\n\r\n");
+        c.noteAnswer(refused);
+        assertThat(g.served, is(false));
+        HttpMessage answered = new HttpMessage(new URI(HOST + "/hour/1", true));
+        answered.setResponseHeader("HTTP/1.1 200 OK\r\n\r\n");
+        c.noteAnswer(answered);
+        assertThat(g.served, is(true));
         c.slowDown(g, limited);
         assertThat(g.ceiling, closeTo(16.0, 0.001));
     }
 
     @Test
-    void aLimitHandledAfterAWaitIsJudgedByTheRateBeforeItsRequestWentOut() {
+    void aLimitMetBeforeTheHostServedTheCrawlIsWaitedOutButDoesNotPaceIt() {
+        // CI, 13 December 2026: the Traditional Spider left the site refusing every request for a
+        // few seconds. The Adaptive Spider's first three requests were refused before the site had
+        // served it anything; they read as the rate that met the limit, and the host was paced at
+        // 1.6 requests a second for the whole crawl.
         Crawler.HostGate g = new Crawler.HostGate();
+        g.noteSent(2_020);
+        g.noteSent(2_024);
+        assertThat(g.slowDown(2_030, 2_020), is(false));
+        g.noteSent(3_040);
+        assertThat(g.slowDown(3_045, 3_040), is(false));
+        assertThat(g.rate, is(0.0));
+        assertThat(g.ceiling, is(0.0));
+        // Served, then limited: the crawl's own rate met the limit.
+        g.served = true;
+        for (int i = 0; i < 40; i++) {
+            g.noteSent(4_000 + i * 20);
+        }
+        assertThat(g.slowDown(4_800, 4_780), is(true));
+        assertThat(g.ceiling, closeTo(32.0, 0.001));
+    }
+
+    @Test
+    void aHostStillLimitedWhenTheCrawlBeginsIsWaitedOutAndThenCrawledUnpaced() {
+        clock = new FakeClock();
+        FakeClock time = clock;
+        long blockedUntil = time.millis() + 3_000;
+        String[] pages = new String[30];
+        for (int i = 0; i < pages.length; i++) {
+            pages[i] = "/p/x" + (char) ('a' + i / 26) + (char) ('a' + i % 26);
+        }
+        List<Long> refusedAt = new ArrayList<>();
+        FixtureSite site = new FixtureSite();
+        site.prefix(
+                "site.test/",
+                r -> {
+                    if (time.millis() < blockedUntil) {
+                        synchronized (refusedAt) {
+                            refusedAt.add(time.millis());
+                        }
+                        FixtureSite.Response t = status(429, "busy");
+                        t.headers.put("Retry-After", "3");
+                        return t;
+                    }
+                    return r.path.equals("/")
+                            ? page("Home", links(pages))
+                            : page("P", "<p>" + new StringBuilder(r.path).reverse() + "</p>");
+                });
+        Crawler c = crawl(site, HOST + "/", config().threadsPerHost(2));
+        for (String p : pages) {
+            assertThat(p, site.count("GET http://site.test" + p), is(1L));
+        }
+        // Waited out: nothing sent again inside the Retry-After of the first refusal.
+        assertThat(refusedAt.size(), lessThanOrEqualTo(3));
+        assertThat(refusedAt, everyItem(lessThan(refusedAt.get(0) + 1_000)));
+        Crawler.HostGate g = c.gate(url(HOST + "/"));
+        assertThat(g.served, is(true));
+        assertThat(g.rate, is(0.0));
+    }
+
+    @Test
+    void aLimitHandledAfterAWaitIsJudgedByTheRateBeforeItsRequestWentOut() {
+        Crawler.HostGate g = servedGate();
         // 100 requests in a fifth of a second, then the request that met the limit and a probe.
         for (int i = 0; i < 100; i++) {
             g.noteSent(45_500 + i * 2);
@@ -86,7 +169,7 @@ class AdaptiveSpiderPacingUnitTest extends CrawlTestBase {
 
     @Test
     void aLimitMetAfterAQuietSpellIsJudgedByTheBusiestSecondBeforeIt() {
-        Crawler.HostGate g = new Crawler.HostGate();
+        Crawler.HostGate g = servedGate();
         for (int i = 0; i < 40; i++) {
             g.noteSent(10_000 + i * 20);
         }
@@ -98,8 +181,35 @@ class AdaptiveSpiderPacingUnitTest extends CrawlTestBase {
     }
 
     @Test
+    void aLimitMetByTheFirstRequestOfABurstIsJudgedByTheWholeBurst() {
+        // The first request of a burst met the limit, and its 429 was handled after a wait
+        // elsewhere. The sends before it alone read one a second; the burst it went out in is
+        // the rate.
+        Crawler.HostGate g = servedGate();
+        for (int i = 0; i <= 10; i++) {
+            g.noteSent(1_000 + i);
+        }
+        // Handled after a wait elsewhere: nothing was sent in the second before.
+        assertThat(g.slowDown(5_000, 1_000), is(true));
+        assertThat(g.ceiling, closeTo(8.8, 0.001));
+    }
+
+    @Test
+    void theRateIsNeverJudgedLowerThanTheSecondBeforeThe429IsHandled() {
+        // The earlier measure stays a floor: a burst after the request, before its answer is
+        // handled, counts too.
+        Crawler.HostGate g = servedGate();
+        g.noteSent(1_000);
+        for (int i = 0; i < 30; i++) {
+            g.noteSent(2_200 + i * 20);
+        }
+        assertThat(g.slowDown(3_000, 1_000), is(true));
+        assertThat(g.ceiling, closeTo(24.0, 0.001));
+    }
+
+    @Test
     void aStrictLimitStillSlowsTheHostEachTimeItIsMetAgain() {
-        Crawler.HostGate g = new Crawler.HostGate();
+        Crawler.HostGate g = servedGate();
         for (int i = 0; i < 20; i++) {
             g.noteSent(i * 50);
         }
@@ -119,7 +229,7 @@ class AdaptiveSpiderPacingUnitTest extends CrawlTestBase {
 
     @Test
     void theBusiestSecondCountsSendsWithinOneSecondAndTheHistoryIsBounded() {
-        Crawler.HostGate g = new Crawler.HostGate();
+        Crawler.HostGate g = servedGate();
         for (long t : new long[] {0, 100, 999, 1_000, 1_500, 1_998}) {
             g.noteSent(t);
         }

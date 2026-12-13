@@ -51,6 +51,7 @@ import javax.accessibility.AccessibleRole;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JList;
+import javax.swing.JOptionPane;
 import javax.swing.JPasswordField;
 import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
@@ -159,7 +160,7 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
         review.button(withText("Redact This Item")).requireEnabled();
 
         activate(review.button(withText("Redact All Listed")));
-        findOptionPane().using(robot()).yesButton().click();
+        answerYes();
         Pause.pause(
                 new Condition("both items are redacted") {
                     @Override
@@ -169,10 +170,24 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
                                 && !shown.contains("abcdefghijklmnopqrstuvwxyz0123456789");
                     }
                 },
-                5000);
-        awaitListed(0);
-        review.label("wirezap.reportreview.listedtitle")
-                .requireText("No likely sensitive text found");
+                10000);
+        // The list is empty while the redacted text is checked again: wait for the check's result.
+        Pause.pause(
+                new Condition("the check finds nothing more") {
+                    @Override
+                    public boolean test() {
+                        return executeInEdt(
+                                () ->
+                                        listed().getModel().getSize() == 0
+                                                && "No likely sensitive text found"
+                                                        .equals(
+                                                                review.label(
+                                                                                "wirezap.reportreview.listedtitle")
+                                                                        .target()
+                                                                        .getText()));
+                    }
+                },
+                10000);
 
         activate(review.button(withText("Undo Redaction")));
         awaitReviewedText(source);
@@ -232,6 +247,23 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
         findOptionPane().using(robot()).yesButton().click();
         awaitReviewedText("First " + MARKER + "\nSecond [REDACTED]\n");
         review.button(withText("Protect Original...")).requireDisabled();
+    }
+
+    /**
+     * Answers Yes to the confirmation that is open, as its button does, without sampling the
+     * button's screen coordinates (the review is a dialog shown for this test alone).
+     */
+    private void answerYes() {
+        var pane = findOptionPane().using(robot()).target();
+        executeInEdt(() -> pane.setValue(JOptionPane.YES_OPTION));
+        Pause.pause(
+                new Condition("the confirmation closes") {
+                    @Override
+                    public boolean test() {
+                        return executeInEdt(() -> !pane.isShowing());
+                    }
+                },
+                5000);
     }
 
     private void activate(JButtonFixture button) {

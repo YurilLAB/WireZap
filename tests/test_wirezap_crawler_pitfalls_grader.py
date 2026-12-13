@@ -654,6 +654,14 @@ class CaptureCheckTest(unittest.TestCase):
         # The gallery page itself is HTML: left out, it is missing.
         gallery = [e for e in entries if not is_image(e) and not e["request"]["url"].endswith("/gallery")]
         self.assertEqual(bench.capture_check(gallery, arrivals)["missing"], ["GET /gallery"])
+        # ZAP leaves out a path that ends like an image whatever the answer, a 429 included (CI, 13 December 2026).
+        last = arrivals[-1]
+        blocked = replace(last, seq=last.seq + 1, receipt="png-429", path="/gallery-media/big.png",
+                          target="/gallery-media/big.png", status=429, note="busy:blocked")
+        check = bench.capture_check(entries, list(arrivals) + [blocked])
+        self.assertEqual((check["status"], check["images_not_exported"]), ("matched", 1))
+        self.assertTrue(bench.zap_image(replace(blocked, path="/Gallery/BIG.PNG")))
+        self.assertFalse(bench.zap_image(replace(blocked, path="/gallery-media/big.png.html")))
 
     def test_a_window_an_earlier_spider_opened_counts_from_the_crawls_first_refusal(self):
         from types import SimpleNamespace as A

@@ -961,6 +961,15 @@ def zap_timeout_record(response):
         "org.zaproxy.addon.network.common.ZapSocketTimeoutException: Read timed out")
 
 
+# The paths ZAP takes for images whatever the answer (HttpRequestHeader.isImage).
+_ZAP_IMAGE_PATH = re.compile(r"\.(bmp|ico|jpg|jpeg|gif|tiff|tif|png|svg)\Z", re.IGNORECASE)
+
+
+def zap_image(arrival):
+    """Whether ZAP's HAR export leaves the exchange out as an image: by its answer or by its path."""
+    return arrival.note == IMAGE_NOTE or bool(_ZAP_IMAGE_PATH.search(arrival.path))
+
+
 def capture_check(entries, arrivals):
     """Every answer the site sent in scope is exported once; nothing is exported the site never sent."""
     by_receipt = {a.receipt: a for a in arrivals}
@@ -1002,11 +1011,11 @@ def capture_check(entries, arrivals):
                 or response.get("status") != arrival.status):
             mismatched.append(f"{arrival.method} {arrival.target}")
     resent = resent_after_sign_in(arrivals)
-    # ZAP's HAR export leaves out every image (core/other/messagesHar skips them): an answer the site sent as an
-    # image is never in it, so it is counted apart and not looked for.
-    images = [a for a in arrivals if a.in_scope and a.receipt not in seen and a.note == IMAGE_NOTE]
+    # ZAP's HAR export leaves out every image (core/other/messagesHar skips an exchange whose answer is an image or
+    # whose path ends like one): such an exchange is never in it, so it is counted apart and not looked for.
+    images = [a for a in arrivals if a.in_scope and a.receipt not in seen and zap_image(a)]
     unexported = [a for a in arrivals if a.in_scope and a.receipt not in seen and a.family not in UNANSWERED_FAMILIES
-                  and a.note != IMAGE_NOTE]
+                  and not zap_image(a)]
     missing = [f"{a.method} {a.target}" for a in unexported if a.receipt not in resent]
     ok = not (missing or unknown or mismatched or foreign)
     return {"status": "matched" if ok else "mismatch", "entries": len(entries), "exported": len(seen),
