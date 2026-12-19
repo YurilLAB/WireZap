@@ -79,7 +79,7 @@ jobs:
       - name: Mutate the area's classes and run its tests against each mutant
         env:
           AREA: ${{ matrix.area }}
-        run: ./gradlew :zap:pitest -Ppit.area="$AREA" -Ppit.threads=4
+        run: .github/scripts/gradle-retry.sh :zap:pitest -Ppit.area="$AREA" -Ppit.threads=4
       - name: Summarize, and compare with the area's floor
         if: always()
         env:
@@ -139,7 +139,7 @@ jobs:
       - name: Fuzz for ${{ env.FUZZ_MINUTES }} minutes
         env:
           TEST: ${{ matrix.target.test }}
-        run: JAZZER_FUZZ=1 ./gradlew :zap:testFuzz --tests "$TEST" -Pjazzer.maxDuration="${FUZZ_MINUTES}m"
+        run: JAZZER_FUZZ=1 .github/scripts/gradle-retry.sh :zap:testFuzz --tests "$TEST" -Pjazzer.maxDuration="${FUZZ_MINUTES}m"
       - name: Collect the inputs the fuzzer found
         if: failure()
         run: |
@@ -237,9 +237,9 @@ jobs:
           java-version: 21
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: Stress tests, twenty times the rounds
-        run: ./gradlew :zap:testStress -Pstress.rounds=20
+        run: .github/scripts/gradle-retry.sh :zap:testStress -Pstress.rounds=20
       - name: jcstress
-        run: ./gradlew :zap:jcstress -Pjcstress.mode=${{ inputs.jcstress_mode || 'default' }}
+        run: .github/scripts/gradle-retry.sh :zap:jcstress -Pjcstress.mode=${{ inputs.jcstress_mode || 'default' }}
       - name: Summarize the jcstress results
         if: always()
         run: python3 .github/scripts/summarize-jcstress.py zap/build/reports/jcstress >> "$GITHUB_STEP_SUMMARY"

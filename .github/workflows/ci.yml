@@ -35,8 +35,8 @@ jobs:
           distribution: 'temurin'
           java-version: ${{ matrix.java }}
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-      - run: ./gradlew assemble
-      - run: ./gradlew check
+      - run: .github/scripts/gradle-retry.sh assemble
+      - run: .github/scripts/gradle-retry.sh check
       - name: Verify the Linux archive
         id: linux_archive
         if: matrix.java == 17
@@ -118,7 +118,7 @@ jobs:
           if [[ -f "$RUNNER_TEMP/wirezap-site-pair.json" ]]; then
             python3 tests/summarize_wirezap_site_pair.py "$RUNNER_TEMP/wirezap-site-pair.json" >> "$GITHUB_STEP_SUMMARY"
           fi
-      - run: xvfb-run -a ./gradlew :zap:testGui
+      - run: xvfb-run -a .github/scripts/gradle-retry.sh :zap:testGui
 
   detection:
     name: Detection precision and recall
@@ -134,7 +134,7 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: Build the Linux archive
-        run: ./gradlew :zap:distLinux
+        run: .github/scripts/gradle-retry.sh :zap:distLinux
       - name: Scan both corpus editions in an isolated network
         timeout-minutes: 30
         run: |
@@ -183,7 +183,7 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: Build the Linux archive
-        run: ./gradlew :zap:distLinux
+        run: .github/scripts/gradle-retry.sh :zap:distLinux
       - name: Crawl each edition with each spider in an isolated network
         timeout-minutes: 40
         run: |
@@ -280,7 +280,7 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: Build the Linux archive
-        run: ./gradlew :zap:distLinux
+        run: .github/scripts/gradle-retry.sh :zap:distLinux
       - name: Unpack the Linux archive and name the pitfalls hosts
         run: |
           archives=(zap/build/distributions/*_Linux.tar.gz)
@@ -412,7 +412,7 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: Build the Linux archive
-        run: ./gradlew :zap:distLinux
+        run: .github/scripts/gradle-retry.sh :zap:distLinux
       - name: Scan the practice, patched and lookalike editions in an isolated network
         timeout-minutes: 45
         run: |
@@ -478,7 +478,7 @@ jobs:
         working-directory: first
         run: |
           TZ=UTC LC_ALL=C.UTF-8 SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
-            ./gradlew --no-build-cache :zap:jarWithBom :zap:distLinux
+            .github/scripts/gradle-retry.sh --no-build-cache :zap:jarWithBom :zap:distLinux
       - name: Build again in another, with another remote, time zone, locale and umask
         working-directory: second
         run: |
@@ -488,7 +488,7 @@ jobs:
           chmod -R g+w .
           umask 0002
           TZ=Pacific/Auckland LC_ALL=en_US.UTF-8 SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
-            ./gradlew --no-daemon --no-build-cache :zap:jarWithBom :zap:distLinux
+            .github/scripts/gradle-retry.sh --no-daemon --no-build-cache :zap:jarWithBom :zap:distLinux
       - name: Compare the two builds byte for byte
         run: python3 first/tests/check_wirezap_reproducible_build.py first second --json "$RUNNER_TEMP/reproducible.json"
       - name: Record the digests and the package inventory to sign
@@ -567,7 +567,7 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: Build the Linux archive
-        run: ./gradlew :zap:distLinux
+        run: .github/scripts/gradle-retry.sh :zap:distLinux
       - name: Unpack WireZap and the stock ZAP 2.17.1 release
         run: |
           archives=(zap/build/distributions/*_Linux.tar.gz)
@@ -659,11 +659,11 @@ jobs:
         run: |
           # The build job replays the saved inputs too (testFuzz is part of check); here each
           # target is then fuzzed. A finding fails the job and is uploaded below.
-          ./gradlew :zap:testFuzz
+          .github/scripts/gradle-retry.sh :zap:testFuzz
           status=0
           for target in $(python3 .github/scripts/fuzz-targets.py zap/src/testFuzz/java); do
             echo "::group::$target"
-            if ! JAZZER_FUZZ=1 ./gradlew :zap:testFuzz --tests "$target" -Pjazzer.maxDuration=45s; then
+            if ! JAZZER_FUZZ=1 .github/scripts/gradle-retry.sh :zap:testFuzz --tests "$target" -Pjazzer.maxDuration=45s; then
               echo "::error::Jazzer found a failing input for $target"
               status=1
             fi
@@ -698,9 +698,9 @@ jobs:
           java-version: 21
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: Stress the scan lifecycles, the back-off and the reports
-        run: ./gradlew :zap:testStress
+        run: .github/scripts/gradle-retry.sh :zap:testStress
       - name: Run the jcstress tests
-        run: ./gradlew :zap:jcstress -Pjcstress.mode=quick
+        run: .github/scripts/gradle-retry.sh :zap:jcstress -Pjcstress.mode=quick
       - name: Summarize the jcstress results
         if: always()
         run: python3 .github/scripts/summarize-jcstress.py zap/build/reports/jcstress >> "$GITHUB_STEP_SUMMARY"
@@ -750,7 +750,7 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: Build the Linux archive
-        run: ./gradlew :zap:distLinux
+        run: .github/scripts/gradle-retry.sh :zap:distLinux
       - name: Pull the Benchmark and copy out its answer key, its test inputs and its password file
         run: |
           docker pull --quiet "$BENCHMARK_IMAGE"

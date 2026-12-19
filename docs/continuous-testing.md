@@ -134,10 +134,12 @@ The scores measured on 19 December 2026, with four threads on a four-core machin
 | `scanner` | 332 | 271 | 81.6% | 79% | 1 min |
 | `reports` | 2,567 | 1,905 | 74.2% | 71% | 21 min |
 | `spider-policy` | 773 | 664 | 85.9% | 83% | 32 min |
-| `spider-parsers`, `spider-sources`, `spider-crawler` | | | | none yet | |
+| `spider-sources` | 844 | 537 | 63.6% | 61% | 53 min |
+| `spider-parsers`, `spider-crawler` | | | | none yet | |
 
 The spider areas run the whole Adaptive Spider suite, crawls included, against each mutant, so they
-are the slowest. The three still without a floor get one from their first nightly scores.
+are the slowest (`spider-sources` was measured on a hosted runner). The two still without a floor
+get one from their first nightly scores.
 
 The first run of `spider-policy` left 82 mutants alive, most of them boundaries in the redactor's
 parsing helpers. Some were changes that would have left a secret unmasked unnoticed, such as
