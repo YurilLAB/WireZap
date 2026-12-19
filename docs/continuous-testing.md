@@ -127,23 +127,25 @@ condition (a permission check reversed or skipped), a moved boundary (`<` for `<
 call (validation that no longer runs) and a different return value (`true` for `false`, an
 empty result, `null`).
 
-The scores measured on 19 December 2026, with four threads on a four-core machine:
+The scores measured on 19 December 2026, with four threads on four cores. The first three rows were
+measured locally, and the hosted runner's nightly job gave the same scores; the spider rows come
+from the hosted runner:
 
 | Area | Mutants | Killed | Score | Floor | Time |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `network` | 624 | 542 | 86.9% | 84% | 2 min |
 | `scanner` | 332 | 271 | 81.6% | 79% | 1 min |
 | `reports` | 2,567 | 1,905 | 74.2% | 71% | 21 min |
-| `spider-policy` | 773 | 664 | 85.9% | 83% | 32 min |
+| `spider-policy` | 773 | 664 | 85.9% | 83% | 34 min |
 | `spider-sources` | 844 | 537 | 63.6% | 61% | 53 min |
 | `spider-parsers` | 1,440 | 1,071 | 74.4% | 71% | 91 min |
-| `spider-crawler-a-m`, `spider-crawler-n-z` | 1,072 and 1,061 | | | none yet | |
+| `spider-crawler-a-m` | 1,072 | 625 | 58.3% | 55% | 2 h 45 min |
+| `spider-crawler-n-z` | 1,061 | 671 | 63.2% | 60% | 2 h 25 min |
 
 The spider areas run the whole Adaptive Spider suite, crawls included, against each mutant, so they
-are the slowest (`spider-sources` and `spider-parsers` were measured on a hosted runner). The
-crawler alone took more than three and a half hours in one job, so it is mutated in two halves of
-about the same size, each in its own job; the halves get their floors from their first nightly
-scores.
+are the slowest. The crawler alone took more than three and a half hours in one job, so it is
+mutated in two halves of about the same size, each in its own job, well inside the 330 minutes a
+job may take.
 
 The first run of `spider-policy` left 82 mutants alive, most of them boundaries in the redactor's
 parsing helpers. Some were changes that would have left a secret unmasked unnoticed, such as
