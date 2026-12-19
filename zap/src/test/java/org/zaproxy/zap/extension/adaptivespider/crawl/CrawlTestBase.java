@@ -144,6 +144,38 @@ abstract class CrawlTestBase extends TestUtils {
         org.parosproxy.paros.Constant.messages = savedMessages;
     }
 
+    private static Object savedModel;
+
+    /**
+     * The crawls send through a real {@code HttpSender}, which asks the model for the current
+     * session. Without a model of the test's own that call builds ZAP's, in the developer's real
+     * home directory, and takes its lock: a second test process (a mutation test run starts
+     * several) then finds the home in use and exits.
+     */
+    @org.junit.jupiter.api.BeforeAll
+    static void setModel() throws ReflectiveOperationException {
+        savedModel = modelField().get(null);
+        org.parosproxy.paros.model.Model model =
+                org.mockito.Mockito.mock(org.parosproxy.paros.model.Model.class);
+        org.parosproxy.paros.model.Session session =
+                org.mockito.Mockito.mock(org.parosproxy.paros.model.Session.class);
+        org.mockito.Mockito.when(model.getSession()).thenReturn(session);
+        org.parosproxy.paros.model.Model.setSingletonForTesting(model);
+    }
+
+    @org.junit.jupiter.api.AfterAll
+    static void restoreModel() throws ReflectiveOperationException {
+        modelField().set(null, savedModel);
+    }
+
+    private static java.lang.reflect.Field modelField() throws NoSuchFieldException {
+        // Read and restored as it was, without building one where there was none.
+        java.lang.reflect.Field field =
+                org.parosproxy.paros.model.Model.class.getDeclaredField("model");
+        field.setAccessible(true);
+        return field;
+    }
+
     Counters counters;
     AtomicInteger historyIds;
 

@@ -1,5 +1,6 @@
 import japicmp.model.JApiChangeStatus
 import me.champeau.gradle.japicmp.JapicmpTask
+import net.ltgt.gradle.errorprone.errorprone
 import org.zaproxy.gradle.spotless.ValidateImports
 import org.zaproxy.zap.japicmp.AcceptMethodAbstractNowDefaultRule
 import org.zaproxy.zap.tasks.GradleBuildWithGitRepos
@@ -18,6 +19,7 @@ plugins {
     alias(libs.plugins.cyclonedx)
     alias(libs.plugins.zaproxy.common)
     alias(libs.plugins.crowdin)
+    alias(libs.plugins.pitest)
     org.zaproxy.zap.distributions
     org.zaproxy.zap.installers
     org.zaproxy.zap.`github-releases`
@@ -151,6 +153,202 @@ dependencies {
     testRuntimeOnly(files(distDir))
 
     testGuiImplementation(libs.assertj.swing)
+
+    "testFuzzImplementation"(libs.jazzer.junit)
+    // The stress tests drive the crawler against the in-memory sites of the unit tests.
+    "testStressImplementation"(sourceSets.test.get().output)
+}
+
+sourceSets.named("testFuzz") {
+    resources {
+        // Jazzer writes what it finds next to the inputs it replays, which it keeps in
+        // src/test/resources/<package>/<Class>Inputs/<method>; they are the fuzz tests' resources.
+        srcDir("src/test/resources")
+        include("**/*FuzzTestInputs/**")
+    }
+}
+
+// OpenJDK jcstress tests (src/jcstress): small concurrent actors run against the fork's shared state
+// millions of times, in forked JVMs, to find interleavings a unit test never meets.
+val jcstress by sourceSets.creating {
+    compileClasspath += sourceSets.main.get().output
+    runtimeClasspath += sourceSets.main.get().output
+}
+
+configurations {
+    "jcstressImplementation" { extendsFrom(configurations.implementation.get()) }
+    "jcstressRuntimeOnly" { extendsFrom(configurations.runtimeOnly.get()) }
+}
+
+dependencies {
+    "jcstressImplementation"(libs.jcstress.core)
+    "jcstressAnnotationProcessor"(libs.jcstress.core)
+}
+
+tasks.named<JavaCompile>("compileJcstressJava") {
+    // jcstress generates a harness for each test, which Error Prone would check as well.
+    options.errorprone.enabled.set(false)
+}
+
+tasks.register<JavaExec>("jcstress") {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Runs the jcstress concurrency tests (-Pjcstress.mode=sanity|quick|default|tough)."
+
+    // Only what exists: jcstress lists every classpath folder, and fails on a missing one.
+    classpath = jcstress.runtimeClasspath.filter { it.exists() }
+    mainClass.set("org.openjdk.jcstress.Main")
+    val reports = layout.buildDirectory.dir("reports/jcstress")
+    outputs.dir(reports)
+    outputs.upToDateWhen { false }
+    val mode = providers.gradleProperty("jcstress.mode").orElse("quick")
+    val tests = providers.gradleProperty("jcstress.tests")
+    argumentProviders.add(
+        CommandLineArgumentProvider {
+            val selected = tests.orNull
+            listOf("-m", mode.get(), "-r", reports.get().asFile.absolutePath) +
+                (if (selected == null) emptyList() else listOf("-t", selected))
+        },
+    )
+    workingDir = layout.buildDirectory.dir("jcstress").get().asFile
+    doFirst {
+        workingDir.mkdirs()
+        // The verdict is read from the report below, so none may be left from an earlier run.
+        reports.get().asFile.deleteRecursively()
+    }
+    // jcstress fails when a test meets a forbidden outcome. Its report is read as well, so that a
+    // run that tested nothing (a -Pjcstress.tests filter that matches no test) fails too.
+    doLast {
+        val index = reports.get().file("index.html").asFile
+        val rate =
+            Regex("Overall pass rate:(?:</b>)?\\s*(\\d+)/(\\d+)")
+                .find(if (index.isFile) index.readText() else "")
+                ?: throw GradleException("jcstress wrote no report to $index")
+        val (passed, total) = rate.destructured
+        if (total.toInt() == 0) {
+            throw GradleException("jcstress ran no test")
+        }
+        if (passed != total) {
+            throw GradleException("jcstress: $passed of $total tests passed, see $index")
+        }
+        logger.lifecycle("jcstress: $passed of $total tests passed")
+    }
+}
+
+// PIT mutation testing of the fork's own code, one area at a time (-Ppit.area=...): each area's
+// classes are mutated and only the tests named for it run against the mutants. The mutation
+// workflow runs every area on a schedule; ./gradlew :zap:pitest -Ppit.area=scanner runs one here.
+val pitAreas =
+    mapOf(
+        "spider-policy" to
+            (
+                listOf(
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.RiskClassifier*",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.ActionPolicy*",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.Redactor*",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.RiskClass*",
+                ) to listOf("org.zaproxy.zap.extension.adaptivespider.*")
+            ),
+        "spider-parsers" to
+            (
+                listOf(
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.Canonicali*",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.HtmlPage*",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.JsExtractor*",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.FormFiller*",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.FormModel*",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.PatternGenerator*",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.Json",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.ValueClass*",
+                ) to listOf("org.zaproxy.zap.extension.adaptivespider.*")
+            ),
+        "spider-sources" to
+            (
+                listOf(
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.HttpSources*",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.OpenApiSample*",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.ShapeFingerprinter*",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.TemplateLearner*",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.Evidence*",
+                ) to listOf("org.zaproxy.zap.extension.adaptivespider.*")
+            ),
+        "spider-crawler" to
+            (
+                listOf("org.zaproxy.zap.extension.adaptivespider.crawl.Crawler*") to
+                    listOf("org.zaproxy.zap.extension.adaptivespider.*")
+            ),
+        "scanner" to
+            (
+                listOf(
+                    "org.parosproxy.paros.core.scanner.ThrottleBackOff*",
+                    "org.parosproxy.paros.core.scanner.VariantParameterNames*",
+                    "org.parosproxy.paros.core.scanner.ParameterNameProbes*",
+                    "org.parosproxy.paros.core.scanner.StateDestroyingRequests*",
+                ) to
+                    listOf(
+                        "org.parosproxy.paros.core.scanner.ThrottleBackOff*",
+                        "org.parosproxy.paros.core.scanner.VariantParameterNames*",
+                        "org.parosproxy.paros.core.scanner.ParameterNameProbes*",
+                        "org.parosproxy.paros.core.scanner.StateDestroyingRequests*",
+                    )
+            ),
+        "network" to
+            (
+                listOf(
+                    "org.zaproxy.zap.network.CrawlResponseReuse*",
+                    "org.zaproxy.zap.network.SpiderSignInWatch*",
+                    "org.zaproxy.zap.network.BrowserRequestGuard*",
+                    "org.zaproxy.zap.session.SessionHttpState*",
+                ) to
+                    listOf(
+                        "org.zaproxy.zap.network.CrawlResponseReuse*",
+                        "org.zaproxy.zap.network.SpiderSignInWatch*",
+                        "org.zaproxy.zap.network.BrowserRequestGuard*",
+                        "org.zaproxy.zap.session.SessionHttpState*",
+                    )
+            ),
+        "reports" to
+            (
+                listOf(
+                    "org.zaproxy.zap.extension.alert.Report*",
+                    "org.zaproxy.zap.extension.alert.FindingsReport*",
+                    "org.zaproxy.zap.extension.alert.AlertPrecision*",
+                    "org.zaproxy.zap.extension.alert.RedactedAlertSummary*",
+                ) to
+                    listOf(
+                        "org.zaproxy.zap.extension.alert.Report*",
+                        "org.zaproxy.zap.extension.alert.FindingsReport*",
+                        "org.zaproxy.zap.extension.alert.AlertPrecision*",
+                        "org.zaproxy.zap.extension.alert.RedactedAlertSummary*",
+                    )
+            ),
+    )
+val pitArea = providers.gradleProperty("pit.area").orElse("scanner").get()
+
+pitest {
+    val area = pitAreas[pitArea] ?: error("Unknown pit.area $pitArea, one of ${pitAreas.keys}")
+    pitestVersion.set("1.31.0")
+    junit5PluginVersion.set("1.2.3")
+    // -Ppit.classes=... narrows an area to some of its classes, and -Ppit.tests=... to some of
+    // its tests, for a quicker run while looking into a survivor.
+    targetClasses.set(providers.gradleProperty("pit.classes").map { it.split(",") }.orElse(area.first))
+    targetTests.set(providers.gradleProperty("pit.tests").map { it.split(",") }.orElse(area.second))
+    // -Ppit.verbose=true shows what each mutation's test process prints.
+    verbose.set(providers.gradleProperty("pit.verbose").map { it.toBoolean() }.orElse(false))
+    // The GUI tests need a display; the mutation run never starts them, so the dialogs they test
+    // are not mutated either.
+    excludedTestClasses.set(listOf("*GuiUnitTest", "*FuzzTest", "*StressTest"))
+    excludedClasses.set(listOf("*Dialog", "*Dialog\$*"))
+    threads.set(providers.gradleProperty("pit.threads").map { it.toInt() }.orElse(2))
+    outputFormats.set(listOf("XML", "HTML"))
+    timestampedReports.set(false)
+    exportLineCoverage.set(true)
+    // A mutant that makes a crawl loop is killed by the time limit, not left to run.
+    timeoutConstInMillis.set(10_000)
+    providers.gradleProperty("pit.threshold").orNull?.let { mutationThreshold.set(it.toInt()) }
+    reportDir.set(layout.buildDirectory.dir("reports/pitest/$pitArea"))
+    // The tests' own stack size: some check that deep recursion ends in a refusal, not a crash,
+    // and a larger stack would let it finish instead.
+    jvmArgs.set(listOf("-Xmx1g"))
 }
 
 tasks.register<JavaExec>("run") {

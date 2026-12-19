@@ -241,12 +241,17 @@ public final class Canonicalizer {
             char[] rawPath = uri.getRawPath();
             String path = rawPath == null ? "" : new String(rawPath);
             // Browsers read %2e as a dot in dot segments, so decode before removing them.
-            path = removeDotSegments(normalisePercent(path.isEmpty() ? "/" : path));
+            path =
+                    escapedComponent(
+                            removeDotSegments(normalisePercent(path.isEmpty() ? "/" : path)));
             if (!path.startsWith("/")) {
                 path = "/" + path;
             }
             char[] rawQuery = uri.getRawQuery();
-            String query = rawQuery == null ? null : normalisePercent(new String(rawQuery));
+            String query =
+                    rawQuery == null
+                            ? null
+                            : escapedComponent(normalisePercent(new String(rawQuery)));
             if (query != null && query.isEmpty()) {
                 query = null;
             }
@@ -255,7 +260,7 @@ public final class Canonicalizer {
             if (rawFragment != null) {
                 String f = new String(rawFragment);
                 if (f.startsWith("/") || f.startsWith("!")) {
-                    route = normalisePercent(f);
+                    route = escapedComponent(normalisePercent(f));
                 }
             }
             List<CanonicalUrl.Param> params = parseQuery(query);
@@ -417,6 +422,30 @@ public final class Canonicalizer {
         }
         StringBuilder out = new StringBuilder(ref.length() + 16);
         out.append(ref, 0, from);
+        escape(ref, from, out);
+        return out.toString();
+    }
+
+    /**
+     * A path, query or route of a canonical address with what a URL may not hold escaped, as {@link
+     * #escapedAsABrowserDoes(String)} escapes it. A URI parsed leniently can keep a blank or a
+     * control in them; written so, the address read again was another one ({@code #// ## } lost its
+     * last space), and one route had two keys.
+     */
+    static String escapedComponent(String component) {
+        for (int i = 0; i < component.length(); i++) {
+            char c = component.charAt(i);
+            if (c <= ' ' || c >= 0x7f || "\"<>\\^`{|}[]".indexOf(c) >= 0) {
+                StringBuilder out = new StringBuilder(component.length() + 16);
+                out.append(component, 0, i);
+                escape(component, i, out);
+                return out.toString();
+            }
+        }
+        return component;
+    }
+
+    private static void escape(String ref, int from, StringBuilder out) {
         for (int i = from; i < ref.length(); ) {
             int c = ref.codePointAt(i);
             int width = Character.charCount(c);
@@ -440,7 +469,6 @@ public final class Canonicalizer {
             }
             i += width;
         }
-        return out.toString();
     }
 
     /**
@@ -512,6 +540,11 @@ public final class Canonicalizer {
         return ref.substring(0, m.start(1)) + host + port + ref.substring(m.end(1));
     }
 
+    /** A bracketed IPv6 address, possibly ending in an IPv4 address or with a zone. */
+    private static final Pattern IPV6_LITERAL =
+            Pattern.compile(
+                    "\\[[0-9a-f:]{2,39}(?:[0-9]{1,3}(?:\\.[0-9]{1,3}){3})?(?:%25[\\w.~-]+)?]");
+
     private static String normaliseHost(String host) throws RejectedUrlException {
         String h = host.toLowerCase(Locale.ROOT);
         while (h.endsWith(".")) {
@@ -521,6 +554,11 @@ public final class Canonicalizer {
             throw new RejectedUrlException("host");
         }
         if (h.startsWith("[")) {
+            // An IPv6 literal, whole: "[s" was taken for a host, and the address the crawl
+            // recorded could not be read again or sent.
+            if (!IPV6_LITERAL.matcher(h).matches()) {
+                throw new RejectedUrlException("host");
+            }
             return h;
         }
         for (int i = 0; i < h.length(); i++) {
@@ -601,7 +639,12 @@ public final class Canonicalizer {
         output.setLength(idx < 0 ? 0 : idx);
     }
 
-    /** Decodes percent-encoded unreserved characters and upper-cases the other escapes. */
+    /**
+     * Decodes percent-encoded unreserved characters and upper-cases the other escapes. A percent
+     * sign that escapes nothing is written {@code %25}: left as it is, it could start an escape
+     * with what decoding puts after it ({@code %%37} became {@code %7}, which is {@code w}), and
+     * the address sent would not be the one the page names.
+     */
     static String normalisePercent(String s) {
         if (s.indexOf('%') < 0) {
             return s;
@@ -624,6 +667,8 @@ public final class Canonicalizer {
                     sb.append('%').append(s.substring(i + 1, i + 3).toUpperCase(Locale.ROOT));
                 }
                 i += 2;
+            } else if (c == '%') {
+                sb.append("%25");
             } else {
                 sb.append(c);
             }

@@ -234,12 +234,15 @@ final class Redactor {
             String masked;
             // By what the body is when its type does not say: a script that sends JSON without
             // naming a type sends it as text/plain.
+            // A form's type says what it is: a form body whose first field starts with "<" was read
+            // as XML, and its password left as it was.
             char first = body.charAt(skipSpace(body, 0) < body.length() ? skipSpace(body, 0) : 0);
+            boolean form = type.contains("x-www-form-urlencoded");
             if (type.contains("multipart/")) {
                 masked = multipart(contentType, body);
-            } else if (type.contains("json") || first == '{' || first == '[') {
+            } else if (type.contains("json") || (!form && (first == '{' || first == '['))) {
                 masked = json(body);
-            } else if (type.contains("xml") || first == '<') {
+            } else if (type.contains("xml") || (!form && first == '<')) {
                 masked = xml(body);
             } else {
                 masked = pairs(body, 0);

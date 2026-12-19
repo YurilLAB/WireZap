@@ -24,6 +24,7 @@ import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -70,7 +71,11 @@ class AdaptiveSpiderJsonUnitTest {
         assertThat(Json.parse("-12"), is(-12L));
         assertThat(Json.parse("1e3"), is(1000.0));
         assertThat(Json.parse(" null "), is(nullValue()));
-        assertThat(Json.parse("12345678901234567890"), is(1.2345678901234567e19));
+        // Integers are read exactly, also beyond a long: they are identifiers more often than
+        // quantities.
+        assertThat(Json.parse("12345678901234567890"), is(new BigInteger("12345678901234567890")));
+        assertThat(Json.parse("-6121453601900786631"), is(-6121453601900786631L));
+        assertThat(Json.write(Json.parse("[12345678901234567890]")), is("[12345678901234567890]"));
     }
 
     @Test

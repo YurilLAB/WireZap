@@ -22,6 +22,10 @@ check the staged file set and hashes, and verify required dependencies and Java/
 They are skipped when the explicit local add-on mode is selected. GUI tests are separate:
 `xvfb-run -a ./gradlew :zap:testGui` on Linux.
 
+`./gradlew check` also replays every saved Jazzer fuzz input (`:zap:testFuzz`). The stress tests (`:zap:testStress`),
+the jcstress tests (`:zap:jcstress`) and mutation testing (`:zap:pitest -Ppit.area=...`) run separately; see
+[Fuzzing, mutation and concurrency testing](docs/continuous-testing.md).
+
 Java CI checks the fork on Java 17 and 21 and runs the GUI tests under Xvfb. Java CI and CodeQL support manual runs through
 GitHub Actions as well as their normal code-change triggers. For the packaged-wrapper suite, choose **Actions > Test Packaged Scans > Run workflow**. It also runs when a pull request or a push to `main` changes `docker/` or the workflow. The jobs cover the Python suite, worker cleanup on Windows and a real Docker control API session.
 Inherited upstream publishing, service uploads, scheduled external-target checks, and bot jobs are guarded to run only in `zaproxy/zaproxy`.

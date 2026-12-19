@@ -50,3 +50,6 @@ __pycache__/
 # ZAP
 # ---
 *.zap
+
+# Jazzer fuzzing corpora (the inputs worth keeping go to src/test/resources/**/*FuzzTestInputs)
+/zap/.cifuzz-corpus

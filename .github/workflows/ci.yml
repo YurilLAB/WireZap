@@ -638,9 +638,81 @@ jobs:
           mkdir "$corpus"
           python tests/fuzz_wirezap_har.py -seed=6021 -runs=3000 -max_len=4096 -dict=tests/fixtures/har.dict "$corpus" tests/fixtures/har-fuzz
           python tests/fuzz_wirezap_har.py --structured -seed=6022 -runs=3000 -max_len=256
-          for target in comparison draft share browser_map museum_session package_sboms wrapper_scope report_subtree json_input review review_evidence handoff verification; do
+          for target in comparison draft share browser_map museum_session package_sboms wrapper_scope report_subtree json_input review review_evidence handoff verification coverage; do
             python "tests/fuzz_wirezap_${target}.py" -seed=261207 -runs=3000 -max_len=256
           done
+
+  jazzer:
+    name: Jazzer fuzz tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Replay every saved input, then fuzz each target for a bounded time
+        run: |
+          # The build job replays the saved inputs too (testFuzz is part of check); here each
+          # target is then fuzzed. A finding fails the job and is uploaded below.
+          ./gradlew :zap:testFuzz
+          status=0
+          for target in $(python3 .github/scripts/fuzz-targets.py zap/src/testFuzz/java); do
+            echo "::group::$target"
+            if ! JAZZER_FUZZ=1 ./gradlew :zap:testFuzz --tests "$target" -Pjazzer.maxDuration=45s; then
+              echo "::error::Jazzer found a failing input for $target"
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit $status
+      - name: Collect the inputs the fuzzer found
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/jazzer-findings"
+          git ls-files --others --exclude-standard -- zap/src/test/resources \
+            | xargs -r cp --parents -t "$RUNNER_TEMP/jazzer-findings"
+      - name: Upload the inputs the fuzzer found
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jazzer-findings
+          path: ${{ runner.temp }}/jazzer-findings
+          if-no-files-found: ignore
+
+  concurrency:
+    name: Concurrency tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Stress the scan lifecycles, the back-off and the reports
+        run: ./gradlew :zap:testStress
+      - name: Run the jcstress tests
+        run: ./gradlew :zap:jcstress -Pjcstress.mode=quick
+      - name: Summarize the jcstress results
+        if: always()
+        run: python3 .github/scripts/summarize-jcstress.py zap/build/reports/jcstress >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the concurrency reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: concurrency-reports
+          path: |
+            zap/build/reports/jcstress
+            zap/build/reports/tests/stress
+          if-no-files-found: warn
 
   frameworks:
     name: Flask and Django test sites

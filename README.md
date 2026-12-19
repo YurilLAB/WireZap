@@ -97,6 +97,6 @@ For a bug, include your WireZap commit or package version, OS, Java version, and
 
 ### Roadmap and validation
 
-The [roadmap](docs/roadmap.md) explains the priorities. The [status tracker](docs/roadmap-status.md) records what has shipped, which checks passed and what remains open. For the reasoning behind the fork, read the [research notes](docs/fork-research.md) and [Burp Suite Professional comparison](docs/burp-professional-comparison.md).
+The [roadmap](docs/roadmap.md) explains the priorities. The [status tracker](docs/roadmap-status.md) records what has shipped, which checks passed and what remains open. For the reasoning behind the fork, read the [research notes](docs/fork-research.md) and [Burp Suite Professional comparison](docs/burp-professional-comparison.md). [Fuzzing, mutation and concurrency testing](docs/continuous-testing.md) describes the Jazzer, Atheris, PIT and jcstress checks that run on every push and every night.
 
 [Build and test](BUILDING.md) · [Contribute](CONTRIBUTING.md) · [Prepare a preview](RELEASING.md) · [License](LICENSE) · [Third-party notices](LEGALNOTICE.md)

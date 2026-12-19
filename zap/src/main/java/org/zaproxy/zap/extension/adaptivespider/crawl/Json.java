@@ -19,6 +19,8 @@
  */
 package org.zaproxy.zap.extension.adaptivespider.crawl;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -90,7 +92,11 @@ final class Json {
             sb.append("null");
         } else if (v instanceof String) {
             quote(sb, (String) v);
-        } else if (v instanceof Boolean || v instanceof Integer || v instanceof Long) {
+        } else if (v instanceof Boolean
+                || v instanceof Integer
+                || v instanceof Long
+                || v instanceof BigInteger
+                || v instanceof BigDecimal) {
             sb.append(v);
         } else if (v instanceof Number) {
             double d = ((Number) v).doubleValue();
@@ -324,11 +330,20 @@ final class Json {
         }
         String n = s.substring(start, i);
         try {
-            if (integral && n.length() < 19) {
-                return Long.parseLong(n);
+            if (integral) {
+                // Exactly: an identifier of 19 digits, or larger than a long, read as a double
+                // lost its last digits (-612145360190078663 became -6.121453601900787E17), and
+                // what was sent back named another record.
+                try {
+                    return Long.parseLong(n);
+                } catch (NumberFormatException e) {
+                    return new BigInteger(n);
+                }
             }
-            return Double.parseDouble(n);
-        } catch (NumberFormatException e) {
+            double d = Double.parseDouble(n);
+            // Beyond a double (7e4444) it is kept exactly, so that it can be written back.
+            return Double.isInfinite(d) ? new BigDecimal(n) : d;
+        } catch (NumberFormatException | ArithmeticException e) {
             throw error("bad number");
         }
     }

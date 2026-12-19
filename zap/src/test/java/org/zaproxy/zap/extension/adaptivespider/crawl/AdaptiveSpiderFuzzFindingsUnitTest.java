@@ -1,0 +1,111 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.adaptivespider.crawl;
+
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import org.junit.jupiter.api.Test;
+
+/**
+ * What the Jazzer fuzz tests (src/testFuzz) found, kept as plain unit tests: each failed before its
+ * fix.
+ */
+class AdaptiveSpiderFuzzFindingsUnitTest {
+
+    private final Canonicalizer canon = new Canonicalizer();
+
+    private void fixedPoint(CanonicalUrl url) throws Exception {
+        CanonicalUrl again = new Canonicalizer().canonicalize(url.toString());
+        assertThat(again.toString(), is(url.toString()));
+        assertThat(again.getDedupKey(), is(url.getDedupKey()));
+    }
+
+    @Test
+    void aStrayPercentSignDoesNotStartAnEscapeWithWhatIsDecodedAfterIt() throws Exception {
+        // %%37 was read as %7 once %37 was decoded, and %77 is w: the address sent was not the
+        // one the page names, and it changed each time it was read.
+        CanonicalUrl page = canon.canonicalize("http://site.test/dir/page");
+        CanonicalUrl relative = canon.resolve(page, "Q%%37777");
+        assertThat(relative.getRequestUrl(), is("http://site.test/dir/Q%257777"));
+        fixedPoint(relative);
+        assertThat(
+                canon.canonicalize("http://site.test/dir/Q%%37777").getRequestUrl(),
+                is(relative.getRequestUrl()));
+        // Control: escapes of unreserved characters are still decoded.
+        assertThat(
+                canon.canonicalize("http://site.test/%7Euser/%41").getRequestUrl(),
+                is("http://site.test/~user/A"));
+    }
+
+    @Test
+    void anIpv6HostMustBeWhole() throws Exception {
+        assertThrows(
+                Canonicalizer.RejectedUrlException.class,
+                () -> canon.resolve(canon.canonicalize("http://site.test/a"), "//[s/x"));
+        assertThrows(
+                Canonicalizer.RejectedUrlException.class,
+                () -> canon.canonicalize("http://[zz::1]/"));
+        // Control: real IPv6 literals are kept.
+        CanonicalUrl loopback = canon.canonicalize("http://[::1]:8080/a");
+        assertThat(loopback.getHost(), is("[::1]"));
+        fixedPoint(loopback);
+        fixedPoint(canon.canonicalize("https://[2001:DB8::ffff:192.0.2.1]/x?y=1"));
+    }
+
+    @Test
+    void aRouteIsEscapedSoThatItReadsTheSameAgain() throws Exception {
+        CanonicalUrl page = canon.canonicalize("http://site.test/app");
+        CanonicalUrl route = canon.resolve(page, "#/orders/a b\u0000");
+        assertThat(route.getRouteFragment(), not(containsString(" ")));
+        fixedPoint(route);
+        fixedPoint(canon.resolve(page, "##//\u0000##\u0000##"));
+    }
+
+    @Test
+    void jsonIntegersAreReadExactly() {
+        assertThat(Json.parse("-612145360190078663"), is(-612145360190078663L));
+        assertThat(
+                Json.parse("123456789012345678901234567890"),
+                is(new BigInteger("123456789012345678901234567890")));
+        // Beyond a double: kept, so that it can be written back.
+        Object huge = Json.parse("7e4444");
+        assertThat(huge, is(new BigDecimal("7e4444")));
+        assertThat(Json.parse(Json.write(huge)), is(huge));
+        assertThat(Json.parse("1.5"), is(1.5));
+    }
+
+    @Test
+    void aFormBodyIsReadAsAFormWhateverItStartsWith() {
+        String body = "<b>=x&privateKey=Zq77p4ofugx&note=1";
+        assertThat(
+                Redactor.body("application/x-www-form-urlencoded", body),
+                not(containsString("Zq77p4ofugx")));
+        // Control: a body without a type is still read by what it holds.
+        assertThat(
+                Redactor.body("", "<r><password>Zq77p4ofugx</password></r>"),
+                not(containsString("Zq77p4ofugx")));
+    }
+}

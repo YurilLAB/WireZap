@@ -1,0 +1,254 @@
+name: Deep testing
+
+# What is too slow for every push: mutation testing of the fork's own code, long fuzzing runs that
+# keep their corpus from one night to the next, and jcstress and the stress tests at length.
+# Run by hand with "Run workflow" to choose the areas, the fuzzing time and the jcstress mode.
+
+on:
+  schedule:
+    # Every night, outside the busy hours of the hosted runners.
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+    inputs:
+      mutation_areas:
+        description: 'Mutation testing areas, comma-separated, or all'
+        default: 'all'
+      fuzz_minutes:
+        description: 'Minutes of fuzzing for each Jazzer and Atheris target'
+        default: '10'
+      jcstress_mode:
+        description: 'jcstress mode: sanity, quick, default or tough'
+        default: 'default'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  # To fetch the corpora the previous run kept.
+  actions: read
+
+env:
+  FUZZ_MINUTES: ${{ inputs.fuzz_minutes || '10' }}
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      areas: ${{ steps.plan.outputs.areas }}
+      java_targets: ${{ steps.plan.outputs.java_targets }}
+      python_targets: ${{ steps.plan.outputs.python_targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          AREAS: ${{ inputs.mutation_areas || 'all' }}
+        run: |
+          all='["spider-policy","spider-parsers","spider-sources","spider-crawler","scanner","network","reports"]'
+          if [ "$AREAS" = all ]; then
+            echo "areas=$all" >> "$GITHUB_OUTPUT"
+          else
+            python3 -c 'import json,sys; known=json.loads(sys.argv[1]); asked=[a.strip() for a in sys.argv[2].split(",") if a.strip()]; bad=[a for a in asked if a not in known]; sys.exit("Unknown areas: %s" % bad) if bad else print("areas=" + json.dumps(asked))' "$all" "$AREAS" >> "$GITHUB_OUTPUT"
+          fi
+          echo "java_targets=$(python3 .github/scripts/fuzz-targets.py --json zap/src/testFuzz/java)" >> "$GITHUB_OUTPUT"
+          python3 -c 'import json,pathlib; print("python_targets=" + json.dumps(sorted(p.stem[len("fuzz_wirezap_"):] for p in pathlib.Path("tests").glob("fuzz_wirezap_*.py"))))' >> "$GITHUB_OUTPUT"
+
+  mutation:
+    name: Mutation testing (${{ matrix.area }})
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        area: ${{ fromJSON(needs.plan.outputs.areas) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Mutate the area's classes and run its tests against each mutant
+        env:
+          AREA: ${{ matrix.area }}
+        run: ./gradlew :zap:pitest -Ppit.area="$AREA" -Ppit.threads=4
+      - name: Summarize, and compare with the area's floor
+        if: always()
+        env:
+          AREA: ${{ matrix.area }}
+        run: |
+          report="zap/build/reports/pitest/$AREA/mutations.xml"
+          if [ ! -f "$report" ]; then
+            echo "## Mutation testing: $AREA" >> "$GITHUB_STEP_SUMMARY"
+            echo "No report: the run did not finish." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          python3 .github/scripts/summarize-pitest.py "$report" "$AREA" \
+            --baseline .github/mutation-baseline.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the mutation report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pitest-${{ matrix.area }}
+          path: zap/build/reports/pitest/${{ matrix.area }}
+          if-no-files-found: warn
+
+  jazzer:
+    name: Jazzer (${{ matrix.target.name }})
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.java_targets) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Fetch the corpus the previous run kept
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ matrix.target.name }}
+          TEST: ${{ matrix.target.test }}
+        run: |
+          # Jazzer keeps its corpus in zap/.cifuzz-corpus/<class>/<method>; the artifact holds
+          # what is under zap/.cifuzz-corpus.
+          corpus="zap/.cifuzz-corpus/${TEST%.*}/${TEST##*.}"
+          mkdir -p "$corpus"
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deep-testing.yml/runs?status=completed&per_page=20" \
+            --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID)][0].id // empty")
+          if [ -n "$run" ] && gh run download "$run" -R "$GITHUB_REPOSITORY" -n "jazzer-corpus-$NAME" -D zap/.cifuzz-corpus; then
+            echo "Starting from $(find "$corpus" -type f | wc -l) inputs kept by run $run."
+          else
+            echo "No corpus kept yet: starting from the saved inputs."
+          fi
+      - name: Fuzz for ${{ env.FUZZ_MINUTES }} minutes
+        env:
+          TEST: ${{ matrix.target.test }}
+        run: JAZZER_FUZZ=1 ./gradlew :zap:testFuzz --tests "$TEST" -Pjazzer.maxDuration="${FUZZ_MINUTES}m"
+      - name: Collect the inputs the fuzzer found
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/jazzer-findings"
+          git ls-files --others --exclude-standard -- zap/src/test/resources \
+            | xargs -r cp --parents -t "$RUNNER_TEMP/jazzer-findings"
+      - name: Upload the inputs the fuzzer found
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jazzer-findings-${{ matrix.target.name }}
+          path: ${{ runner.temp }}/jazzer-findings
+          if-no-files-found: ignore
+      - name: Keep the corpus for the next run
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jazzer-corpus-${{ matrix.target.name }}
+          path: zap/.cifuzz-corpus/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  atheris:
+    name: Atheris (${{ matrix.target }})
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.python_targets) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Install the Linux fuzz runner
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes --no-deps -r tests/fuzz-requirements.txt
+      - name: Fetch the corpus the previous run kept
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/findings"
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deep-testing.yml/runs?status=completed&per_page=20" \
+            --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID)][0].id // empty")
+          if [ -n "$run" ] && gh run download "$run" -R "$GITHUB_REPOSITORY" -n "atheris-corpus-$TARGET" -D "$RUNNER_TEMP/corpus"; then
+            echo "Starting from $(find "$RUNNER_TEMP/corpus" -type f | wc -l) inputs kept by run $run."
+          else
+            echo "No corpus kept yet."
+          fi
+      - name: Fuzz for ${{ env.FUZZ_MINUTES }} minutes
+        env:
+          PYTHONPATH: .
+          TARGET: ${{ matrix.target }}
+        run: |
+          extra=()
+          if [ "$TARGET" = har ]; then
+            extra=(-dict=tests/fixtures/har.dict -max_len=4096 tests/fixtures/har-fuzz)
+          else
+            extra=(-max_len=1024)
+          fi
+          python "tests/fuzz_wirezap_${TARGET}.py" -max_total_time=$((FUZZ_MINUTES * 60)) -timeout=20 \
+            -artifact_prefix="$RUNNER_TEMP/findings/" "${extra[@]:0:2}" "$RUNNER_TEMP/corpus" "${extra[@]:2}"
+      - name: Upload the inputs the fuzzer found
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: atheris-findings-${{ matrix.target }}
+          path: ${{ runner.temp }}/findings
+          if-no-files-found: ignore
+      - name: Keep the corpus for the next run
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: atheris-corpus-${{ matrix.target }}
+          path: ${{ runner.temp }}/corpus
+          retention-days: 14
+          if-no-files-found: ignore
+
+  concurrency:
+    name: Concurrency (jcstress ${{ inputs.jcstress_mode || 'default' }}, stress x20)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Stress tests, twenty times the rounds
+        run: ./gradlew :zap:testStress -Pstress.rounds=20
+      - name: jcstress
+        run: ./gradlew :zap:jcstress -Pjcstress.mode=${{ inputs.jcstress_mode || 'default' }}
+      - name: Summarize the jcstress results
+        if: always()
+        run: python3 .github/scripts/summarize-jcstress.py zap/build/reports/jcstress >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the concurrency reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: concurrency-reports
+          path: |
+            zap/build/reports/jcstress
+            zap/build/reports/tests/stress
+          if-no-files-found: warn
