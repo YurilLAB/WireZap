@@ -2080,6 +2080,19 @@ final class BrowserSource implements DiscoverySource, AutoCloseable {
         }
 
         @Override
+        public void operation(
+                CanonicalUrl base,
+                String reference,
+                String method,
+                String source,
+                String reason,
+                String text,
+                String contentType,
+                String body) {
+            target.operation(base, reference, method, source, reason, text, contentType, body);
+        }
+
+        @Override
         public void gap(String kind, String target, String reason) {
             this.target.gap(kind, target, reason);
         }

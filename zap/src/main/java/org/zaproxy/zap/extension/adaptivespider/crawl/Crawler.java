@@ -27,6 +27,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -163,6 +164,17 @@ public final class Crawler {
 
     /** The forms of observed requests, by observed id: an authorised send rebuilds them. */
     private final Map<Long, FormRef> observedForms = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * The observed requests recorded with all they send (a script's request, an API operation, a
+     * form found in the answer to a POST), by observed id: whether the body was kept whole. One cut
+     * at {@link #MAX_OBSERVED_BODY}, or not text, is listed and never sent.
+     */
+    private final Map<Long, Boolean> observedRequests =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The methods an authorised send takes from a recorded request (a GET is built anew). */
+    private static final Set<String> RECORDED_METHODS = Set.of("POST", "PUT", "PATCH", "DELETE");
 
     /**
      * The GETs the crawl refused where it found them (by dedup key), with their risk class and why:
@@ -4018,6 +4030,10 @@ public final class Crawler {
                                     0,
                                     Math.min(raw.length, MAX_OBSERVED_BODY),
                                     StandardCharsets.UTF_8);
+            // Sent again only as the page sent it: not a body cut here, or one that is not text.
+            boolean whole =
+                    raw.length <= MAX_OBSERVED_BODY
+                            && Arrays.equals(body.getBytes(StandardCharsets.UTF_8), raw);
             // The body names the action too ({"op":"delete"}); a confirm() asked before it.
             String labels =
                     (r.confirmed() ? "confirm( " : "")
@@ -4050,7 +4066,7 @@ public final class Crawler {
                                 + "), not by the crawl: "
                                 + v.reason(),
                         parentId,
-                        new Observation(u, r.contentType(), body, null));
+                        new Observation(u, r.contentType(), body, null, whole));
                 return null;
             }
             if (!v.allowed()) {
@@ -4429,6 +4445,56 @@ public final class Crawler {
             if (firstNote(ic, "NOTE " + method + " " + u.getDedupKey())) {
                 noteNode(ic, method, u, source, reason);
             }
+        }
+
+        @Override
+        public void operation(
+                CanonicalUrl base,
+                String reference,
+                String method,
+                String source,
+                String reason,
+                String text,
+                String contentType,
+                String body) {
+            tick();
+            CanonicalUrl u = resolve(base, reference);
+            if (u == null) {
+                return;
+            }
+            String why = scopeReason(u, source);
+            if (why != null) {
+                if (firstNote(ic, "SCOPE " + u.getDedupKey())) {
+                    outOfScope(ic, u, why, parentId);
+                }
+                return;
+            }
+            if (isGraphql(u)) {
+                graphql(u, source);
+                return;
+            }
+            if (firstNote(ic, "NOTE " + method + " " + u.getDedupKey())) {
+                noteNode(ic, method, u, source, reason);
+            }
+            if (!RECORDED_METHODS.contains(method) || body.length() > MAX_OBSERVED_BODY) {
+                return;
+            }
+            // Never sent by the crawl, whatever the policy allows: recorded with the body the
+            // definition describes, for someone to authorise (sendObserved). The body's field
+            // names count for the class as a script's body does ({"op":"delete"}).
+            u = u.withoutRoute();
+            RiskClassifier.Verdict v =
+                    classifier.classifyLink(
+                            method, u, text, body.length() > 2048 ? body.substring(0, 2048) : body);
+            RiskClass rc = v.riskClass() == RiskClass.READ ? RiskClass.CHANGE : v.riskClass();
+            skip(
+                    ic,
+                    u,
+                    method,
+                    rc,
+                    reason + ": " + v.reason(),
+                    parentId,
+                    new Observation(u, contentType, body, null, true));
         }
 
         /** The scope check, plus: API definitions may only point at their own origin. */
@@ -5027,8 +5093,12 @@ public final class Crawler {
                             reason,
                             foundOn,
                             observation != null && observation.form() != null);
-            if (observed != null && observation != null && observation.form() != null) {
-                observedForms.put(observed.id(), observation.form());
+            if (observed != null && observation != null) {
+                if (observation.form() != null) {
+                    observedForms.put(observed.id(), observation.form());
+                } else {
+                    observedRequests.put(observed.id(), observation.whole());
+                }
             }
         }
     }
@@ -5041,8 +5111,18 @@ public final class Crawler {
             CanonicalUrl action,
             String method) {}
 
-    /** The request a refused action would have sent: URL, body, and its form if a form built it. */
-    private record Observation(CanonicalUrl url, String contentType, String body, FormRef form) {}
+    /**
+     * The request a refused action would have sent: URL, body, and its form if a form built it.
+     *
+     * @param whole whether the body is all the request sends (not cut, and text).
+     */
+    private record Observation(
+            CanonicalUrl url, String contentType, String body, FormRef form, boolean whole) {
+
+        Observation(CanonicalUrl url, String contentType, String body, FormRef form) {
+            this(url, contentType, body, form, true);
+        }
+    }
 
     /**
      * What a refused form would have sent, filled as the crawl fills forms (password fields stay
@@ -5235,13 +5315,22 @@ public final class Crawler {
             } catch (Canonicalizer.RejectedUrlException e) {
                 return notSent(o, "URL not usable: " + e.getMessage());
             }
+            Boolean whole = observedRequests.get(o.id());
             if ("GET".equals(o.method())) {
                 msg = getMessage(url, null);
-            } else if ("POST".equals(o.method()) && !o.contentType().isEmpty()) {
-                msg = recordedPost(url, o, evidence.requestBody(o));
-            } else {
+            } else if (whole == null) {
                 return notSent(
                         o, "no request to send: only the URL of this " + o.method() + " is known");
+            } else if (!whole) {
+                return notSent(
+                        o,
+                        "no request to send: its body was not kept whole (over "
+                                + MAX_OBSERVED_BODY
+                                + " bytes, or not text)");
+            } else if (RECORDED_METHODS.contains(o.method())) {
+                msg = recordedRequest(url, o, evidence.requestBody(o));
+            } else {
+                return notSent(o, "no request to send: a " + o.method() + " is not sent");
             }
         }
         if (msg == null) {
@@ -5271,22 +5360,27 @@ public final class Crawler {
                 o.id(), true, historyId, msg.getResponseHeader().getStatusCode(), "sent");
     }
 
-    /** A POST with the body and media type an observed request recorded. */
-    private static HttpMessage recordedPost(CanonicalUrl url, Evidence.Observed o, String text) {
+    /**
+     * The request an observed request recorded: its method (POST, PUT, PATCH or DELETE), its body
+     * and media type, or no body if it has none.
+     */
+    private static HttpMessage recordedRequest(CanonicalUrl url, Evidence.Observed o, String text) {
         try {
             HttpRequestHeader header =
                     new HttpRequestHeader(
-                            HttpRequestHeader.POST,
-                            new URI(url.getRequestUrl(), true),
-                            HttpHeader.HTTP11);
+                            o.method(), new URI(url.getRequestUrl(), true), HttpHeader.HTTP11);
             if (!o.foundOn().isEmpty()) {
                 header.setHeader(HttpHeader.REFERER, o.foundOn());
             }
-            header.setHeader(HttpHeader.CONTENT_TYPE, o.contentType());
+            if (!o.contentType().isEmpty()) {
+                header.setHeader(HttpHeader.CONTENT_TYPE, o.contentType());
+            }
             HttpMessage msg = new HttpMessage(header);
             byte[] body = text.getBytes(StandardCharsets.UTF_8);
             msg.getRequestBody().setBody(body);
-            header.setContentLength(body.length);
+            if (body.length > 0 || !"DELETE".equals(o.method())) {
+                header.setContentLength(body.length);
+            }
             return msg;
         } catch (URIException | HttpMalformedHeaderException | RuntimeException e) {
             LOGGER.debug("Cannot build the recorded request for {}: {}", url, e.getMessage());

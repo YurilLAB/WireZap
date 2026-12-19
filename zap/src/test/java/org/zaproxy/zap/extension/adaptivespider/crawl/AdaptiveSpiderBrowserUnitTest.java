@@ -39,8 +39,10 @@ import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -238,6 +240,41 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
         assertThat((Integer) stats.get("outOfScope"), greaterThanOrEqualTo(1));
         assertThat(stats.get("stopped"), is(""));
         assertThat(c.getStopReason(), is(Crawler.StopReason.FINISHED));
+    }
+
+    @Test
+    void aScriptsRequestIsSentOnAuthorityAsThePageSentIt() {
+        // Before, only a POST with a media type could be sent: the DELETE a script makes was
+        // "not sent: no request to send: only the URL of this DELETE is known".
+        FixtureSite site = shop();
+        Crawler c = crawl(site, HOST + "/", withBrowser());
+        Evidence.Observed delete =
+                c.getEvidence().getObserved().stream()
+                        .filter(o -> "DELETE".equals(o.method()))
+                        .findFirst()
+                        .orElseThrow();
+        Evidence.Observed notes =
+                c.getEvidence().getObserved().stream()
+                        .filter(o -> o.url().endsWith("/api/notes"))
+                        .findFirst()
+                        .orElseThrow();
+        List<Evidence.Authorised> outcomes =
+                c.sendObserved(
+                        EnumSet.of(RiskClass.CHANGE, RiskClass.DESTRUCTIVE),
+                        Set.of(delete.id(), notes.id()));
+        assertThat(
+                outcomes.stream().map(Evidence.Authorised::outcome).collect(Collectors.toList()),
+                contains("sent", "sent"));
+        List<FixtureSite.Request> sent =
+                site.requests().stream()
+                        .filter(r -> !"GET".equals(r.method))
+                        .collect(Collectors.toList());
+        assertThat(
+                sent.stream().map(FixtureSite.Request::toString).collect(Collectors.toList()),
+                contains("DELETE site.test/api/items/1", "POST site.test/api/notes"));
+        assertThat(sent.get(0).body, is(""));
+        assertThat(sent.get(1).body, is("{\"text\":\"WireZap\"}"));
+        assertThat(sent.get(1).headers.get("content-type"), is("application/json"));
     }
 
     @Test

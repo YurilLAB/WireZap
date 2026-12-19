@@ -129,6 +129,27 @@ public interface DiscoverySource {
         void note(CanonicalUrl base, String reference, String method, String source, String reason);
 
         /**
+         * A request an API definition gives in full and the crawl does not send (anything but a
+         * GET): listed like {@link #note}, and kept with its body as attack surface someone can
+         * authorise.
+         *
+         * @param text what names the operation (its id and summary), for the risk classes.
+         * @param contentType the body's media type, empty without a body.
+         * @param body the body the definition describes, empty if it has none.
+         */
+        default void operation(
+                CanonicalUrl base,
+                String reference,
+                String method,
+                String source,
+                String reason,
+                String text,
+                String contentType,
+                String body) {
+            note(base, reference, method, source, reason);
+        }
+
+        /**
          * A coverage gap the source met (a cap, a part not read), recorded with the page.
          *
          * @param kind the gap kind (cap, truncated ...).

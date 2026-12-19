@@ -36,6 +36,13 @@ public final class HttpSources {
 
     private static final int MAX_SITEMAP_ENTRIES = 1000;
     private static final int MAX_OPENAPI_OPERATIONS = 500;
+
+    /** The most query parameters one operation's request carries. */
+    static final int MAX_OPENAPI_QUERY_PARAMETERS = 50;
+
+    /** The operations recorded with their body, for someone to authorise: never sent here. */
+    private static final Set<String> RECORDED_METHODS = Set.of("POST", "PUT", "PATCH", "DELETE");
+
     private static final Pattern COMMENT_URL =
             Pattern.compile(
                     "(?i)(?:https?://[^\\s\"'<>]+|(?<![\\w/<])/[A-Za-z0-9_\\-.~%/]+(?:\\?[^\\s\"'<>]*)?)");
@@ -876,17 +883,19 @@ public final class HttpSources {
             }
             List<String> ordered = new ArrayList<>(usable);
             ordered.addAll(other);
+            OpenApiSample sample = new OpenApiSample(spec);
             for (String base : ordered) {
-                operations(page, sink, base, (JSONObject) pathsObj);
+                operations(page, sink, base, (JSONObject) pathsObj, sample);
             }
         }
 
-        private static void operations(Page page, Sink sink, String base, JSONObject paths) {
+        private static void operations(
+                Page page, Sink sink, String base, JSONObject paths, OpenApiSample sample) {
             int n = 0;
             for (String keyObj : sortedKeys(paths)) {
                 String path = keyObj.toString();
-                Object itemObj = paths.get(path);
-                if (!(itemObj instanceof JSONObject)) {
+                Object itemObj = sample.resolve(paths.get(path));
+                if (!(itemObj instanceof JSONObject) || ((JSONObject) itemObj).isNullObject()) {
                     continue;
                 }
                 JSONObject item = (JSONObject) itemObj;
@@ -907,22 +916,39 @@ public final class HttpSources {
                     }
                     Object opObj = item.get(mObj);
                     JSONObject op =
-                            opObj instanceof JSONObject ? (JSONObject) opObj : new JSONObject();
-                    String url = join(base, fillPath(path, item, op)) + requiredQuery(item, op);
+                            opObj instanceof JSONObject && !((JSONObject) opObj).isNullObject()
+                                    ? (JSONObject) opObj
+                                    : new JSONObject();
+                    List<JSONObject> parameters = sample.parameters(item, op);
+                    String address = join(base, fillPath(path, parameters, sample));
+                    String required = address + query(parameters, sample, false);
+                    // Every parameter the definition declares is a place the scanner can attack:
+                    // the optional ones too, in a request of their own.
+                    String declared = address + query(parameters, sample, true);
+                    String operationId = op.optString("operationId", "");
                     if ("GET".equals(method)) {
-                        sink.link(
-                                page.getUrl(),
-                                url,
-                                Lead.SOURCE_OPENAPI,
-                                op.optString("operationId", ""),
-                                "");
+                        sink.link(page.getUrl(), required, Lead.SOURCE_OPENAPI, operationId, "");
+                        if (!declared.equals(required)) {
+                            sink.link(
+                                    page.getUrl(), declared, Lead.SOURCE_OPENAPI, operationId, "");
+                        }
+                        continue;
+                    }
+                    String reason = "api operation not called (" + method + ")";
+                    OpenApiSample.Body body =
+                            RECORDED_METHODS.contains(method) ? sample.requestBody(item, op) : null;
+                    if (body == null) {
+                        sink.note(page.getUrl(), required, method, Lead.SOURCE_OPENAPI, reason);
                     } else {
-                        sink.note(
+                        sink.operation(
                                 page.getUrl(),
-                                url,
+                                declared,
                                 method,
                                 Lead.SOURCE_OPENAPI,
-                                "api operation not called (" + method + ")");
+                                reason,
+                                (operationId + " " + op.optString("summary", "")).trim(),
+                                body.contentType(),
+                                body.text());
                     }
                 }
             }
@@ -939,70 +965,55 @@ public final class HttpSources {
             return base + path;
         }
 
-        private static String fillPath(String path, JSONObject item, JSONObject op) {
+        private static String fillPath(
+                String path, List<JSONObject> parameters, OpenApiSample sample) {
             Matcher m = Pattern.compile("\\{([^}]+)}").matcher(path);
             StringBuffer sb = new StringBuffer();
             while (m.find()) {
-                String example = example(m.group(1), "path", item, op);
-                m.appendReplacement(sb, Matcher.quoteReplacement(example));
+                String value = "1";
+                for (JSONObject p : parameters) {
+                    if ("path".equals(p.optString("in"))
+                            && m.group(1).equals(p.optString("name"))) {
+                        value = sample.parameterValue(p);
+                    }
+                }
+                m.appendReplacement(sb, Matcher.quoteReplacement(pathValue(value)));
             }
             m.appendTail(sb);
             return sb.toString();
         }
 
-        private static String requiredQuery(JSONObject item, JSONObject op) {
+        /** A path parameter's value as one segment: what would end or split it is encoded. */
+        private static String pathValue(String value) {
+            return value.isEmpty() || value.matches("[A-Za-z0-9._~!$&'()*+,;=:@-]+")
+                    ? (value.isEmpty() ? "1" : value)
+                    : OpenApiSample.encode(value);
+        }
+
+        /**
+         * The query of the operation's parameters with a value each: the required ones, or all the
+         * definition declares (up to {@link #MAX_OPENAPI_QUERY_PARAMETERS}).
+         */
+        private static String query(
+                List<JSONObject> parameters, OpenApiSample sample, boolean optional) {
             StringBuilder sb = new StringBuilder();
-            for (JSONObject p : parameters(item, op)) {
-                if ("query".equals(p.optString("in")) && p.optBoolean("required", false)) {
-                    sb.append(sb.length() == 0 ? '?' : '&')
-                            .append(p.optString("name"))
-                            .append('=')
-                            .append(example(p.optString("name"), "query", item, op));
+            int n = 0;
+            for (JSONObject p : parameters) {
+                String name = p.optString("name");
+                if (!"query".equals(p.optString("in"))
+                        || name.isEmpty()
+                        || !(optional || p.optBoolean("required", false))) {
+                    continue;
                 }
+                if (n++ >= MAX_OPENAPI_QUERY_PARAMETERS) {
+                    break;
+                }
+                sb.append(sb.length() == 0 ? '?' : '&')
+                        .append(OpenApiSample.encode(name))
+                        .append('=')
+                        .append(OpenApiSample.encode(sample.parameterValue(p)));
             }
             return sb.toString();
-        }
-
-        private static String example(String name, String in, JSONObject item, JSONObject op) {
-            for (JSONObject p : parameters(item, op)) {
-                if (name.equals(p.optString("name")) && in.equals(p.optString("in"))) {
-                    if (p.has("example")) {
-                        return String.valueOf(p.get("example"));
-                    }
-                    Object schema = p.opt("schema");
-                    if (schema instanceof JSONObject) {
-                        JSONObject s = (JSONObject) schema;
-                        if (s.has("example")) {
-                            return String.valueOf(s.get("example"));
-                        }
-                        if (s.has("default")) {
-                            return String.valueOf(s.get("default"));
-                        }
-                        if ("string".equals(s.optString("type"))) {
-                            return "test";
-                        }
-                    }
-                    if (p.has("default")) {
-                        return String.valueOf(p.get("default"));
-                    }
-                }
-            }
-            return "1";
-        }
-
-        private static List<JSONObject> parameters(JSONObject item, JSONObject op) {
-            List<JSONObject> out = new ArrayList<>();
-            for (JSONObject o : new JSONObject[] {item, op}) {
-                Object params = o.opt("parameters");
-                if (params instanceof JSONArray) {
-                    for (Object p : (JSONArray) params) {
-                        if (p instanceof JSONObject) {
-                            out.add((JSONObject) p);
-                        }
-                    }
-                }
-            }
-            return out;
         }
     }
 }

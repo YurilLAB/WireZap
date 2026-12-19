@@ -14,6 +14,7 @@ Without the [browser source](#browser-discovery), the spider reads each answer f
 - **Header fields:** `Link` with the same relations as `<link>`, and `Refresh`. A `shortlink`, a stylesheet or a preload is another address of the same page or a file, and is not followed. Only the first `rel` of a link counts, as RFC 8288 asks, and at most 64 links are read from one answer.
 - **Embedded resources:** images, `srcset` candidates, `<source>`, `<embed>` and `<object>`. Files with a static extension (images, fonts, styles, media, archives) are still not fetched; a page that makes an image, such as `/thumbnail?id=4` or `/captcha.php`, is crawled like a link. At most 500 are read from one page, after every other source, so a gallery cannot take the page's lead budget from its links.
 - **Other documents:** scripts, `robots.txt`, sitemaps, feeds, OpenAPI documents and links in JSON.
+- **API definitions:** from an OpenAPI 3 or Swagger 2 document in JSON, each `GET` operation is asked twice at most: with its required parameters, and with every query parameter the definition declares (up to 50). Parameters given by `$ref` are followed, and values are percent-encoded. An operation that is not a `GET` is never called; it is recorded with the request the definition describes (see [Attack surface and authorised sends](#attack-surface-and-authorised-sends)).
 
 Since 13 December 2026 it reads header fields and embedded resources.
 
@@ -96,6 +97,8 @@ A read-only crawl, or one with a change allowlist, finds forms and links it does
 
 **What is recorded.** Every action refused because of its class is recorded as an *observed* request, as the crawl would have sent it: the method and URL (a GET form's with the query it builds), the body and its media type for a POST (urlencoded or multipart, as the form says), the class, the reason and the page it was on. Fields are filled as the crawl fills forms; password fields are listed empty, and no password is ever filled. When a signed-in identity meets a page that looks like a sign-in page, such as DVWA's brute-force page, it records that page's sign-in forms too; before, it read no form there. Recording them sends nothing and changes no request the crawl makes: the same seed gives the same requests as before.
 
+**API operations.** Since 19 December 2026 a `POST`, `PUT`, `PATCH` or `DELETE` operation of an OpenAPI 3 or Swagger 2 document is recorded as an observed request too, whatever the action policy: the URL with every query parameter the definition declares, and the body it describes. The body is built from the definition's own `example`, `examples`, `default` and first `enum` values, and otherwise from the schema (`$ref`, `allOf`, the first of `oneOf` or `anyOf`, nested objects and arrays), as JSON, urlencoded or multipart; Swagger 2 `body` and `formData` parameters are read the same way. Fields marked `readOnly` are left out, a schema that names itself ends where it repeats, and a `password` format stays empty. The class comes from the method (`DELETE` is `DESTRUCTIVE`), the path, the operation's id and summary, and the names of the body's fields; a plain operation is a `CHANGE`. Before, such an operation was only listed as `unverified`, with no body and no way to send it, so an active scan never tested the API's writes. An operation whose body cannot be built (XML without an example, more than 2,000 values) is still only listed.
+
 **Secrets are masked.** What is recorded keeps every parameter's name but masks the value of one named for a secret (a password, token, key, session ID, anti-CSRF value, card number) and any JSON Web Token: in the URL's query and path parameters, a one-time value in a path segment, and a urlencoded, JSON or multipart body. The refused actions and the gaps mask the URLs they name the same way. A send you authorise still uses the request as the page had it; the unmasked copy stays in memory with the crawl and is never listed.
 
 **`adaptiveSpider/view/attackSurface`** lists each entry with a `state`:
@@ -111,6 +114,7 @@ Out-of-scope URLs are left out. `scanState` counts the observed requests and tho
 **`adaptiveSpider/action/sendObserved`** (`scanId`, `classes`, optional `ids`) sends observed requests once each, after the crawl has ended. You must name the classes you authorise, for example `classes=CHANGE,SIGN_IN`. Only observed requests of those classes are sent, and with `ids` only those. Then for each:
 
 - A form is built again from a fresh copy of the page that holds it, so tokens are fresh, and classified again. If the page no longer has the form, or the form is now of a class you did not name (its hidden `op=save` became `op=delete`), it is not sent. A form found in the answer to a POST, which no GET gives again, is sent as recorded.
+- A request recorded whole is sent as recorded: an API operation, or what a page's script sent in the browser, with its method (`POST`, `PUT`, `PATCH` or `DELETE`), its body and its media type. Before 19 December 2026 only a `POST` with a media type was sent, so a script's `DELETE` or `PUT` could never be authorised. A script's body longer than 64 KiB, or one that is not text, is listed but was not kept whole: it is `not sent`, rather than sent cut short.
 - It goes as the identity that found it, without following redirects, and only if its URL is still in scope (a context can change after the crawl).
 - It is kept like the crawl's requests: in the history and the Sites tree, where the active scanner can test it. Its entry becomes `executed`, with the history id and status. Asking again does not send it again.
 
@@ -229,7 +233,7 @@ The test lists every known miss with its reason. A new miss fails the test, and 
 
 - **Delete and reset confirmation pages (13):** for example Django's *Delete* link and MediaWiki's *Delete* tab. These pages only ask to confirm, but their next step deletes, so they stay refused.
 - **Actions sent by JavaScript (5):** Magento `data-post` and Rails `data-method`. The spider does not run scripts.
-- **Shopify buttons outside their form (3):** they use `form="cart"`, and the form model reads only controls nested inside the form.
+- **Shopify's cart button (3):** the *Check out* button sits outside its form and names it with `form="cart"`. Since 19 December 2026 the form model reads such controls, so the button is now judged with its form, and refused as a payment because it is named `checkout`, though it only opens the checkout page.
 - **Conservative refusals (6):** for example a *$9.99 - Purchase* add-to-cart, WooCommerce's *Update totals* on the checkout form, and a Drupal form that holds both *Save* and *Run cron*.
 
 In `readOnly` mode the corpus crawl sends no request that is not a GET, and no GET that changes state: Mutillidae's `do=toggle-hints` and WooCommerce's `?add-to-cart=15`, sent in the last round, are now refused. Read-only gives up 2 of the 84 reads: MediaWiki's *Watch* tab (`action=watch` names no read) and WordPress's posts filter, which carries `_wpnonce`.
@@ -589,6 +593,14 @@ A review of the 13 December changes found these faults, each now fixed with a te
 - **Caps.** At most 64 `Link` targets are read from one answer, as documented, not from each field. AVIF, JPEG XL, HEIC, APNG and SVGZ are static files.
 - **A slow pattern.** The name check for anti-CSRF fields took quadratic time on a long run of underscores; it is linear now.
 - **The harness.** The crawl gate let the maze's aliases grow to 10 requests, but the maze links only two, so a crawler that asked for them again never failed it; the aliases may now grow by one request. A ZAP that does not shut down is asked for its threads alone, not the browsers in its process group, which would dump core.
+
+### Review, 19 December 2026
+
+A review of the whole spider, with the aim of giving the active scanner more to test. What it added:
+
+- **API operations as attack surface.** The writes of an OpenAPI or Swagger document are recorded with their bodies and can be authorised with `sendObserved`; `GET` operations are asked with their optional parameters too, `$ref` parameters are followed and values are percent-encoded (`R&D` no longer starts a second parameter). See [Attack surface and authorised sends](#attack-surface-and-authorised-sends).
+- **Authorised sends of a script's requests.** `PUT`, `PATCH` and `DELETE` requests, and requests without a body, are sent as recorded; a body that was cut is not sent.
+- **Controls outside their form.** An `<input>`, `<select>`, `<textarea>` or `<button>` with `form="id"` belongs to that form wherever it sits, as in a browser, and one inside a form that names another form (or none on the page) no longer belongs to the form around it. A *Delete* button outside its form now decides the form's class, where before the form was sent as a plain change without it; a *Save* button's name and value are sent with the form.
 
 ## Known limits
 

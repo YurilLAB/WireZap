@@ -20,6 +20,8 @@
 package org.zaproxy.zap.extension.adaptivespider.crawl;
 
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -69,7 +71,23 @@ public final class HtmlPage {
         Source source = new Source(html);
         source.setLogger(null);
         source.fullSequentialParse();
-        for (Element e : source.getAllElements()) {
+        List<Element> elements = source.getAllElements();
+        // A control names the form it belongs to with form="id", wherever it sits (HTML's form
+        // owner): a cart's "Check out" or "Delete" button outside the <form> element.
+        Map<String, Element> formsById = new HashMap<>();
+        Map<String, List<Element>> namedControls = new HashMap<>();
+        for (Element e : elements) {
+            String name = e.getName().toLowerCase(Locale.ROOT);
+            if (HTMLElementName.FORM.equals(name)) {
+                String id = attr(e, "id");
+                if (!id.isEmpty()) {
+                    formsById.putIfAbsent(id, e);
+                }
+            } else if (isControl(name) && e.getAttributeValue("form") != null) {
+                namedControls.computeIfAbsent(attr(e, "form"), k -> new ArrayList<>()).add(e);
+            }
+        }
+        for (Element e : elements) {
             String name = e.getName().toLowerCase(Locale.ROOT);
             switch (name) {
                 case HTMLElementName.A:
@@ -88,7 +106,7 @@ public final class HtmlPage {
                     }
                     break;
                 case HTMLElementName.FORM:
-                    page.forms.add(new PageForm(form(e), tagPath(e)));
+                    page.forms.add(new PageForm(form(e, formsById, namedControls), tagPath(e)));
                     break;
                 case HTMLElementName.INPUT:
                 case HTMLElementName.BUTTON:
@@ -180,10 +198,55 @@ public final class HtmlPage {
                 new Link(e.getName().toLowerCase(Locale.ROOT), href, text, labels, tagPath(e)));
     }
 
-    private static FormModel form(Element formElement) {
+    private static boolean isControl(String name) {
+        return HTMLElementName.INPUT.equals(name)
+                || HTMLElementName.BUTTON.equals(name)
+                || HTMLElementName.SELECT.equals(name)
+                || HTMLElementName.TEXTAREA.equals(name);
+    }
+
+    /**
+     * The controls a form submits, in document order: those nested in it that name no other form,
+     * and those anywhere in the page that name it ({@code form="id"}). A control that names a form
+     * the page does not have belongs to none, as in a browser.
+     */
+    private static List<Element> controlsOf(
+            Element formElement,
+            Map<String, Element> formsById,
+            Map<String, List<Element>> namedControls) {
+        String id = attr(formElement, "id");
+        boolean named = !id.isEmpty() && formsById.get(id) == formElement;
+        List<Element> out = new ArrayList<>();
+        for (Element e : formElement.getAllElements()) {
+            if (!isControl(e.getName().toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            if (e.getAttributeValue("form") == null || (named && id.equals(attr(e, "form")))) {
+                out.add(e);
+            }
+        }
+        if (named) {
+            boolean outside = false;
+            for (Element e : namedControls.getOrDefault(id, List.of())) {
+                if (!formElement.encloses(e)) {
+                    out.add(e);
+                    outside = true;
+                }
+            }
+            if (outside) {
+                out.sort(Comparator.comparingInt(Element::getBegin));
+            }
+        }
+        return out;
+    }
+
+    private static FormModel form(
+            Element formElement,
+            Map<String, Element> formsById,
+            Map<String, List<Element>> namedControls) {
         List<FormModel.Field> fields = new ArrayList<>();
         List<FormModel.Submit> submits = new ArrayList<>();
-        for (Element e : formElement.getAllElements()) {
+        for (Element e : controlsOf(formElement, formsById, namedControls)) {
             String name = e.getName().toLowerCase(Locale.ROOT);
             if (HTMLElementName.INPUT.equals(name)) {
                 String type = attr(e, "type").toLowerCase(Locale.ROOT);

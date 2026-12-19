@@ -444,13 +444,13 @@ class AdaptiveSpiderActionCorpusUnitTest extends CrawlTestBase {
                             "the filler picks a real option (Article), not the pre-selected - Any -"),
                     Map.entry(
                             "shopify-dawn-cart-checkout-button",
-                            "the button sits outside its form (form=\"cart\"); the form model reads only nested controls"),
+                            "the button outside the form (form=\"cart\") is named checkout: refused as a payment, though it only opens the checkout page"),
                     Map.entry(
                             "shopify-dawn-cart-checkout-button-es",
-                            "the button sits outside its form (form=\"cart\"); the form model reads only nested controls"),
+                            "the button outside the form (form=\"cart\") is named checkout: refused as a payment, though it only opens the checkout page"),
                     Map.entry(
                             "shopify-dawn-cart-checkout-button-pt-br",
-                            "the button sits outside its form (form=\"cart\"); the form model reads only nested controls"),
+                            "the button outside the form (form=\"cart\") is named checkout: refused as a payment, though it only opens the checkout page"),
                     Map.entry(
                             "magento-cart-remove-item",
                             "the action is sent by JavaScript (data-post, data-method, data-mage-init); the crawl does not run it"),
