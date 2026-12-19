@@ -817,7 +817,74 @@ public final class HttpSources {
      */
     static final class JsonLinks implements DiscoverySource {
         private static final java.util.Set<String> KEYS =
-                java.util.Set.of("href", "url", "link", "next", "prev", "self", "path", "uri");
+                java.util.Set.of(
+                        "href",
+                        "url",
+                        "link",
+                        "next",
+                        "prev",
+                        "self",
+                        "path",
+                        "uri",
+                        "previous",
+                        "first",
+                        "last",
+                        "related",
+                        "location",
+                        "canonical",
+                        "alternate");
+
+        /**
+         * Whether a key names an address: one of the link relations, or a name that ends as the
+         * APIs write them ({@code html_url}, {@code avatarUrl}, {@code download_uri}, {@code
+         * edit_href}), also in the plural ({@code urls}). Only {@code url}, {@code href} and a few
+         * relations were read before, which is none of the links of an answer written that way.
+         */
+        static boolean isLinkKey(String key) {
+            String k = key.toLowerCase(Locale.ROOT);
+            if (KEYS.contains(k)) {
+                return true;
+            }
+            if (k.endsWith("s")) {
+                k = k.substring(0, k.length() - 1);
+            }
+            return k.endsWith("url")
+                    || k.endsWith("uri")
+                    || k.endsWith("href")
+                    || k.endsWith("link");
+        }
+
+        /**
+         * Reports what a member of an object links: its value, or each text of a list.
+         *
+         * @return the number of links reported.
+         */
+        private static int linksOf(Page page, Sink sink, String key, Object value, int room) {
+            if (!isLinkKey(key)) {
+                return 0;
+            }
+            if (value instanceof String) {
+                if (looksLikeLink((String) value)) {
+                    sink.link(page.getUrl(), (String) value, Lead.SOURCE_JSON, "", "");
+                    return 1;
+                }
+                return 0;
+            }
+            int found = 0;
+            if (value instanceof List) {
+                for (Object e : (List<?>) value) {
+                    if (found >= room) {
+                        break;
+                    }
+                    if (e instanceof String && looksLikeLink((String) e)) {
+                        sink.link(page.getUrl(), (String) e, Lead.SOURCE_JSON, "", "");
+                        found++;
+                    }
+                }
+            }
+            return found;
+        }
+
         private static final int MAX_NODES = 20_000;
         private static final int MAX_LINKS = 1000;
 
@@ -863,12 +930,8 @@ public final class HttpSources {
                     JSONObject obj = (JSONObject) o;
                     for (String k : sortedKeys(obj)) {
                         Object v = obj.opt(k);
-                        if (v instanceof String
-                                && KEYS.contains(k.toLowerCase(Locale.ROOT))
-                                && looksLikeLink((String) v)) {
-                            links++;
-                            sink.link(page.getUrl(), (String) v, Lead.SOURCE_JSON, "", "");
-                        } else if (v instanceof JSONObject || v instanceof JSONArray) {
+                        links += linksOf(page, sink, k, v, MAX_LINKS - links);
+                        if (v instanceof JSONObject || v instanceof JSONArray) {
                             todo.add(v);
                         }
                     }
@@ -882,12 +945,8 @@ public final class HttpSources {
                     Map<?, ?> obj = (Map<?, ?>) o;
                     for (String k : sortedKeys(obj)) {
                         Object v = obj.get(k);
-                        if (v instanceof String
-                                && KEYS.contains(k.toLowerCase(Locale.ROOT))
-                                && looksLikeLink((String) v)) {
-                            links++;
-                            sink.link(page.getUrl(), (String) v, Lead.SOURCE_JSON, "", "");
-                        } else if (v instanceof Map || v instanceof List) {
+                        links += linksOf(page, sink, k, v, MAX_LINKS - links);
+                        if (v instanceof Map || v instanceof List) {
                             todo.add(v);
                         }
                     }

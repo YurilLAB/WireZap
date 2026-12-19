@@ -24,6 +24,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.hamcrest.Matchers.matchesPattern;
@@ -474,6 +475,72 @@ class AdaptiveSpiderParserReviewUnitTest extends CrawlTestBase {
         Crawler c = crawl(site, HOST + "/", config());
         assertThat(
                 c.getRequestLog().toString(), site.count("GET http://site.test/api/after"), is(1L));
+    }
+
+    @Test
+    void theLinksOfAnApiAnswerAreReadUnderTheNamesApisGiveThem() {
+        // Only "url", "href" and a few relations were read: none of the links of an answer
+        // written as most APIs write them.
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/api/orders")))
+                        .route(
+                                "site.test/api/orders",
+                                r ->
+                                        typed(
+                                                "application/json",
+                                                "{\"items\":[{\"id\":1,\"html_url\":\"/orders/1\","
+                                                        + "\"invoiceUrl\":\"/orders/1/invoice\","
+                                                        + "\"download_uri\":\"/orders/1/export\","
+                                                        + "\"title\":\"/not/a/link\"}],"
+                                                        + "\"links\":{\"first\":\"/api/orders?page=1\","
+                                                        + "\"last\":\"/api/orders?page=9\"},"
+                                                        + "\"attachment_urls\":[\"/files/a\",\"/files/b\"],"
+                                                        + "\"curl\":\"see the documentation\"}"))
+                        .prefix("site.test/orders/", r -> page("Order", links()))
+                        .prefix("site.test/files/", r -> page("File", links()));
+        Crawler c = crawl(site, HOST + "/", config());
+        List<String> asked =
+                site.requests().stream()
+                        .map(
+                                r ->
+                                        r.path
+                                                + (r.query == null || r.query.isEmpty()
+                                                        ? ""
+                                                        : "?" + r.query))
+                        .collect(Collectors.toList());
+        assertThat(
+                c.getRequestLog().toString(),
+                asked,
+                hasItems(
+                        "/orders/1",
+                        "/orders/1/invoice",
+                        "/orders/1/export",
+                        "/api/orders?page=1",
+                        "/api/orders?page=9",
+                        "/files/a",
+                        "/files/b"));
+        // Control: a value under another name is not a link, whatever it looks like.
+        assertThat(asked, not(hasItem("/not/a/link")));
+    }
+
+    @Test
+    void tellsTheKeysThatNameAnAddress() {
+        for (String key :
+                List.of(
+                        "url",
+                        "href",
+                        "next",
+                        "first",
+                        "html_url",
+                        "avatarUrl",
+                        "URLS",
+                        "selfLink")) {
+            assertThat(key, HttpSources.JsonLinks.isLinkKey(key), is(true));
+        }
+        for (String key : List.of("title", "name", "id", "status", "description", "urlencoded")) {
+            assertThat(key, HttpSources.JsonLinks.isLinkKey(key), is(false));
+        }
     }
 
     @Test
