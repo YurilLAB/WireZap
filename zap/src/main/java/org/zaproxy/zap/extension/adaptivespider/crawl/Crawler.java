@@ -440,6 +440,12 @@ public final class Crawler {
         /** Those answers (lead and node), oldest first: redone if the session had ended (D1). */
         final List<Sent> window = new ArrayList<>();
 
+        /**
+         * Answers of a session found ended that wait for the identity's second try at signing in:
+         * redone once it is signed in again, recorded as not redone if it never is.
+         */
+        final List<Sent> pendingLost = new ArrayList<>();
+
         /** Answers that fell out of the full window (never checked, never redone). */
         int windowDropped;
 
@@ -1027,6 +1033,13 @@ public final class Crawler {
                                     + Math.round(MemoryGuard.THRESHOLD * 100)
                                     + "% full after a collection");
                 }
+                // Kept only while the identity crawls: the answers held for the browser can be
+                // tens of megabytes, and the crawler lives on for the access matrix and for
+                // authorised sends.
+                ic.prefetched.clear();
+                ic.browserAnswers.clear();
+                ic.browserAnswerBytes = 0;
+                ic.browserFetched.clear();
                 finishedCrawls.add(ic);
             }
             for (int i = finishedCrawls.size(); i < n; i++) {
@@ -1398,7 +1411,7 @@ public final class Crawler {
                 if (!ic.identity.isGuest()
                         && !ic.aborted
                         && ic.anchor != null
-                        && !ic.window.isEmpty()
+                        && (!ic.window.isEmpty() || !ic.pendingLost.isEmpty())
                         && lostSilently(ic)) {
                     continue;
                 }
@@ -1464,7 +1477,21 @@ public final class Crawler {
      * @return whether leads were queued again.
      */
     private boolean lostSilently(IdentityCrawl ic) throws InterruptedException {
-        if (probeAnchor(ic) == SessionState.OK) {
+        boolean waiting = !ic.pendingLost.isEmpty();
+        SessionState state = probeAnchor(ic);
+        if (state == SessionState.OK) {
+            // Confirmed: what waited from a failed sign-in was queued again there.
+            return waiting && ic.pendingLost.isEmpty();
+        }
+        if (state == SessionState.UNKNOWN) {
+            // The anchor did not answer, or the site is refusing or failing: nothing is known,
+            // so nothing is redone and the identity does not sign in again for it.
+            gapOnce(
+                    "error",
+                    ic.name(),
+                    ic.anchor.getRequestUrl(),
+                    "the session could not be checked (no answer to judge by): answers since the"
+                            + " last check are not confirmed");
             return false;
         }
         List<Sent> lost = takeWindow(ic);
@@ -1498,7 +1525,8 @@ public final class Crawler {
         boolean ok = ic.identity.reauthenticate() && !ic.identity.needsSignIn();
         ic.epoch++;
         if (ok && ic.anchor != null) {
-            ok = probeAnchor(ic) == SessionState.OK;
+            // A probe the site refuses or fails says nothing against the sign-in.
+            ok = probeAnchor(ic) != SessionState.LOST;
         }
         if (ok) {
             ic.authFailures = 0;
@@ -1516,7 +1544,6 @@ public final class Crawler {
             }
             return true;
         }
-        ic.window.addAll(0, lost);
         if (++ic.authFailures >= 2) {
             gap(
                     "error",
@@ -1525,6 +1552,8 @@ public final class Crawler {
                     "sign-in failed twice: identity stopped (never crawled as the guest)");
             ic.aborted = true;
         }
+        // Kept for the second try, or given up with the identity.
+        redo(ic, lost, false);
         return false;
     }
 
@@ -2120,11 +2149,23 @@ public final class Crawler {
         ic.confirmations++;
         ic.unconfirmed = 0;
         ic.window.clear();
+        if (!ic.pendingLost.isEmpty()) {
+            // Answered in a session found ended, before a sign-in that failed: the session is
+            // alive now, so they are sent again.
+            List<Sent> pending = new ArrayList<>(ic.pendingLost);
+            ic.pendingLost.clear();
+            redo(ic, pending, true);
+        }
     }
 
-    /** Takes the window of answers since the last confirmation (before signing in again). */
+    /**
+     * Takes the window of answers since the last confirmation (before signing in again), after
+     * those that still wait from a sign-in that failed.
+     */
     private List<Sent> takeWindow(IdentityCrawl ic) {
-        List<Sent> lost = new ArrayList<>(ic.window);
+        List<Sent> lost = new ArrayList<>(ic.pendingLost);
+        ic.pendingLost.clear();
+        lost.addAll(ic.window);
         ic.window.clear();
         if (ic.windowDropped > 0) {
             gap(
@@ -2147,6 +2188,12 @@ public final class Crawler {
      * @param signedIn whether the identity is signed in again.
      */
     private void redo(IdentityCrawl ic, List<Sent> lost, boolean signedIn) {
+        if (!signedIn && !ic.aborted && stopReason == null) {
+            // One sign-in failed and the identity has a second try: what the ended session
+            // answered waits for it (confirmed), and is given up only if that fails too.
+            ic.pendingLost.addAll(lost);
+            return;
+        }
         for (Sent s : lost) {
             Lead l = s.lead();
             if (s.nodeId() >= 0) {
@@ -2206,7 +2253,10 @@ public final class Crawler {
             return;
         }
         long backoff =
-                Math.min(MAX_TIMEOUT_BACKOFF_MILLIS, 1000L << (gate.consecutiveTimeouts - 1));
+                Math.min(
+                        MAX_TIMEOUT_BACKOFF_MILLIS,
+                        // The shift is bounded: 1000 << 63 is negative, and << 64 is << 0.
+                        1000L << Math.min(gate.consecutiveTimeouts - 1, 20));
         gate.notBefore = Math.max(gate.notBefore, clock.millis() + backoff);
         if (lead.isMutating()) {
             gap("error", ic.name(), lead.url.getRequestUrl(), "timeout: not resent (mutating)");
@@ -2277,7 +2327,9 @@ public final class Crawler {
         long wait =
                 retryAfterMillis(
                         msg.getResponseHeader().getHeader("Retry-After"), clock.wallMillis());
-        if (wait < 0) {
+        if (wait <= 0) {
+            // No Retry-After, or one that names no wait (0, a date already past): the crawl's
+            // own back-off, not a retry at once.
             gate.throttleBackoff =
                     gate.throttleBackoff == 0 ? 1000 : Math.min(gate.throttleBackoff * 2, 60_000);
             wait = gate.throttleBackoff;
@@ -2357,7 +2409,9 @@ public final class Crawler {
         countScriptRoute(ic, lead, status);
         HtmlPage html = parseHtml(msg);
         CanonicalUrl location = location(lead.url, msg);
-        if (!ic.identity.isGuest() && f.preparedSignIn && !ic.window.isEmpty()) {
+        if (!ic.identity.isGuest()
+                && f.preparedSignIn
+                && (!ic.window.isEmpty() || !ic.pendingLost.isEmpty())) {
             // ZAP signed in to send this request: the session had ended since the last check.
             List<Sent> lost = takeWindow(ic);
             gap(
@@ -2945,7 +2999,12 @@ public final class Crawler {
 
     private enum SessionState {
         OK,
-        LOST
+        LOST,
+        /**
+         * The anchor gave nothing to judge by: no answer, or the site refusing or failing (429,
+         * 5xx). The session is neither lost nor confirmed.
+         */
+        UNKNOWN
     }
 
     private SessionState checkSession(
@@ -2986,10 +3045,35 @@ public final class Crawler {
             return SessionState.LOST;
         }
         if (!f.ok()) {
-            return SessionState.OK;
+            // No answer says nothing: the session is not confirmed by it.
+            return SessionState.UNKNOWN;
         }
         HttpMessage msg = f.msg;
         int status = msg.getResponseHeader().getStatusCode();
+        if (isThrottled(msg) || status >= 500) {
+            // The site slowing the crawl down or failing shows an error page, not the guest's
+            // view: read as a lost session, each one cost a sign-in, and two stopped the identity.
+            if (isThrottled(msg)) {
+                HostGate gate = gate(ic.anchor);
+                if (status == 429) {
+                    slowDown(gate, msg);
+                }
+                long wait =
+                        retryAfterMillis(
+                                msg.getResponseHeader().getHeader("Retry-After"),
+                                clock.wallMillis());
+                if (wait <= 0) {
+                    gate.throttleBackoff =
+                            gate.throttleBackoff == 0
+                                    ? 1000
+                                    : Math.min(gate.throttleBackoff * 2, 60_000);
+                    wait = gate.throttleBackoff;
+                }
+                wait = Math.min(wait, config.getRetryAfterCapSeconds() * 1000L);
+                gate.notBefore = Math.max(gate.notBefore, clock.millis() + wait);
+            }
+            return SessionState.UNKNOWN;
+        }
         HtmlPage html = parseHtml(msg);
         CanonicalUrl location = location(ic.anchor, msg);
         if (status == 401 || status == 403 || (location != null && isSignInUrl(location))) {
@@ -3265,9 +3349,11 @@ public final class Crawler {
             boolean changeMayBeMade,
             boolean signedOutView) {
         List<Sent> lost = takeWindow(ic);
-        boolean signedIn = signInAgain(ic, lead);
+        // A change that may be made is never queued again, whether or not the sign-in succeeds:
+        // a sign-in that fails once puts only other leads back.
+        boolean signedIn = signInAgain(ic, changeMayBeMade ? null : lead);
         redo(ic, lost, signedIn);
-        if (!signedIn) {
+        if (!signedIn && !changeMayBeMade) {
             return;
         }
         if (changeMayBeMade) {
@@ -3328,7 +3414,8 @@ public final class Crawler {
         boolean ok = ic.identity.reauthenticate();
         ic.epoch++;
         if (ok && ic.anchor != null) {
-            ok = probeAnchor(ic) == SessionState.OK;
+            // A probe the site refuses or fails says nothing against the sign-in.
+            ok = probeAnchor(ic) != SessionState.LOST;
         }
         if (!ok) {
             ic.authFailures++;
@@ -3563,19 +3650,24 @@ public final class Crawler {
             unexplored(ic, lead, "form changed", null);
             return;
         }
+        if (!form.methodFor(submit).equals(lead.method)) {
+            gap("error", ic.name(), lead.url.getRequestUrl(), "form method changed: not sent");
+            unexplored(ic, lead, "form changed", null);
+            return;
+        }
         // Classify again against the fresh form: what is sent must be what was allowed.
         RiskClassifier.Verdict fresh = classifier.classifyForm(form, lead.url, submit);
         if (!fresh.allowed()) {
             skip(
                     ic,
                     lead.url,
-                    "POST",
+                    lead.method,
                     fresh.riskClass(),
                     fresh.reason(),
                     lead.parentId,
                     formObservation(
                             lead.url,
-                            "POST",
+                            lead.method,
                             form,
                             submit,
                             lead.submitName,
@@ -3585,14 +3677,45 @@ public final class Crawler {
         }
         List<CanonicalUrl.Param> params =
                 filler.fill(form, submit, seed, lead.attempt, lead.implicated);
-        HttpMessage msg = formMessage(lead, form, submit, params);
+        HttpMessage msg;
+        CanonicalUrl target = lead.url;
+        if ("GET".equals(lead.method)) {
+            // A GET form: its fields go in the query, and the URL they build is judged as the
+            // one of a read form is (?do=logout, ?op=delete).
+            String query = queryString(params);
+            try {
+                target =
+                        canonicalizer.canonicalize(
+                                lead.url.getOrigin()
+                                        + lead.url.getPath()
+                                        + (query.isEmpty() ? "" : "?" + query));
+            } catch (Canonicalizer.RejectedUrlException e) {
+                gap(
+                        "error",
+                        ic.name(),
+                        lead.url.getRequestUrl(),
+                        "form request could not be built");
+                unexplored(ic, lead, "error", null);
+                return;
+            }
+            RiskClassifier.Verdict built =
+                    classifier.classifyFormUrl(target, lead.text, crawlInputs(form));
+            if (!built.allowed()) {
+                skip(ic, target, "GET", built.riskClass(), built.reason(), lead.parentId);
+                unexplored(ic, lead, "risk", null);
+                return;
+            }
+            msg = getMessage(target, lead.holdingPage);
+        } else {
+            msg = formMessage(lead, form, submit, params);
+        }
         if (msg == null) {
             gap("error", ic.name(), lead.url.getRequestUrl(), "form request could not be built");
             unexplored(ic, lead, "error", null);
             return;
         }
-        if (scope.outOfScopeReason(lead.url) != null) {
-            outOfScope(ic, lead.url, scope.outOfScopeReason(lead.url), lead.parentId);
+        if (scope.outOfScopeReason(target) != null) {
+            outOfScope(ic, target, scope.outOfScopeReason(target), lead.parentId);
             return;
         }
         Fetch f = send(ic, msg);
@@ -3616,13 +3739,24 @@ public final class Crawler {
             return;
         }
         formsSubmitted.incrementAndGet();
-        if (isRejected(f.msg, lead)) {
+        if (isRejected(f.msg, lead, form, page == null ? null : body(page.msg))) {
+            HtmlPage rejected = parseHtml(f.msg);
+            if (lead.attempt == 0 && lead.heldPage != null && rejected == null) {
+                // Its page was the answer to a POST, and this answer is no page: there is no copy
+                // of the form to send again, and the POST's target is never fetched as a GET.
+                node(ic, lead, f, null, null, false, "form rejected");
+                gap(
+                        "error",
+                        ic.name(),
+                        lead.url.getRequestUrl(),
+                        "form rejected: not sent again (no page holds it)");
+                return;
+            }
             if (lead.attempt == 0) {
                 node(ic, lead, f, null, null, false, "form rejected: retrying with other values");
                 Lead retry = lead.copyForRetry();
                 retry.attempt = 1;
                 retry.urgent = true;
-                HtmlPage rejected = parseHtml(f.msg);
                 if (lead.heldPage != null) {
                     // No GET for a POST target: the rejection page carries the form again.
                     retry.heldPage = rejected;
@@ -3650,6 +3784,20 @@ public final class Crawler {
         sent(ic, lead, f, confirmed);
     }
 
+    /**
+     * The names of the fields whose values the crawl chooses itself (all but the hidden ones): a
+     * read-only crawl does not judge the URL a GET form builds by them.
+     */
+    private static Set<String> crawlInputs(FormModel form) {
+        Set<String> crawlInputs = new HashSet<>();
+        for (FormModel.Field f : form.getFields()) {
+            if (!"hidden".equalsIgnoreCase(f.type()) && f.name() != null && !f.name().isEmpty()) {
+                crawlInputs.add(f.name());
+            }
+        }
+        return crawlInputs;
+    }
+
     /** Identifies a submit control: index, name, value and label. Empty for none. */
     static String submitKey(FormModel.Submit submit, int index) {
         if (submit == null) {
@@ -3664,7 +3812,32 @@ public final class Crawler {
                 + submit.label();
     }
 
-    private boolean isRejected(HttpMessage msg, Lead lead) {
+    /**
+     * What a page shows next to a form it sends back unaccepted. A page may carry any of them
+     * always (a warning banner, Bootstrap's {@code invalid-feedback} blocks waiting for the
+     * browser's own validation): only one the page did not have before the form was sent counts.
+     */
+    private static final List<String> REJECTION_MARKS =
+            List.of(
+                    "aria-invalid=\"true\"",
+                    "class=\"error",
+                    " error\"",
+                    "invalid-feedback",
+                    "alert-danger",
+                    "class=\"errorlist",
+                    "field_with_errors",
+                    "has-error");
+
+    /**
+     * Whether the answer shows the form was not accepted, so that sending it once more with other
+     * values does not make its change twice: the status says so (400, 422), or the answer holds the
+     * form again and marks it as it was not marked before it was sent, on a field or on the page. A
+     * form sent back as it was served (after a change that was made) is not a rejection.
+     *
+     * @param sent the form as served, before it was sent.
+     * @param before the body of the page it was served on, or {@code null} if that is not kept.
+     */
+    private boolean isRejected(HttpMessage msg, Lead lead, FormModel sent, String before) {
         int status = msg.getResponseHeader().getStatusCode();
         if (status == 400 || status == 422) {
             return true;
@@ -3676,22 +3849,39 @@ public final class Crawler {
         if (html == null) {
             return false;
         }
-        boolean sameForm = false;
+        FormModel returned = null;
         for (HtmlPage.PageForm pf : html.getForms()) {
             if (pf.form().signature().equals(lead.formSignature)) {
-                sameForm = true;
+                returned = pf.form();
             }
         }
-        if (!sameForm) {
+        if (returned == null) {
             return false;
         }
-        String b = body(msg).toLowerCase(Locale.ROOT);
-        return b.contains("aria-invalid=\"true\"")
-                || b.contains("class=\"error")
-                || b.contains(" error\"")
-                || b.contains("invalid-feedback")
-                || b.contains("alert-danger")
-                || b.contains("class=\"errorlist");
+        Set<String> marked = FormFiller.implicated(returned);
+        marked.removeAll(FormFiller.implicated(sent));
+        if (!marked.isEmpty()) {
+            return true;
+        }
+        if (before == null) {
+            return false;
+        }
+        String now = body(msg).toLowerCase(Locale.ROOT);
+        String then = before.toLowerCase(Locale.ROOT);
+        for (String mark : REJECTION_MARKS) {
+            if (occurrences(now, mark) > occurrences(then, mark)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int occurrences(String text, String part) {
+        int n = 0;
+        for (int at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + part.length())) {
+            n++;
+        }
+        return n;
     }
 
     private HttpMessage formMessage(
@@ -3732,11 +3922,22 @@ public final class Crawler {
         StringBuilder sb = new StringBuilder();
         if (form.isMultipartFor(submit)) {
             String boundary = "----WireZapAdaptiveSpider" + Long.toHexString(seed & 0xffffffL);
+            // A boundary no value holds: a value the page set could otherwise end its part and
+            // start one of its own.
+            for (int n = 0; n < 100 && holds(params, boundary); n++) {
+                boundary += "x";
+            }
             for (CanonicalUrl.Param p : params) {
                 sb.append("--").append(boundary).append("\r\n");
                 boolean file = isFileField(form, p.name());
+                // As a browser writes a name: a quote or a line break in it is escaped, so the
+                // name cannot end the header line and add headers of its own.
                 sb.append("Content-Disposition: form-data; name=\"")
-                        .append(p.name().replace("\"", "%22"))
+                        .append(
+                                p.name()
+                                        .replace("\"", "%22")
+                                        .replace("\r", "%0D")
+                                        .replace("\n", "%0A"))
                         .append('"');
                 if (file) {
                     sb.append("; filename=\"\"\r\nContent-Type: application/octet-stream");
@@ -3757,6 +3958,15 @@ public final class Crawler {
         return new FormBody(
                 HttpHeader.FORM_URLENCODED_CONTENT_TYPE,
                 sb.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static boolean holds(List<CanonicalUrl.Param> params, String boundary) {
+        for (CanonicalUrl.Param p : params) {
+            if (p.value().contains(boundary)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isFileField(FormModel form, String name) {
@@ -3846,7 +4056,13 @@ public final class Crawler {
         CanonicalUrl pageUrl = lead.url;
         LeadSink leadSink =
                 new LeadSink(
-                        ic, nodeId, lead.depth, pageUrl, "GET".equals(lead.method) ? null : html);
+                        ic,
+                        nodeId,
+                        lead.depth,
+                        pageUrl,
+                        // The answer to a form or to another change is not fetched again: the
+                        // forms it holds are sent from this copy.
+                        lead.isForm() || !"GET".equals(lead.method) ? html : null);
         try {
             for (DiscoverySource source : sources) {
                 if (source == browserSource) {
@@ -4074,6 +4290,23 @@ public final class Crawler {
                 return null;
             }
             String key = "GET " + u.getDedupKey();
+            if (ic.endSession.contains(key)) {
+                // What ended this identity's session is not asked for again by a page's script.
+                return null;
+            }
+            RiskClassifier.Verdict refusedBefore = refusedGets.get(u.getDedupKey());
+            if (refusedBefore != null) {
+                // Refused where the crawl found it (labelled Delete, behind a confirm()): a
+                // script that fetches the same address, a prefetch of the link, is refused too.
+                skip(
+                        ic,
+                        u,
+                        "GET",
+                        refusedBefore.riskClass(),
+                        "refused before: " + refusedBefore.reason(),
+                        parentId);
+                return null;
+            }
             DiscoverySource.Answer cached = ic.browserAnswers.get(key);
             if (cached != null) {
                 browserCacheHits++;
@@ -4356,16 +4589,8 @@ public final class Crawler {
                     // The URL the GET form builds is classified too (?do=logout, ?op=delete).
                     // Read-only judges what the page set (hidden fields, the button), not what
                     // the crawl typed or ticked.
-                    Set<String> crawlInputs = new HashSet<>();
-                    for (FormModel.Field f : form.getFields()) {
-                        if (!"hidden".equalsIgnoreCase(f.type())
-                                && f.name() != null
-                                && !f.name().isEmpty()) {
-                            crawlInputs.add(f.name());
-                        }
-                    }
                     RiskClassifier.Verdict built =
-                            classifier.classifyFormUrl(u, label, crawlInputs);
+                            classifier.classifyFormUrl(u, label, crawlInputs(form));
                     if (!built.allowed()) {
                         skip(
                                 ic,
@@ -4404,9 +4629,11 @@ public final class Crawler {
                 for (FormModel.Field f : form.getFields()) {
                     names.add(f.name());
                 }
+                // Sent as the form sends it: a GET form that changes something (removes a line
+                // of the cart, subscribes) is a GET with its fields in the query, not a POST.
                 Lead lead =
                         new Lead(
-                                "POST",
+                                form.methodFor(submit),
                                 action,
                                 Lead.SOURCE_FORM,
                                 parentId,
@@ -5295,16 +5522,30 @@ public final class Crawler {
                 return notSent(o, "form not on the fresh page");
             }
             RiskClass fresh = classifier.classifyForm(form, ref.action(), submit).riskClass();
+            List<CanonicalUrl.Param> params =
+                    withEmptyPasswords(form, filler.fill(form, submit, seed, 0));
+            boolean get = "GET".equalsIgnoreCase(ref.method());
+            if (get != "GET".equals(form.methodFor(submit))) {
+                return notSent(o, "the fresh form is sent with another method");
+            }
+            url = get ? withQuery(ref.action(), params) : ref.action();
+            if (get && fresh == RiskClass.READ) {
+                // A GET form is what the URL it builds is (?do=logout, ?op=delete): it was
+                // recorded under that class, and is sent on that class's authority only.
+                fresh =
+                        classifier
+                                .classifyFormUrl(
+                                        url,
+                                        submit == null ? "" : submit.label(),
+                                        crawlInputs(form))
+                                .riskClass();
+            }
             if (!classes.contains(fresh)) {
                 return notSent(o, "the fresh form is " + fresh + ", not authorised");
             }
-            List<CanonicalUrl.Param> params =
-                    withEmptyPasswords(form, filler.fill(form, submit, seed, 0));
-            if ("GET".equalsIgnoreCase(ref.method())) {
-                url = withQuery(ref.action(), params);
+            if (get) {
                 msg = getMessage(url, ref.holdingPage());
             } else {
-                url = ref.action();
                 msg = formMessage(url, ref.holdingPage(), form, submit, params);
             }
         } else {
@@ -5682,8 +5923,12 @@ public final class Crawler {
                 String routeKey = "GET " + route.url.getDedupKey();
                 if (outcome == null
                         && (crawls.values().stream().anyMatch(c -> c.endSession.contains(routeKey))
+                                || refusedGets.containsKey(route.url.getDedupKey())
                                 || !classifier.classifyLink("GET", route.url, "", "").allowed())) {
-                    // Never replay what ended any identity's session (or is not a read).
+                    // Never replay what ended any identity's session, what is not a read, or
+                    // what the crawl refused where another identity found it (a link labelled
+                    // Delete, one behind a confirm()): the matrix asks for the URL alone, and
+                    // would not see what made it an action there.
                     gap(
                             "risk",
                             ic.name(),
@@ -5728,6 +5973,36 @@ public final class Crawler {
             n += ic.frontier.polls;
         }
         return n;
+    }
+
+    /**
+     * Signs the identity in again for the access matrix, as the crawl does: within the identity's
+     * limit of sign-ins (a session that keeps ending stops it), and counted against the request
+     * budget.
+     *
+     * @return whether the identity is signed in again.
+     */
+    private boolean matrixSignIn(IdentityCrawl ic, Route route) {
+        stats.accept(STAT_SIGNIN_LOST);
+        sessionLostCount.incrementAndGet();
+        if (reauthLimitReached(ic, route.url.getRequestUrl())) {
+            return false;
+        }
+        reauthentications.incrementAndGet();
+        ic.reauths++;
+        requests.incrementAndGet();
+        boolean again = ic.identity.reauthenticate();
+        ic.epoch++;
+        if (again) {
+            stats.accept(STAT_SIGNIN_RECOVERED);
+            return true;
+        }
+        gap(
+                "error",
+                ic.name(),
+                route.url.getRequestUrl(),
+                "access matrix: re-authentication failed");
+        return false;
     }
 
     /**
@@ -5788,7 +6063,7 @@ public final class Crawler {
                         clock.millis()
                                 + Math.min(
                                         MAX_TIMEOUT_BACKOFF_MILLIS,
-                                        1000L << (gate.consecutiveTimeouts - 1));
+                                        1000L << Math.min(gate.consecutiveTimeouts - 1, 20));
                 if (timeouts++ >= MAX_TIMEOUT_RETRIES) {
                     return "error";
                 }
@@ -5847,41 +6122,19 @@ public final class Crawler {
                 // matrix and this replay is the guest's view, not the identity's.
                 signIns++;
                 if (checkSession(ic, msg, html, location) == SessionState.LOST) {
-                    stats.accept(STAT_SIGNIN_LOST);
-                    sessionLostCount.incrementAndGet();
-                    reauthentications.incrementAndGet();
-                    boolean again = ic.identity.reauthenticate();
-                    ic.epoch++;
-                    if (again) {
-                        stats.accept(STAT_SIGNIN_RECOVERED);
+                    if (matrixSignIn(ic, route)) {
                         continue;
                     }
-                    gap(
-                            "error",
-                            ic.name(),
-                            route.url.getRequestUrl(),
-                            "access matrix: re-authentication failed");
                     node(ic, lead, f, null, null, false, "session lost");
                     return "error";
                 }
             }
             if (signIn) {
                 if (signIns++ == 0 && checkSession(ic, msg, html, location) == SessionState.LOST) {
-                    stats.accept(STAT_SIGNIN_LOST);
-                    sessionLostCount.incrementAndGet();
-                    reauthentications.incrementAndGet();
-                    boolean again = ic.identity.reauthenticate();
-                    ic.epoch++;
-                    if (again) {
-                        stats.accept(STAT_SIGNIN_RECOVERED);
+                    if (matrixSignIn(ic, route)) {
                         continue;
                     }
                     // B6: the cell is not a sign-in page of the route, it is a failed sign-in.
-                    gap(
-                            "error",
-                            ic.name(),
-                            route.url.getRequestUrl(),
-                            "access matrix: re-authentication failed");
                     node(ic, lead, f, null, null, false, "re-authentication failed");
                     return "error";
                 }

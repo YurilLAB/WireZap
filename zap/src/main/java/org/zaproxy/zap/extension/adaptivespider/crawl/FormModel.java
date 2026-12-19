@@ -82,7 +82,9 @@ public final class FormModel {
             String name,
             List<Field> fields,
             List<Submit> submits) {
-        this.method = method == null ? "GET" : method.toUpperCase(Locale.ROOT);
+        // As a browser reads it: post, or get for anything else (a missing, empty or unknown
+        // value). A dialog form sends nothing; it is read as a GET form, which changes nothing.
+        this.method = method != null && "POST".equalsIgnoreCase(method.trim()) ? "POST" : "GET";
         this.action = action == null ? "" : action;
         this.enctype = enctype == null ? "" : enctype.toLowerCase(Locale.ROOT);
         this.id = id == null ? "" : id;
