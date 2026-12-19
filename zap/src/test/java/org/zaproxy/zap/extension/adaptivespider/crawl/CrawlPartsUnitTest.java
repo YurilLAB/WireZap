@@ -134,7 +134,12 @@ class CrawlPartsUnitTest {
                         "--b\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\nal\r\n"
                                 + "--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n"
                                 + "[redacted]\r\n--b--\r\n"));
-        assertThat(Redactor.body("text/plain", "password=hunter2"), is("password=hunter2"));
+        // A text/plain form sends its pairs one to a line, and a script may name no type at all:
+        // a body is masked by what it holds. Text that holds no pair is kept as it is.
+        assertThat(Redactor.body("text/plain", "password=hunter2"), is("password=[redacted]"));
+        assertThat(
+                Redactor.body("text/plain", "my password is hunter2"),
+                is("my password is hunter2"));
     }
 
     @Test

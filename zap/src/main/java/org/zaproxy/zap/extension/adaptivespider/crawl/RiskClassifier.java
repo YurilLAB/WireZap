@@ -395,7 +395,7 @@ public final class RiskClassifier {
         if (v.riskClass() == RiskClass.READ) {
             String path = url.getPath();
             String last = path.substring(path.lastIndexOf('/', path.length() - 2) + 1);
-            String verb = verbIn(words(last));
+            String verb = verbOf(last);
             if (verb != null) {
                 List<String> all = new ArrayList<>(words(path));
                 if (url.getQuery() != null) {
@@ -421,13 +421,25 @@ public final class RiskClassifier {
         words.addAll(words(text));
         words.addAll(words(labels));
         boolean safeMethod = "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
-        Verdict v = dangerous(words);
+        Verdict v =
+                withMixedCase(
+                        dangerous(words),
+                        joinedWords(url.getPath()),
+                        joinedWords(url.getQuery()),
+                        joinedWords(text),
+                        joinedWords(labels));
         if (v != null && v.riskClass() == RiskClass.PAYMENT && safeMethod) {
             // Reading a checkout, cart or subscription page is not a payment; a GET link is one
             // only with a strong commit word (pay, pay now, purchase, place order, buy now ...).
             v = commitLink(words);
         }
-        if (cartChange(v, urlWords(url))) {
+        if (cartChange(v, cartNaming(url))) {
+            // Removing a line of the cart is a change; paying for it is still a payment
+            // (/cart/pay?remove_coupon=1 named "Pay now").
+            Verdict commit = commitLink(words);
+            if (commit != null) {
+                return commit;
+            }
             return new Verdict(RiskClass.CHANGE, "changes the cart: " + v.reason());
         }
         if (v == null) {
@@ -469,35 +481,43 @@ public final class RiskClassifier {
         boolean token = false;
         for (CanonicalUrl.Param p : params) {
             all.addAll(words(p.name()));
-            all.addAll(words(p.value()));
+            if (!isReturnName(p.name())) {
+                // Where to go afterwards (return=cart) does not say what the request acts on.
+                all.addAll(words(p.value()));
+            }
             String name = p.name().toLowerCase(Locale.ROOT);
-            token |= CSRF_PARAMS.contains(name) || TOKEN_PARAMS.contains(name);
+            token |= isCsrfName(p.name()) || TOKEN_PARAMS.contains(name);
         }
         for (CanonicalUrl.Param p : params) {
             String name = p.name().toLowerCase(Locale.ROOT);
             String value = p.value() == null ? "" : p.value();
+            // The reason is listed with the crawl's records: it does not repeat a secret.
+            String shown =
+                    p.name() + "=" + (Redactor.isSecretName(p.name()) ? Redactor.MASK : value);
             if (ACTION_PARAMS.contains(name)) {
-                String verb = verbIn(words(value));
+                String verb = verbOf(value);
                 if (verb != null) {
                     return contextVerdict(verb, all, name + "=" + value);
                 }
-                for (String w : words(value)) {
+                List<String> valueWords = new ArrayList<>(words(value));
+                valueWords.addAll(joinedWords(value));
+                for (String w : valueWords) {
                     if (PAYMENT_ACTIONS.contains(w)) {
                         return new Verdict(RiskClass.PAYMENT, "action: " + name + "=" + value);
                     }
                 }
             }
-            String verb = verbIn(words(p.name()));
+            String verb = verbOf(p.name());
             if (verb != null
                     && (token
                             || SWITCH_VALUES.contains(value.toLowerCase(Locale.ROOT).trim())
-                            || verbIn(words(value)) != null)) {
-                return contextVerdict(verb, all, p.name() + "=" + value);
+                            || verbOf(value) != null)) {
+                return contextVerdict(verb, all, shown);
             }
         }
         if (token && path != null) {
             String last = path.substring(path.lastIndexOf('/', path.length() - 2) + 1);
-            String verb = verbIn(words(last));
+            String verb = verbOf(last);
             if (verb != null) {
                 return contextVerdict(verb, all, "path " + last + " with a one-time token");
             }
@@ -506,7 +526,7 @@ public final class RiskClassifier {
     }
 
     private static Verdict contextVerdict(String verb, List<String> words, String where) {
-        if (isCartVerb(verb) && words.stream().anyMatch(RiskClassifier::isCartWord)) {
+        if (isCartVerb(verb) && namesCart(words)) {
             return new Verdict(RiskClass.CHANGE, "changes the cart: " + where);
         }
         return new Verdict(RiskClass.DESTRUCTIVE, "action: " + where);
@@ -526,6 +546,68 @@ public final class RiskClassifier {
             }
         }
         return null;
+    }
+
+    /**
+     * The action verb the text names: by its words, or by a word the split at capitals cuts apart
+     * ({@code shutDown}, {@code rollBack}).
+     */
+    private static String verbOf(String text) {
+        String verb = verbIn(words(text));
+        return verb != null ? verb : verbIn(joinedWords(text));
+    }
+
+    private static final java.util.regex.Pattern SPLIT_AT_CAPITAL =
+            java.util.regex.Pattern.compile("[a-z0-9][A-Z]|[A-Z][A-Z][a-z]");
+
+    /**
+     * The words of {@code s} that {@link #words} cuts apart at a capital, whole and in lower case:
+     * {@code LoGoUt} is "logout", {@code unSubscribe} "unsubscribe", {@code shutDown} "shutdown".
+     * Servers that match paths and parameters without regard to case (IIS, ASP.NET, Express) act on
+     * these spellings as on the plain one. Empty for text without such a word.
+     */
+    static List<String> joinedWords(String s) {
+        if (s == null || s.isEmpty()) {
+            return List.of();
+        }
+        String decoded = s.indexOf('%') >= 0 ? percentDecoded(s) : s;
+        if (!SPLIT_AT_CAPITAL.matcher(decoded).find()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (String token : unaccented(decoded).split("[^A-Za-z0-9]+")) {
+            if (SPLIT_AT_CAPITAL.matcher(token).find()) {
+                out.add(token.toLowerCase(Locale.ROOT));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The verdict with the words spelled in mixed case counted: one that is a sign-out or a
+     * destructive word once joined ({@code /LoGoUt.php}, {@code /user/DeLeTe/5}) is that class,
+     * unless the words already name one as strong. Whole words only.
+     */
+    @SafeVarargs
+    private static Verdict withMixedCase(Verdict v, List<String>... joined) {
+        if (v != null && v.riskClass() != RiskClass.PAYMENT) {
+            return v;
+        }
+        for (List<String> words : joined) {
+            for (String w : words) {
+                if (END_SESSION_WORDS.contains(w)) {
+                    return new Verdict(RiskClass.END_SESSION, "ends the session: " + w);
+                }
+            }
+        }
+        for (List<String> words : joined) {
+            for (String w : words) {
+                if (DESTRUCTIVE_WORDS.contains(w)) {
+                    return new Verdict(RiskClass.DESTRUCTIVE, "destructive: " + w);
+                }
+            }
+        }
+        return v;
     }
 
     /** Endings that make a verb another word: clearance, installment, banner, cancelled. */
@@ -621,26 +703,6 @@ public final class RiskClassifier {
     }
 
     /**
-     * The words of what a form sends: its action URL, its fields' names and values (not disabled
-     * ones) and its submit's name and value, not the labels shown next to them.
-     */
-    private static List<String> requestWords(
-            FormModel form, CanonicalUrl action, FormModel.Submit submit) {
-        List<String> out = urlWords(action);
-        for (FormModel.Field f : form.getFields()) {
-            if (!f.attributes().containsKey("disabled")) {
-                out.addAll(words(f.name()));
-                out.addAll(words(f.value()));
-            }
-        }
-        if (submit != null) {
-            out.addAll(words(submit.name()));
-            out.addAll(words(submit.value()));
-        }
-        return out;
-    }
-
-    /**
      * Whether a remove, delete, clear or empty verdict only changes one's own cart: the request
      * itself names the cart ({@code /cart/?remove_item=}, a hidden {@code
      * redirectTo=...cart.page}). A cart word in the link text alone is not enough ({@code
@@ -652,7 +714,98 @@ public final class RiskClassifier {
         }
         String reason = v.reason();
         String matched = reason.substring(reason.indexOf(':') + 1).trim();
-        return isCartVerb(matched) && words.stream().anyMatch(RiskClassifier::isCartWord);
+        return isCartVerb(matched) && namesCart(words);
+    }
+
+    /** Whether the words name a cart: a cart word, or a line item ({@code /line-item/delete}). */
+    private static boolean namesCart(List<String> words) {
+        for (int i = 0; i < words.size(); i++) {
+            String w = words.get(i);
+            if (isCartWord(w)
+                    || ("line".equals(w)
+                            && i + 1 < words.size()
+                            && "item".equals(words.get(i + 1)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Names of parameters that say where to go afterwards ({@code return_to=/cart}, {@code
+     * redirectTo=...cart.page}): their values name a page, not what the request acts on.
+     */
+    private static final Set<String> RETURN_NAMES =
+            Set.of(
+                    "return",
+                    "returnto",
+                    "returnurl",
+                    "returnpath",
+                    "returnuri",
+                    "redirect",
+                    "redirectto",
+                    "redirecturl",
+                    "redirecturi",
+                    "redirectmode",
+                    "next",
+                    "nexturl",
+                    "back",
+                    "backurl",
+                    "backto",
+                    "continue",
+                    "continueurl",
+                    "goto",
+                    "destination",
+                    "referer",
+                    "referrer",
+                    "ref",
+                    "from",
+                    "camefrom",
+                    "uenc",
+                    "successurl",
+                    "cancelurl",
+                    "errorurl",
+                    "url",
+                    "target");
+
+    static boolean isReturnName(String name) {
+        return name != null
+                && RETURN_NAMES.contains(name.toLowerCase(Locale.ROOT).replaceAll("[^a-z]", ""));
+    }
+
+    /**
+     * The words of a link that can name a cart: its path, its parameters' names, and their values
+     * but for the parameters that only say where to go afterwards. {@code
+     * /account/delete?return=cart} deletes an account, not a line of the cart.
+     */
+    private static List<String> cartNaming(CanonicalUrl url) {
+        List<String> out = new ArrayList<>(words(url.getPath()));
+        for (CanonicalUrl.Param p : url.getParams()) {
+            out.addAll(words(p.name()));
+            if (!isReturnName(p.name())) {
+                out.addAll(words(p.value()));
+            }
+        }
+        return out;
+    }
+
+    /** As {@link #cartNaming(CanonicalUrl)}, for what a form sends. */
+    private static List<String> cartNaming(
+            FormModel form, CanonicalUrl action, FormModel.Submit submit) {
+        List<String> out = cartNaming(action);
+        for (FormModel.Field f : form.getFields()) {
+            if (!f.attributes().containsKey("disabled")) {
+                out.addAll(words(f.name()));
+                if (!isReturnName(f.name())) {
+                    out.addAll(words(f.value()));
+                }
+            }
+        }
+        if (submit != null) {
+            out.addAll(words(submit.name()));
+            out.addAll(words(submit.value()));
+        }
+        return out;
     }
 
     /**
@@ -879,8 +1032,12 @@ public final class RiskClassifier {
         }
         for (String s : segments) {
             java.util.regex.Matcher m = PATH_ONE_TIME.matcher(percentDecoded(s));
-            if (m.find() && oneTimeValue(m.group(1))) {
-                return "a GET with a one-time token in its path is an action: " + s;
+            while (m.find()) {
+                if (oneTimeValue(m.group(1))) {
+                    // The reason is listed with the crawl's records: the token stays masked.
+                    return "a GET with a one-time token in its path is an action: "
+                            + Redactor.url(s);
+                }
             }
         }
         boolean objectInQuery = false;
@@ -984,7 +1141,8 @@ public final class RiskClassifier {
         }
         List<CanonicalUrl.Param> params = url.getParams();
         for (CanonicalUrl.Param p : params) {
-            String value = p.value() == null ? "" : p.value().trim();
+            // As the server reads it: a base64 token's == arrives as %3D%3D.
+            String value = p.value() == null ? "" : percentDecoded(p.value()).trim();
             if (params.size() > 1
                     && ONE_TIME_PARAMS.contains(p.name().toLowerCase(Locale.ROOT))
                     && !crawlInputs.contains(p.name())
@@ -1079,9 +1237,13 @@ public final class RiskClassifier {
 
     private Verdict formVerdict(FormModel form, CanonicalUrl action, FormModel.Submit submit) {
         List<String> words = new ArrayList<>();
+        // The words a split at capitals cuts apart, whole (LoGoUt, unSubscribe).
+        List<String> joined = new ArrayList<>();
         words.addAll(words(action.getPath()));
+        joined.addAll(joinedWords(action.getPath()));
         if (action.getQuery() != null) {
             words.addAll(words(action.getQuery()));
+            joined.addAll(joinedWords(action.getQuery()));
         }
         words.addAll(words(form.getId()));
         words.addAll(words(form.getName()));
@@ -1090,6 +1252,9 @@ public final class RiskClassifier {
             words.addAll(words(submit.value()));
             words.addAll(words(submit.label()));
             words.addAll(words(submit.id()));
+            joined.addAll(joinedWords(submit.name()));
+            joined.addAll(joinedWords(submit.value()));
+            joined.addAll(joinedWords(submit.label()));
         }
         String override = null;
         for (FormModel.Field f : form.getFields()) {
@@ -1104,13 +1269,25 @@ public final class RiskClassifier {
             // (hidden fields, pre-filled and pre-checked values), e.g. action=delete_user.
             if (!"_method".equalsIgnoreCase(f.name())) {
                 words.addAll(words(f.name()));
+                joined.addAll(joinedWords(f.name()));
                 if (!f.value().isEmpty() && ValueClass.of(f.value()) == null) {
                     words.addAll(words(f.value()));
+                    joined.addAll(joinedWords(f.value()));
                 }
             }
         }
         if ("DELETE".equals(override)) {
-            if (requestWords(form, action, submit).stream().anyMatch(RiskClassifier::isCartWord)) {
+            // A DELETE of a line of the cart is a change. A sign-out or a payment sent as a
+            // DELETE keeps its class (Rails signs out with DELETE /users/sign_out), whatever
+            // page it returns to.
+            Verdict named = withMixedCase(dangerous(words), joined);
+            if (named != null && named.riskClass() == RiskClass.END_SESSION) {
+                return named;
+            }
+            if (commits(words)) {
+                return committed(words);
+            }
+            if (namesCart(cartNaming(form, action, submit))) {
                 return new Verdict(RiskClass.CHANGE, "changes the cart: method override DELETE");
             }
             return new Verdict(RiskClass.DESTRUCTIVE, "method override DELETE");
@@ -1143,14 +1320,18 @@ public final class RiskClassifier {
                         unsafe.reason() + " (the only options of " + f.name() + ")");
             }
         }
-        Verdict v = dangerous(words);
+        Verdict v = withMixedCase(dangerous(words), joined);
         if (v != null && v.riskClass() == RiskClass.PAYMENT && !commits(words)) {
             // Adding to a cart under /checkout/, subscribing to a newsletter: no money moves.
             if (addsToCart(form, action, submit, words) || onlySubscribesToANewsletter(words)) {
                 v = null;
             }
         }
-        if (cartChange(v, requestWords(form, action, submit))) {
+        if (cartChange(v, cartNaming(form, action, submit))) {
+            // A cart form that also pays ("Pay now" next to a remove checkbox) is a payment.
+            if (commits(words)) {
+                return committed(words);
+            }
             return new Verdict(RiskClass.CHANGE, "changes the cart: " + v.reason());
         }
         boolean posts = !"GET".equals(form.methodFor(submit)) || override != null;
@@ -1266,6 +1447,15 @@ public final class RiskClassifier {
                 || words.stream().anyMatch(w -> w.contains("placeorder"));
     }
 
+    /** The payment verdict of words that {@link #commits commit} money. */
+    private static Verdict committed(List<String> words) {
+        Verdict v = commitLink(words);
+        if (v == null) {
+            v = payment(words);
+        }
+        return v != null ? v : new Verdict(RiskClass.PAYMENT, "payment or commitment");
+    }
+
     /**
      * The forbidden class the words name, strongest first: END_SESSION, then DESTRUCTIVE (each by
      * whole words, then inside run-together words), and only then PAYMENT. A payment word never
@@ -1331,7 +1521,7 @@ public final class RiskClassifier {
     static Verdict optionVerdict(FormModel.Option o) {
         List<String> w = new ArrayList<>(words(o.value()));
         w.addAll(words(o.text()));
-        return dangerous(w);
+        return withMixedCase(dangerous(w), joinedWords(o.value()), joinedWords(o.text()));
     }
 
     /** Words naming what a non-GET form does: its action, id, name and submit control. */
@@ -1509,6 +1699,25 @@ public final class RiskClassifier {
         return out.toString();
     }
 
+    private static final java.util.regex.Pattern MARKS = java.util.regex.Pattern.compile("\\p{M}+");
+
+    /**
+     * The text with its letters' accents dropped. Marks already apart are dropped before the text
+     * is decomposed as well as after: decomposing reorders each run of marks, which takes time
+     * quadratic in the run's length (seconds for a field value of 100,000 marks).
+     */
+    static String unaccented(String s) {
+        boolean ascii = true;
+        for (int i = 0; i < s.length() && ascii; i++) {
+            ascii = s.charAt(i) < 0x80;
+        }
+        if (ascii) {
+            return s;
+        }
+        String stripped = MARKS.matcher(s).replaceAll("");
+        return MARKS.matcher(Normalizer.normalize(stripped, Normalizer.Form.NFD)).replaceAll("");
+    }
+
     /**
      * Splits camelCase and every non-alphanumeric character; undoes percent escapes; drops accents;
      * lower case.
@@ -1520,9 +1729,7 @@ public final class RiskClassifier {
         }
         // Löschen, Déconnexion, Cerrar sesión: letters without their accents, so the word lists
         // need no accented forms and a split never cuts a word at an accented letter.
-        String plain =
-                Normalizer.normalize(percentDecoded(s), Normalizer.Form.NFD)
-                        .replaceAll("\\p{M}+", "");
+        String plain = unaccented(percentDecoded(s));
         String split =
                 plain.replaceAll("([a-z0-9])([A-Z])", "$1 $2")
                         .replaceAll("([A-Z])([A-Z][a-z])", "$1 $2");

@@ -227,6 +227,7 @@ public final class Evidence {
     synchronized void gap(String kind, String identity, String target, String reason) {
         // A gap names the request it is about: its secrets stay out (Redactor).
         target = Redactor.url(target);
+        reason = Redactor.text(reason);
         String key = kind + "\u0000" + identity + "\u0000" + target + "\u0000" + reason;
         int[] count = gapCounts.get(key);
         if (count == null) {
@@ -248,14 +249,15 @@ public final class Evidence {
      */
     synchronized boolean skip(SkippedAction action) {
         String masked = Redactor.url(action.url());
-        if (!masked.equals(action.url())) {
+        String reason = Redactor.text(action.reason());
+        if (!masked.equals(action.url()) || !java.util.Objects.equals(reason, action.reason())) {
             action =
                     new SkippedAction(
                             action.identity(),
                             masked,
                             action.method(),
                             action.riskClass(),
-                            action.reason(),
+                            reason,
                             action.foundOn());
         }
         String key =
@@ -317,7 +319,7 @@ public final class Evidence {
                         contentType,
                         maskedBody,
                         riskClass,
-                        reason,
+                        Redactor.text(reason),
                         foundOn,
                         form);
         observed.put(request.id(), request);

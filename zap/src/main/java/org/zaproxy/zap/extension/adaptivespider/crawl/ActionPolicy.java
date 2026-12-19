@@ -211,7 +211,9 @@ public final class ActionPolicy {
                 if (p.matcher(new BudgetedText(url, new int[] {MATCH_BUDGET})).matches()) {
                     return null;
                 }
-            } catch (MatchBudgetExceeded e) {
+            } catch (MatchBudgetExceeded | StackOverflowError e) {
+                // A pattern that reads the URL too many times, or nests too deep for it
+                // ((?:[a-z0-9]|/)* on a long URL): the change is not sent, and the crawl goes on.
                 return "change allowlist pattern too slow for this URL: " + p.pattern();
             }
         }
