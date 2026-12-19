@@ -136,6 +136,11 @@ The scores measured on 19 December 2026, with four threads on a four-core machin
 The spider areas run the whole Adaptive Spider suite, crawls included, against each mutant, so they
 are the slowest. The three still without a floor get one from their first nightly scores.
 
+The first run of `spider-policy` left 82 mutants alive, most of them boundaries in the redactor's
+parsing helpers. Some were changes that would have left a secret unmasked unnoticed, such as
+reading a JSON name whose last character is written as an escape (`"passwor\u0064"`) without
+undoing the escape. `AdaptiveSpiderRedactorEdgesUnitTest` now covers those edges.
+
 Each night's job writes the score, a table for each class and the surviving mutants to its run
 summary, and uploads the full HTML report. A mutant whose test process
 died is not counted as killed, although PIT counts it: when a process dies for a reason that has
