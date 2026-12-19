@@ -68,7 +68,63 @@ public final class HtmlPage {
 
     private HtmlPage() {}
 
+    /**
+     * The stack of the thread a page is read on again when it did not fit the caller's. The parser
+     * looks for an element's end with a method that calls itself once for each element of the same
+     * name inside it: a {@code <div>} around a list of ten thousand entries with a {@code <div>}
+     * each needs more than a megabyte. The memory is only used as far as the page needs it.
+     */
+    private static final long DEEP_STACK_BYTES = 512L << 20;
+
     public static HtmlPage parse(String html) {
+        try {
+            return parseOnThisStack(html);
+        } catch (StackOverflowError e) {
+            // Before, the page was lost here and none of its links was crawled.
+            return parseOnADeepStack(html, e);
+        }
+    }
+
+    private static HtmlPage parseOnADeepStack(String html, StackOverflowError first) {
+        HtmlPage[] parsed = new HtmlPage[1];
+        Throwable[] failure = new Throwable[1];
+        Thread thread;
+        try {
+            thread =
+                    new Thread(
+                            null,
+                            () -> {
+                                try {
+                                    parsed[0] = parseOnThisStack(html);
+                                } catch (Throwable e) {
+                                    failure[0] = e;
+                                }
+                            },
+                            "ZAP-AdaptiveSpider-deep-page",
+                            DEEP_STACK_BYTES);
+            thread.setDaemon(true);
+            thread.start();
+        } catch (OutOfMemoryError e) {
+            // No thread to be had: the page is lost, as it was before.
+            throw first;
+        }
+        try {
+            thread.join();
+        } catch (InterruptedException e) {
+            // The crawl was stopped: the page is given up, and the thread ends by itself.
+            Thread.currentThread().interrupt();
+            throw first;
+        }
+        if (failure[0] instanceof RuntimeException e) {
+            throw e;
+        }
+        if (failure[0] instanceof Error e) {
+            throw e;
+        }
+        return parsed[0];
+    }
+
+    private static HtmlPage parseOnThisStack(String html) {
         HtmlPage page = new HtmlPage();
         Source source = new Source(html);
         source.setLogger(null);
