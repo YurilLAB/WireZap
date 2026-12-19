@@ -46,6 +46,9 @@ ACTIVE = MappingProxyType({
     40012: "reflected cross-site scripting", 40018: "SQL injection", 6: "path traversal",
     90020: "OS command injection", 20019: "external redirect", 90035: "server-side template injection",
     40003: "CRLF injection",
+    # WireZap's own rule. No edition seeds a page that only says whether a file exists (the download page shows
+    # the file, which is the path traversal rule's finding), so any alert of it is a false positive.
+    300001: "file existence through path traversal",
 })
 PTK_RULES = range(200000, 230001)
 PTK_ACTIVE_RULE = 230000

@@ -56,12 +56,13 @@ DEFAULT_TARGET = "https://localhost:8443/benchmark"
 EXPECTED = "expectedresults-1.2.csv"
 CRAWLER = "benchmark-crawler-http.xml"
 
-# The rules that report each class, as in ZAP's Benchmark scans; ldapi and xpathi are WireZap's additions.
+# The rules that report each class, as in ZAP's Benchmark scans; ldapi and xpathi are WireZap's additions, and
+# so is its own path traversal rule (300001), which finds the cases that only say whether a file exists.
 SECTIONS = {
     "cmdi": (90020,),
     "sqli": (40018, 40019, 40020, 40021, 40022, 40027),
     "xss": (40012,),
-    "pathtraver": (6,),
+    "pathtraver": (6, 300001),
     "ldapi": (40015,),
     "xpathi": (90021,),
 }

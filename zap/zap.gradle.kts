@@ -287,13 +287,20 @@ val pitAreas =
                     "org.parosproxy.paros.core.scanner.ThrottleBackOff*",
                     "org.parosproxy.paros.core.scanner.VariantParameterNames*",
                     "org.parosproxy.paros.core.scanner.ParameterNameProbes*",
+                    "org.parosproxy.paros.core.scanner.VariantCutTails*",
+                    "org.parosproxy.paros.core.scanner.CutTailProbes*",
                     "org.parosproxy.paros.core.scanner.StateDestroyingRequests*",
+                    "org.zaproxy.zap.extension.ascan.FileExistenceScanRule*",
                 ) to
                     listOf(
                         "org.parosproxy.paros.core.scanner.ThrottleBackOff*",
                         "org.parosproxy.paros.core.scanner.VariantParameterNames*",
                         "org.parosproxy.paros.core.scanner.ParameterNameProbes*",
+                        "org.parosproxy.paros.core.scanner.VariantCutTails*",
+                        "org.parosproxy.paros.core.scanner.CutTailProbes*",
+                        "org.parosproxy.paros.core.scanner.AbstractAppParamPluginCutTails*",
                         "org.parosproxy.paros.core.scanner.StateDestroyingRequests*",
+                        "org.zaproxy.zap.extension.ascan.FileExistenceScanRule*",
                     )
             ),
         "network" to

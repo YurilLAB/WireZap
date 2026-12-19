@@ -2,6 +2,8 @@ WireZap scan rule IDs
 ==============
 WireZap retains upstream rule IDs so reports can be compared across builds. See the [bundle manifest guide](default-addons.md) to identify the add-ons shipped with this fork.
 
+WireZap's own rules start at 300001 and are part of its core, not of an add-on: `300001 Path Traversal (File Existence)` reports a parameter through which the application says whether a file exists on the server without showing the file. See [what it checks](browser-evidence-plan.md#values-with-a-dropped-last-character-and-files-that-only-exist).
+
 Format: `<ID> <NAME>`
 
 If the scan rule is no longer in use: `<ID> <NAME> [Deprecated]`
@@ -324,6 +326,7 @@ Scan rules:
 220003  PTK - SAST - DOM-based JavaScript Injection
 230000  PTK Scan Rules
 
+300001  Path Traversal (File Existence) [WireZap core]
 322420463 Retire.js (3rd Party)
 
 ```

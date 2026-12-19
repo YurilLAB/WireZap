@@ -118,7 +118,7 @@ Only the fork's own code is mutated, one area at a time:
 | `spider-parsers` | `Canonicalizer`, `HtmlPage`, `JsExtractor`, `FormFiller`, `FormModel`, `PatternGenerator`, `Json`, `ValueClass` | Adaptive Spider tests |
 | `spider-sources` | `HttpSources`, `OpenApiSample`, `ShapeFingerprinter`, `TemplateLearner`, `Evidence` | Adaptive Spider tests |
 | `spider-crawler-a-m`, `spider-crawler-n-z` | `Crawler`, in two halves by the first letter of the method's name | Adaptive Spider tests |
-| `scanner` | `ThrottleBackOff`, `VariantParameterNames`, `ParameterNameProbes`, `StateDestroyingRequests` | Their unit tests |
+| `scanner` | `ThrottleBackOff`, `VariantParameterNames`, `ParameterNameProbes`, `StateDestroyingRequests`, `VariantCutTails`, `CutTailProbes`, `FileExistenceScanRule` | Their unit tests |
 | `network` | `CrawlResponseReuse`, `SpiderSignInWatch`, `BrowserRequestGuard`, `SessionHttpState` | Their unit tests |
 | `reports` | `Report*`, `FindingsReport`, `AlertPrecision`, `RedactedAlertSummary` | Their unit tests |
 
@@ -129,12 +129,13 @@ empty result, `null`).
 
 The scores measured on 19 December 2026, with four threads on four cores. The first three rows were
 measured locally, and the hosted runner's nightly job gave the same scores; the spider rows come
-from the hosted runner:
+from the hosted runner. The `scanner` row was measured again locally after `VariantCutTails`,
+`CutTailProbes` and `FileExistenceScanRule` joined the area (332 mutants and 81.6% before them):
 
 | Area | Mutants | Killed | Score | Floor | Time |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `network` | 624 | 542 | 86.9% | 84% | 2 min |
-| `scanner` | 332 | 271 | 81.6% | 79% | 1 min |
+| `scanner` | 475 | 385 | 81.1% | 79% | 2 min |
 | `reports` | 2,567 | 1,905 | 74.2% | 71% | 21 min |
 | `spider-policy` | 773 | 664 | 85.9% | 83% | 34 min |
 | `spider-sources` | 844 | 537 | 63.6% | 61% | 53 min |

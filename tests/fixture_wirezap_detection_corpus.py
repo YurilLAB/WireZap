@@ -81,7 +81,8 @@ CLASSES = {
     "xss-reflected": ("active", frozenset({40012, 200002})),
     "xss-persistent": ("active", frozenset({40014})),
     "sqli": ("active", frozenset({40018, 40019, 40020, 40021, 40022, 40027, 200000})),
-    "path-traversal": ("active", frozenset({6})),
+    # 300001 is WireZap's own rule for a page that only says whether the named file exists.
+    "path-traversal": ("active", frozenset({6, 300001})),
     "command-injection": ("active", frozenset({90020, 90037, 200001})),
     "crlf-injection": ("active", frozenset({40003})),
     "open-redirect": ("active", frozenset({20019, 200023})),

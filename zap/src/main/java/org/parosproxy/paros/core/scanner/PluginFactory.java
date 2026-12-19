@@ -146,6 +146,9 @@ public class PluginFactory {
         loadedPlugins = new ArrayList<>();
         if (includeAddOns) {
             loadedPlugins.addAll(ExtensionFactory.getAddOnLoader().getActiveScanRules());
+            // WireZap: the rules the core itself brings, after the add-ons' (they come from no
+            // add-on, so nothing else would load them).
+            loadedPlugins.addAll(builtInRules());
         }
         // sort by the criteria below.
         Collections.sort(loadedPlugins, riskComparator);
@@ -155,6 +158,15 @@ public class PluginFactory {
             checkPluginId(plugin);
             mapLoadedPlugins.put(plugin.getId(), plugin);
         }
+    }
+
+    /**
+     * WireZap: the active scan rules of the core.
+     *
+     * @return a new instance of each rule.
+     */
+    static List<AbstractPlugin> builtInRules() {
+        return List.of(new org.zaproxy.zap.extension.ascan.FileExistenceScanRule());
     }
 
     private static void checkPluginId(Plugin plugin) {
