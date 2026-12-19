@@ -250,6 +250,29 @@ class TestZapCommon(unittest.TestCase):
 
         zap.ajaxSpider.set_option_max_duration.assert_called_once_with(str(max_time))
 
+    def test_zap_active_scan_is_looked_at_soon_then_every_five_seconds(self):
+        zap = Mock()
+        zap.ascan.scan.return_value = 1
+        # One status read for each look, and one more for the debug line of each look that is not the last.
+        zap.ascan.status.side_effect = ["10", "10"] * 6 + ["100"]
+
+        with patch("time.sleep") as sleep:
+            zap_common.zap_active_scan(zap, "http://target.example.com", "MyScanPolicy.policy")
+
+        self.assertEqual(sleep.call_args_list, [call(0.5), call(1.0), call(2.0), call(4.0), call(5), call(5), call(5)])
+
+    def test_zap_ajax_spider_is_still_looked_at_every_five_seconds(self):
+        # Its status says "stopped" until its thread starts, so it is not asked sooner than before.
+        zap = Mock()
+        zap.ajaxSpider.scan.return_value = "OK"
+        zap.ajaxSpider.set_option_max_duration.return_value = "OK"
+        type(zap.ajaxSpider).status = PropertyMock(side_effect=["running", "running", "stopped"])
+
+        with patch("time.sleep") as sleep:
+            zap_common.zap_ajax_spider(zap, "http://target.example.com", 0)
+
+        self.assertEqual(sleep.call_args_list, [call(5)] * 3)
+
     def test_zap_active_scan(self):
         """Active Scan is started and waits until finished."""
         scan_id = 1
@@ -288,7 +311,15 @@ class TestZapCommon(unittest.TestCase):
                 with patch("time.sleep") as sleep:
                     zap_common.zap_wait_for_passive_scan(zap, budget)
                 self.assertEqual(queue.call_count, 4)
-                self.assertEqual(sleep.call_args_list, [call(2)] * 3)
+                # Soon at first, so that a queue that empties within a second is not waited on for two.
+                self.assertEqual(sleep.call_args_list, [call(0.25), call(0.5), call(1.0)])
+
+    def test_zap_wait_for_passive_scan_settles_at_two_seconds(self):
+        zap = Mock()
+        type(zap.pscan).records_to_scan = PropertyMock(side_effect=["9"] * 6 + ["0"])
+        with patch("time.sleep") as sleep:
+            zap_common.zap_wait_for_passive_scan(zap)
+        self.assertEqual(sleep.call_args_list, [call(0.25), call(0.5), call(1.0), call(2), call(2), call(2)])
 
     def test_zap_wait_for_passive_scan_until_timeout(self):
         zap = Mock()
@@ -303,7 +334,8 @@ class TestZapCommon(unittest.TestCase):
             with self.assertRaisesRegex(TimeoutError, "passive scan"):
                 zap_common.zap_wait_for_passive_scan(zap, 3)
         self.assertEqual(elapsed, 3)
-        self.assertEqual(queue.call_count, 2)
+        # Read at 0, 0.25, 0.75 and 1.75 seconds; the wait after that is cut to the 1.25 seconds left.
+        self.assertEqual(queue.call_count, 4)
 
     def test_passive_queue_requires_a_nonnegative_integer(self):
         for value in ("-1", -1, "", None, True, 0.0, {"code": "internal_error"}):

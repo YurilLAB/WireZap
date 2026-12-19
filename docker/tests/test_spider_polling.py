@@ -176,8 +176,47 @@ class TestSpiderPolling(unittest.TestCase):
             with self.subTest(name=name):
                 self.run_spider(name, ["0", "50", "100"])
                 self.assertEqual(self.engine.status.call_count, 3)
-                self.assertEqual(self.elapsed, 15)
+                # The Traditional Spider is looked at after 0.5, 1 and 2 seconds; the Client Spider every five.
+                self.assertEqual(self.elapsed, 3.5 if name == "spider" else 15)
                 self.engine.stop.assert_not_called()
+
+    def test_traditional_spider_is_looked_at_soon_then_every_five_seconds(self):
+        waits = []
+        self.engine = Mock()
+        self.engine.option_max_duration = "0"
+        self.engine.set_option_max_duration.return_value = "OK"
+        self.engine.scan.return_value = "7"
+        self.engine.status.side_effect = ["10"] * 7 + ["100"]
+        with patch.object(zap_common.time, "sleep", side_effect=waits.append):
+            zap_common.zap_spider(Mock(spider=self.engine), "http://fixture.invalid/")
+        self.assertEqual(waits, [0.5, 1, 2, 4, 5, 5, 5, 5])
+
+    def test_poll_delays_grow_to_their_most_and_stay_there(self):
+        delays = zap_common._poll_delays()
+        self.assertEqual([next(delays) for _ in range(7)], [0.5, 1, 2, 4, 5, 5, 5])
+        delays = zap_common._poll_delays(first=0.25, most=2)
+        self.assertEqual([next(delays) for _ in range(6)], [0.25, 0.5, 1, 2, 2, 2])
+
+    def test_a_wait_near_the_budget_is_cut_to_what_is_left(self):
+        waits = []
+        self.elapsed = 0
+
+        def advance(seconds):
+            waits.append(seconds)
+            self.elapsed += seconds
+
+        self.engine = Mock()
+        self.engine.option_max_duration = "1"
+        self.engine.set_option_max_duration.return_value = "OK"
+        self.engine.scan.return_value = "7"
+        self.engine.status.side_effect = ["10"] * 14 + ["100"]
+        with patch.object(zap_common.time, "monotonic", side_effect=lambda: self.elapsed), \
+                patch.object(zap_common.time, "sleep", side_effect=advance):
+            zap_common.zap_spider(Mock(spider=self.engine), "http://fixture.invalid/")
+        # 57.5 seconds after fourteen looks: the last wait is the 2.5 seconds left of the minute, not five.
+        self.assertEqual(waits[:5], [0.5, 1, 2, 4, 5])
+        self.assertEqual(waits[-1], 2.5)
+        self.assertEqual(self.elapsed, 60)
 
     def test_run_still_going_at_its_budget_is_stopped_once_as_a_time_limit(self):
         # The add-ons time their own limits from a later start, so the budget can end the run here.
@@ -214,7 +253,8 @@ class TestSpiderPolling(unittest.TestCase):
             with self.subTest(name=name):
                 with patch.object(zap_common, "_spider_control_timeout",
                                   wraps=zap_common._spider_control_timeout) as watchdog:
-                    self.run_spider(name, ["37"] * 11 + ["100"], minutes=1)
+                    # The Traditional Spider's first looks come sooner, so more of them fit before the budget.
+                    self.run_spider(name, ["37"] * (14 if name == "spider" else 11) + ["100"], minutes=1)
                 self.assertEqual(self.elapsed, 60)
                 timeouts = [watch.args[0] for watch in watchdog.call_args_list]
                 if name == "clientSpider":
@@ -226,8 +266,8 @@ class TestSpiderPolling(unittest.TestCase):
     def test_late_terminal_reply_is_not_accepted_as_a_normal_end(self):
         for name in ("spider", "clientSpider"):
             with self.subTest(name=name):
-                def late_status():
-                    for _ in range(11):
+                def late_status(looks=14 if name == "spider" else 11):
+                    for _ in range(looks):
                         yield "47"
                     self.elapsed += 10
                     yield "100"
@@ -467,7 +507,7 @@ class TestSpiderPolling(unittest.TestCase):
         for name in ("spider", "clientSpider"):
             with self.subTest(name=name):
                 self.run_spider(name, ["12"] * 15 + ["100"])
-                self.assertEqual(self.elapsed, 80)
+                self.assertEqual(self.elapsed, 67.5 if name == "spider" else 80)
                 self.engine.stop.assert_not_called()
 
     def test_bad_status_and_interruption_stop_only_the_started_run(self):

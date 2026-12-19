@@ -1072,18 +1072,36 @@ def _stop_spider_run(spider, scan_id, label):
         logging.warning('Could not confirm that %s stopped', label)
 
 
-def _wait_for_spider(spider, scan_id, label, max_minutes=None):
+def _poll_delays(first=0.5, most=5):
+    """The seconds to wait before each look at a run's progress: little at first, then up to the usual five.
+
+    A run that ends within a second or two (a small site's crawl, a scan of a few pages, an empty passive scan
+    queue) is then seen at once and not waited on for five seconds. Only for runs that report their end
+    reliably from the moment they start: the Traditional Spider and the active scan never report 100% before
+    they end, and the passive scan queue's count is always current.
+    """
+    delay = first
+    while True:
+        yield delay
+        delay = min(most, delay * 2)
+
+
+def _wait_for_spider(spider, scan_id, label, max_minutes=None, delays=None):
     """Wait for one run and return True when its time budget ended it.
 
     Both add-ons report a percentage for one scan ID. Poll it once per sample.
     The add-ons time their own limits from their own start, and the traditional
     Spider counts whole minutes, so a run still in progress at the budget is
     stopped here and reported as a time limit, not as a failure.
+
+    ``delays`` gives the seconds to wait before each sample (five each time by default).
     """
     started = time.monotonic()
     deadline = None
     duration_known = False
-    delay = 5
+    if delays is None:
+        delays = iter(lambda: 5, None)
+    delay = next(delays)
     try:
         while True:
             time.sleep(delay)
@@ -1106,11 +1124,12 @@ def _wait_for_spider(spider, scan_id, label, max_minutes=None):
                 if int(minutes) > 0:
                     deadline = started + 60 * int(minutes)
                 duration_known = True
+            delay = next(delays)
             if deadline is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeLimitError(label + ' did not finish within its configured duration.')
-                delay = min(5, remaining)
+                delay = min(delay, remaining)
     except TimeoutError:
         _stop_spider_run(spider, scan_id, label)
         if deadline is None or time.monotonic() < deadline:
@@ -1166,7 +1185,7 @@ def zap_spider(zap, target):
 
     if not str(spider_scan_id).isdigit():
         raise_scan_not_started()
-    if _wait_for_spider(zap.spider, spider_scan_id, 'Spider'):
+    if _wait_for_spider(zap.spider, spider_scan_id, 'Spider', delays=_poll_delays()):
         _incomplete(zap_errors.TIME_LIMIT, 'the Spider stopped at its time limit',
                     'Spider stopped at its time limit before finishing. Crawl coverage is incomplete.')
     if unrevisited is not None:
@@ -1597,11 +1616,12 @@ def zap_active_scan(zap, target, policy):
         ascan_scan_id = zap.ascan.scan(target, recurse=True, scanpolicyname=policy, contextid=context_id)
     if not str(ascan_scan_id).isdigit():
         raise_scan_not_started()
-    time.sleep(5)
+    delays = _poll_delays()
+    time.sleep(next(delays))
 
     while(int(zap.ascan.status(ascan_scan_id)) < 100):
         logging.debug('Active Scan progress %: ' + zap.ascan.status(ascan_scan_id))
-        time.sleep(5)
+        time.sleep(next(delays))
     logging.debug('Active Scan complete')
     progress = zap.ascan.scan_progress(ascan_scan_id)
     logging.debug(progress)
@@ -1621,11 +1641,14 @@ def zap_wait_for_passive_scan(zap, timeout_in_secs=0):
             raise TimeLimitError(timeout_message)
         return remaining
 
+    delays = _poll_delays(first=0.25, most=2)
     while True:
         timer = nullcontext() if deadline is None else _spider_control_timeout(time_left(), timeout_message, TimeLimitError)
         with timer:
             records = str(zap.pscan.records_to_scan)
-        delay = 2 if deadline is None else min(2, time_left())
+        delay = next(delays)
+        if deadline is not None:
+            delay = min(delay, time_left())
         if not re.fullmatch(r'[0-9]+', records):
             raise EngineError('Invalid passive scan queue count.')
         if not records.lstrip('0'):
