@@ -19,6 +19,9 @@ on:
       jcstress_mode:
         description: 'jcstress mode: sanity, quick, default or tough'
         default: 'default'
+      parts:
+        description: 'What to run: all, mutation, fuzzing or concurrency'
+        default: 'all'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -49,7 +52,7 @@ jobs:
         env:
           AREAS: ${{ inputs.mutation_areas || 'all' }}
         run: |
-          all='["spider-policy","spider-parsers","spider-sources","spider-crawler","scanner","network","reports"]'
+          all='["spider-policy","spider-parsers","spider-sources","spider-crawler-a-m","spider-crawler-n-z","scanner","network","reports"]'
           if [ "$AREAS" = all ]; then
             echo "areas=$all" >> "$GITHUB_OUTPUT"
           else
@@ -61,6 +64,7 @@ jobs:
   mutation:
     name: Mutation testing (${{ matrix.area }})
     needs: plan
+    if: (inputs.parts || 'all') == 'all' || inputs.parts == 'mutation'
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
@@ -104,6 +108,7 @@ jobs:
   jazzer:
     name: Jazzer (${{ matrix.target.name }})
     needs: plan
+    if: (inputs.parts || 'all') == 'all' || inputs.parts == 'fuzzing'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -165,6 +170,7 @@ jobs:
   atheris:
     name: Atheris (${{ matrix.target }})
     needs: plan
+    if: (inputs.parts || 'all') == 'all' || inputs.parts == 'fuzzing'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -225,6 +231,7 @@ jobs:
 
   concurrency:
     name: Concurrency (jcstress ${{ inputs.jcstress_mode || 'default' }}, stress x20)
+    if: (inputs.parts || 'all') == 'all' || inputs.parts == 'concurrency'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:

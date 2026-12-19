@@ -13,7 +13,8 @@ ZAP codebase:
 
 The push-time checks are in the [Java CI workflow](../.github/workflows/ci.yml). The nightly runs
 are in the [Deep testing workflow](../.github/workflows/deep-testing.yml), which can also be run
-by hand from the Actions tab to choose the mutation areas, the fuzzing time and the jcstress mode.
+by hand from the Actions tab to choose the mutation areas, the fuzzing time and the jcstress mode,
+or to run only the mutation testing, the fuzzing or the concurrency tests.
 
 ## Jazzer fuzz tests
 
@@ -116,7 +117,7 @@ Only the fork's own code is mutated, one area at a time:
 | `spider-policy` | `RiskClassifier`, `RiskClass`, `ActionPolicy`, `Redactor` | Adaptive Spider tests |
 | `spider-parsers` | `Canonicalizer`, `HtmlPage`, `JsExtractor`, `FormFiller`, `FormModel`, `PatternGenerator`, `Json`, `ValueClass` | Adaptive Spider tests |
 | `spider-sources` | `HttpSources`, `OpenApiSample`, `ShapeFingerprinter`, `TemplateLearner`, `Evidence` | Adaptive Spider tests |
-| `spider-crawler` | `Crawler` | Adaptive Spider tests |
+| `spider-crawler-a-m`, `spider-crawler-n-z` | `Crawler`, in two halves by the first letter of the method's name | Adaptive Spider tests |
 | `scanner` | `ThrottleBackOff`, `VariantParameterNames`, `ParameterNameProbes`, `StateDestroyingRequests` | Their unit tests |
 | `network` | `CrawlResponseReuse`, `SpiderSignInWatch`, `BrowserRequestGuard`, `SessionHttpState` | Their unit tests |
 | `reports` | `Report*`, `FindingsReport`, `AlertPrecision`, `RedactedAlertSummary` | Their unit tests |
@@ -135,11 +136,14 @@ The scores measured on 19 December 2026, with four threads on a four-core machin
 | `reports` | 2,567 | 1,905 | 74.2% | 71% | 21 min |
 | `spider-policy` | 773 | 664 | 85.9% | 83% | 32 min |
 | `spider-sources` | 844 | 537 | 63.6% | 61% | 53 min |
-| `spider-parsers`, `spider-crawler` | | | | none yet | |
+| `spider-parsers` | 1,440 | 1,071 | 74.4% | 71% | 91 min |
+| `spider-crawler-a-m`, `spider-crawler-n-z` | 1,072 and 1,061 | | | none yet | |
 
 The spider areas run the whole Adaptive Spider suite, crawls included, against each mutant, so they
-are the slowest (`spider-sources` was measured on a hosted runner). The two still without a floor
-get one from their first nightly scores.
+are the slowest (`spider-sources` and `spider-parsers` were measured on a hosted runner). The
+crawler alone took more than three and a half hours in one job, so it is mutated in two halves of
+about the same size, each in its own job; the halves get their floors from their first nightly
+scores.
 
 The first run of `spider-policy` left 82 mutants alive, most of them boundaries in the redactor's
 parsing helpers. Some were changes that would have left a secret unmasked unnoticed, such as

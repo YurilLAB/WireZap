@@ -5,6 +5,7 @@
     "scanner": 79,
     "reports": 71,
     "spider-policy": 83,
-    "spider-sources": 61
+    "spider-sources": 61,
+    "spider-parsers": 71
   }
 }

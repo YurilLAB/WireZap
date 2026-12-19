@@ -271,7 +271,12 @@ val pitAreas =
                     "org.zaproxy.zap.extension.adaptivespider.crawl.Evidence*",
                 ) to listOf("org.zaproxy.zap.extension.adaptivespider.*")
             ),
-        "spider-crawler" to
+        "spider-crawler-a-m" to
+            (
+                listOf("org.zaproxy.zap.extension.adaptivespider.crawl.Crawler*") to
+                    listOf("org.zaproxy.zap.extension.adaptivespider.*")
+            ),
+        "spider-crawler-n-z" to
             (
                 listOf("org.zaproxy.zap.extension.adaptivespider.crawl.Crawler*") to
                     listOf("org.zaproxy.zap.extension.adaptivespider.*")
@@ -324,6 +329,16 @@ val pitAreas =
     )
 val pitArea = providers.gradleProperty("pit.area").orElse("scanner").get()
 
+// The crawler is mutated in two halves, by the first letter of the method's name: in one area it
+// takes longer than a hosted runner gives a job. The second half has the methods from n to z; the
+// first has every other method, constructors and lambdas (lambda$...) among them.
+val pitExcludedMethods =
+    mapOf(
+        "spider-crawler-a-m" to ('n'..'z').map { "$it*" },
+        "spider-crawler-n-z" to
+            (('a'..'m') + ('A'..'Z')).map { "$it*" } + listOf("<init>", "<clinit>", "\$*", "_*"),
+    )
+
 pitest {
     val area = pitAreas[pitArea] ?: error("Unknown pit.area $pitArea, one of ${pitAreas.keys}")
     pitestVersion.set("1.31.0")
@@ -332,6 +347,7 @@ pitest {
     // its tests, for a quicker run while looking into a survivor.
     targetClasses.set(providers.gradleProperty("pit.classes").map { it.split(",") }.orElse(area.first))
     targetTests.set(providers.gradleProperty("pit.tests").map { it.split(",") }.orElse(area.second))
+    excludedMethods.set(pitExcludedMethods[pitArea] ?: emptyList())
     // -Ppit.verbose=true shows what each mutation's test process prints.
     verbose.set(providers.gradleProperty("pit.verbose").map { it.toBoolean() }.orElse(false))
     // The GUI tests need a display; the mutation run never starts them, so the dialogs they test
