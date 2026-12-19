@@ -465,9 +465,14 @@ class AdaptiveSpiderClassifierReviewUnitTest extends CrawlTestBase {
         assertThat(
                 Redactor.url(HOST + "/p?next=/reset?token=abc123def&x=1"),
                 is(HOST + "/p?next=/reset?token=[redacted]&x=1"));
+        // Masked until a pass changes nothing: read again, the carried URL's escaped "&a=b" is part
+        // of the token's value, so it is masked with it.
         assertThat(
                 Redactor.url(HOST + "/p?next=%2Freset%3Ftoken%3Dabc123def%26a%3Db&x=1"),
-                is(HOST + "/p?next=/reset?token=[redacted]%26a=b&x=1"));
+                is(HOST + "/p?next=/reset?token=[redacted]&x=1"));
+        assertThat(
+                Redactor.url(HOST + "/p?next=/reset?token=[redacted]&x=1"),
+                is(HOST + "/p?next=/reset?token=[redacted]&x=1"));
         // A value that carries no secret is kept as it was written.
         assertThat(
                 Redactor.url(HOST + "/p?next=%2Fitems%3Fpage%3D2&filter=a=b"),

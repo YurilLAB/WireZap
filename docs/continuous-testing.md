@@ -40,7 +40,7 @@ input that makes the code slow fails as surely as input that makes it wrong.
 
 ### What Jazzer found
 
-The first runs found six bugs in the Adaptive Spider. Each input that found one is kept under
+The first runs found seven bugs in the Adaptive Spider. Each input that found one is kept under
 `zap/src/test/resources/.../*FuzzTestInputs/` and is replayed by every build, and each bug also
 has a readable unit test in `AdaptiveSpiderFuzzFindingsUnitTest`:
 
@@ -59,6 +59,9 @@ has a readable unit test in `AdaptiveSpiderFuzzFindingsUnitTest`:
   is not JSON. It is now kept as a `BigDecimal`.
 - **A form body that started with `<` was not masked.** The redactor took it for XML and left
   `privateKey=...` unmasked. A body sent as a form is now always masked as a form.
+- **Masking once was not always enough.** Found on CI on the day the fuzzing went in: a name that
+  only reads as a secret's once its percent escapes are undone could keep its value in the record
+  until the text was masked a second time. The redactor now masks until a pass changes nothing.
 
 ### Run them locally
 

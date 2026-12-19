@@ -22,6 +22,7 @@ package org.zaproxy.zap.extension.adaptivespider.crawl;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -34,6 +35,13 @@ import java.util.regex.Pattern;
 final class Redactor {
 
     static final String MASK = "[redacted]";
+
+    /**
+     * The passes over a text at most. A pass masks what it reads, but a name or a value it decodes
+     * on the way (a name written with escapes, pairs carried escaped in a value) can show a secret
+     * that only the next pass masks; what still changes after these passes is masked whole.
+     */
+    private static final int MAX_PASSES = 4;
 
     /** Words that, in a parameter's name, make its value a secret. */
     private static final Set<String> SECRET_WORDS =
@@ -180,6 +188,10 @@ final class Redactor {
 
     /** A URL, or text holding URLs, with the values of secret parameters and tokens masked. */
     static String url(String url) {
+        return settled(url, Redactor::urlOnce);
+    }
+
+    private static String urlOnce(String url) {
         try {
             return url(url, 0);
         } catch (StackOverflowError e) {
@@ -194,6 +206,10 @@ final class Redactor {
      * masked: the values of secret parameters, tokens in a path, JSON Web Tokens.
      */
     static String text(String text) {
+        return settled(text, Redactor::textOnce);
+    }
+
+    private static String textOnce(String text) {
         if (text == null || text.isEmpty()) {
             return text;
         }
@@ -226,6 +242,26 @@ final class Redactor {
 
     /** A request body, by its media type, with the values of secret fields masked. */
     static String body(String contentType, String body) {
+        return settled(body, b -> bodyOnce(contentType, b));
+    }
+
+    /**
+     * Masks again until a pass changes nothing, so that masking what was masked changes nothing
+     * either.
+     */
+    private static String settled(String text, UnaryOperator<String> pass) {
+        String last = text;
+        for (int i = 0; i < MAX_PASSES; i++) {
+            String next = pass.apply(last);
+            if (next == null || next.equals(last)) {
+                return next;
+            }
+            last = next;
+        }
+        return MASK;
+    }
+
+    private static String bodyOnce(String contentType, String body) {
         if (body == null || body.isEmpty()) {
             return body;
         }

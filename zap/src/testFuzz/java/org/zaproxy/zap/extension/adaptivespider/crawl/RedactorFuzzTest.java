@@ -193,6 +193,11 @@ class RedactorFuzzTest {
                                 + name
                                 + "></r>";
         }
+        if (body.indexOf(canary) != body.lastIndexOf(canary)) {
+            // The other text, once fitted to its place (an XML note without "<"), holds the canary
+            // too: a canary left there would be no secret kept.
+            return;
+        }
         String masked = FuzzBudget.within("masking a body", () -> Redactor.body(type, body));
         assertFalse(
                 masked.contains(canary), "secret kept (" + type + "): " + body + " -> " + masked);

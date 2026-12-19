@@ -108,4 +108,23 @@ class AdaptiveSpiderFuzzFindingsUnitTest {
                 Redactor.body("", "<r><password>Zq77p4ofugx</password></r>"),
                 not(containsString("Zq77p4ofugx")));
     }
+
+    @Test
+    void maskingWhatWasMaskedChangesNothing() {
+        // The carried URL was shown with its escapes undone after one pass, and a second pass then
+        // read it otherwise: a record could hold what masking it again would remove.
+        for (String url :
+                new String[] {
+                    "http://site.test/p?next=%2Freset%3Ftoken%3Dabc123def%26a%3Db&x=1",
+                    "http://site.test/p?next=%2Fitems%3Fpage%3D2&filter=a=b",
+                    "http://site.test/a;jsessionid=Zq77p4ofugx/b?q=%26password%3Dx"
+                }) {
+            String masked = Redactor.url(url);
+            assertThat(url, Redactor.url(masked), is(masked));
+            assertThat(url, Redactor.text(Redactor.text(url)), is(Redactor.text(url)));
+        }
+        String body = "next=%2Freset%3Ftoken%3Dabc%26a%3Db&x=1";
+        String masked = Redactor.body("application/x-www-form-urlencoded", body);
+        assertThat(Redactor.body("application/x-www-form-urlencoded", masked), is(masked));
+    }
 }

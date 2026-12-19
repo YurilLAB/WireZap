@@ -636,6 +636,7 @@ The spider's parsers, canonicalizer and redactor are now fuzzed with Jazzer on e
 - **A canonical address that changed when read again.** A path, query or route with a raw space (or another character a browser escapes) was not escaped, so reading the canonical address again gave another one, and the same page could be queued twice. Every part is now escaped as a browser does it.
 - **Long JSON numbers.** An integer of 19 digits or more was read as a `double` and lost its last digits (`12345678901234567890` became `12345678901234567000`), and a number too large for a `double` (`7e4444`) became `Infinity`, which cannot be written back as JSON. Integers are now read exactly, and such numbers are kept as written.
 - **A form body that starts with `<`.** The redactor took `<b>=x&privateKey=...` for XML and left the key in the record. A body sent as a form is now always masked as a form.
+- **Masking once was not always enough.** A name the redactor only reads after undoing percent escapes, in a value that also held other text it masks, could show a secret only once that text was masked: the value under such a name stayed in the record. Masking is now repeated until a pass changes nothing (at most four passes, after which the whole value is masked), so a recorded value never holds what masking it again would remove. A URL carried in a parameter keeps its secret masked, but what follows the secret inside it (`next=/reset?token=[redacted]`, where `%26a=b` came after the token) is now masked with it.
 
 ## Known limits
 
