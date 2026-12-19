@@ -23,6 +23,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.links;
@@ -473,6 +474,80 @@ class AdaptiveSpiderCrawlerReviewUnitTest extends CrawlTestBase {
                         .form()
                         .getMethod(),
                 is("POST"));
+    }
+
+    @Test
+    void aValueThatIsAnIdentitysOwnDoesNotChangeOnEveryVisit() {
+        // Each account's home links its own profile by a long id. Compared across identities
+        // the two ids were "a value that changes on every visit": the parameter was dropped for
+        // the whole crawl, and every profile it names became one page.
+        Map<String, String> own = Map.of("alice", "a81f3c9e22d4", "bob", "b7e0d55a91c3");
+        FixtureSite site = new FixtureSite();
+        site.route(
+                "site.test/",
+                r ->
+                        r.guest()
+                                ? welcome()
+                                : page(
+                                        "Home",
+                                        signedIn(r)
+                                                + "<a href=\"/profile?id="
+                                                + own.get(r.user)
+                                                + "\">My profile</a>"
+                                                + links("/people")));
+        site.route("site.test/login", r -> page("Sign in", SIGN_IN));
+        site.route("site.test/account", r -> r.guest() ? welcome() : page("Account", signedIn(r)));
+        site.route(
+                "site.test/people",
+                r ->
+                        r.guest()
+                                ? welcome()
+                                : page(
+                                        "People",
+                                        signedIn(r)
+                                                + links(
+                                                        "/profile?id=c01d7a3e88f2",
+                                                        "/profile?id=d92e6b4f10a7")));
+        site.route(
+                "site.test/profile",
+                r ->
+                        r.guest()
+                                ? welcome()
+                                : page(
+                                        "Profile",
+                                        signedIn(r)
+                                                + "<p>The profile of member "
+                                                + r.param("id")
+                                                + ".</p>"));
+        Crawler c =
+                crawl(
+                        site,
+                        HOST + "/",
+                        config(),
+                        new TestIdentity("alice", site),
+                        new TestIdentity("bob", site));
+        String seen = gaps(c) + " " + c.getRequestLog();
+        assertThat(
+                seen,
+                gaps(c).stream()
+                        .filter(g -> g.contains("changes on every visit"))
+                        .collect(Collectors.toList()),
+                is(List.of()));
+        for (String who : List.of("alice", "bob")) {
+            List<String> profiles =
+                    site.requests().stream()
+                            .filter(r -> who.equals(r.user) && r.path.equals("/profile"))
+                            .map(r -> r.query)
+                            .distinct()
+                            .sorted()
+                            .collect(Collectors.toList());
+            // Its own, and each one the list names (the access matrix adds the other
+            // identity's own).
+            assertThat(
+                    who + " " + seen,
+                    profiles,
+                    hasItems("id=c01d7a3e88f2", "id=d92e6b4f10a7", "id=" + own.get(who)));
+        }
     }
 
     @Test

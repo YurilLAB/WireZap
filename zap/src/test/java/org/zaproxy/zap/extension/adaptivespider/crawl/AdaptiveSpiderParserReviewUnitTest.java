@@ -29,9 +29,12 @@ import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.binary;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.links;
 import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.page;
+import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.typed;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -39,6 +42,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import net.sf.json.JSONException;
+import net.sf.json.JSONObject;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -296,6 +301,197 @@ class AdaptiveSpiderParserReviewUnitTest extends CrawlTestBase {
                         .collect(Collectors.toList());
         assertThat(c.getRequestLog().toString(), bodies.size(), is(1));
         assertThat(bodies.get(0), matchesPattern("title=[^&]+&kind=memo"));
+    }
+
+    // ---------------------------------------------------------------- JSON
+
+    private String shapeOf(String json) throws Exception {
+        return new ShapeFingerprinter(canon)
+                .fingerprint(
+                        canon.canonicalize("http://site.test/api/x"),
+                        200,
+                        "application/json",
+                        json,
+                        null,
+                        null)
+                .getId();
+    }
+
+    @Test
+    void aLongJsonAnswerIsReadInOnePass() {
+        // Just under the 2 MB a document's links are read up to. json-lib copies the rest of the
+        // text for every object it meets: it took more than half a minute for this answer, once
+        // for its shape and once for its links.
+        StringBuilder list = new StringBuilder("[{\"next\":\"/api/page2\"}");
+        while (list.length() < 1_900_000) {
+            list.append(",{\"a\":1}");
+        }
+        list.append("]");
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/api/list")))
+                        .route(
+                                "site.test/api/list",
+                                r -> typed("application/json", list.toString()))
+                        .route("site.test/api/page2", r -> typed("application/json", "{\"b\":2}"));
+        Crawler c =
+                assertTimeoutPreemptively(
+                        Duration.ofSeconds(30), () -> crawl(site, HOST + "/", config()));
+        assertThat(
+                c.getRequestLog().toString(), site.count("GET http://site.test/api/page2"), is(1L));
+    }
+
+    @Test
+    void aByteOrderMarkOrABlankLineDoesNotHideAnApiDescription() {
+        // json-lib takes a document only if its first character is a bracket.
+        for (String before : List.of("\uFEFF", "\n  ", "\uFEFF\r\n")) {
+            FixtureSite site =
+                    new FixtureSite()
+                            .route("site.test/", r -> page("Home", links("/openapi.json")))
+                            .route(
+                                    "site.test/openapi.json",
+                                    r ->
+                                            typed(
+                                                    "application/json",
+                                                    before
+                                                            + "{\"openapi\":\"3.0.0\",\"paths\":"
+                                                            + "{\"/api/users/{id}\":{\"get\":"
+                                                            + "{\"parameters\":[{\"name\":\"id\","
+                                                            + "\"in\":\"path\",\"required\":true,"
+                                                            + "\"example\":7}]}}}}\n"))
+                            .route(
+                                    "site.test/api/users/7",
+                                    r -> typed("application/json", "{\"id\":7}"));
+            Crawler c = crawl(site, HOST + "/", config());
+            assertThat(
+                    c.getRequestLog().toString(),
+                    site.count("GET http://site.test/api/users/7"),
+                    is(1L));
+        }
+    }
+
+    @Test
+    void theVariablesOfAnApiServerAreFilledWithTheirDefaults() {
+        // The variable was cut out: /api/{version} became /api/, and every operation of the
+        // description was asked for where the site has nothing.
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/openapi.json")))
+                        .route(
+                                "site.test/openapi.json",
+                                r ->
+                                        typed(
+                                                "application/json",
+                                                "{\"openapi\":\"3.0.0\",\"servers\":[{\"url\":"
+                                                        + "\"/api/{version}\",\"variables\":"
+                                                        + "{\"version\":{\"default\":\"v2\","
+                                                        + "\"enum\":[\"v1\",\"v2\"]}}}],"
+                                                        + "\"paths\":{\"/users\":{\"get\":{}}}}"))
+                        .route(
+                                "site.test/api/v2/users",
+                                r -> typed("application/json", "{\"users\":[]}"));
+        Crawler c = crawl(site, HOST + "/", config());
+        assertThat(
+                c.getRequestLog().toString(),
+                site.count("GET http://site.test/api/v2/users"),
+                is(1L));
+        assertThat(
+                c.getRequestLog().toString(), site.count("GET http://site.test/api/users"), is(0L));
+    }
+
+    @Test
+    void readsTheAddressOfAnApiServer() {
+        assertThat(server("{\"url\":\"https://site.test/v1\"}"), is("https://site.test/v1"));
+        assertThat(
+                server(
+                        "{\"url\":\"https://{host}:{port}/{base}\",\"variables\":{\"host\":"
+                                + "{\"default\":\"site.test\"},\"port\":{\"default\":8443},"
+                                + "\"base\":{\"enum\":[\"rest\",\"soap\"]}}}"),
+                is("https://site.test:8443/rest"));
+        // Control: a variable nothing is said of is cut, as before.
+        assertThat(server("{\"url\":\"/api/{tenant}/x\"}"), is("/api//x"));
+        assertThat(
+                server("{\"url\":\"/api/{tenant}\",\"variables\":{\"tenant\":{}}}"), is("/api/"));
+    }
+
+    private static String server(String json) {
+        return HttpSources.OpenApi.serverUrl((JSONObject) HttpSources.lenientJson(json, false));
+    }
+
+    @Test
+    void aByteOrderMarkSaysHowABodyIsWritten() {
+        // UTF-16, which only the mark says: the header names no character set.
+        byte[] wide =
+                "\uFEFF{\"next\":\"/api/wide\"}"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_16LE);
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/api/first")))
+                        .route("site.test/api/first", r -> binary("application/json", wide))
+                        .route("site.test/api/wide", r -> typed("application/json", "{\"b\":2}"));
+        Crawler c = crawl(site, HOST + "/", config());
+        assertThat(
+                c.getRequestLog().toString(), site.count("GET http://site.test/api/wide"), is(1L));
+    }
+
+    @Test
+    void aJsonAnswerHasTheSameShapeWithAByteOrderMark() throws Exception {
+        String plain = shapeOf("{\"id\":1,\"tags\":[\"a\"],\"owner\":{\"name\":\"x\"}}");
+        assertThat(
+                shapeOf("\uFEFF{\"id\":2,\"tags\":[\"b\"],\"owner\":{\"name\":\"y\"}}\n"),
+                is(plain));
+        // Control: what is not JSON is still told apart, and another shape is another shape.
+        assertThat(shapeOf("not json"), is(not(plain)));
+        assertThat(shapeOf("{\"id\":1}"), is(not(plain)));
+        assertThat(shapeOf("12"), is(shapeOf("not json")));
+    }
+
+    @Test
+    void jsonNestedWithoutEndIsNotJson() throws Exception {
+        // json-lib overflowed the stack near a thousand levels; the answer was recorded as one
+        // whose processing failed, and nothing else of it was read.
+        String deep = "[".repeat(5000) + "]".repeat(5000);
+        assertThat(shapeOf(deep), is(shapeOf("not json")));
+        assertThrows(JSONException.class, () -> HttpSources.lenientJson(deep, false));
+        String deepObjects = "{\"a\":".repeat(3000) + "1" + "}".repeat(3000);
+        assertThrows(JSONException.class, () -> HttpSources.lenientJson(deepObjects, false));
+        // Control: ordinary nesting is read by both readers.
+        String nested = "{\"a\":".repeat(40) + "1" + "}".repeat(40);
+        assertThat(HttpSources.strictJson(nested) instanceof Map, is(true));
+        assertThat(HttpSources.lenientJson(nested, true).isEmpty(), is(false));
+    }
+
+    @Test
+    void whatIsNotStrictJsonIsStillReadForItsLinks() {
+        // Control: names without quotes and single quotes are left to json-lib, as before.
+        FixtureSite site =
+                new FixtureSite()
+                        .route("site.test/", r -> page("Home", links("/api/loose")))
+                        .route(
+                                "site.test/api/loose",
+                                r -> typed("application/json", "{next:'/api/after', n: 1}"))
+                        .route("site.test/api/after", r -> typed("application/json", "{\"b\":2}"));
+        Crawler c = crawl(site, HOST + "/", config());
+        assertThat(
+                c.getRequestLog().toString(), site.count("GET http://site.test/api/after"), is(1L));
+    }
+
+    @Test
+    void aLongDocumentThatIsNotStrictJsonIsNotGivenToJsonLib() {
+        // It would hold the crawl: what the spider's own reader cannot take is read by json-lib
+        // only while it is short enough for it.
+        StringBuilder loose = new StringBuilder("[{next:'/api/after'}");
+        while (loose.length() < 1_900_000) {
+            loose.append(",{a:1}");
+        }
+        loose.append("]");
+        assertThat(HttpSources.strictJson(loose.toString()), is(nullValue()));
+        assertThrows(
+                JSONException.class,
+                () ->
+                        assertTimeoutPreemptively(
+                                Duration.ofSeconds(10),
+                                () -> HttpSources.lenientJson(loose.toString(), true)));
     }
 
     // ---------------------------------------------------------------- patterns

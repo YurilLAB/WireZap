@@ -22,6 +22,7 @@ package org.zaproxy.zap.extension.adaptivespider.crawl;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -86,8 +87,98 @@ public final class HttpSources {
         return sources;
     }
 
-    /** The keys of a JSON object, sorted (net.sf.json returns a raw set). */
-    static List<String> sortedKeys(JSONObject o) {
+    /**
+     * The deepest nesting json-lib is given. Its time grows with the cube of the depth (a second at
+     * 500 levels) and near 1,000 it overflows the stack.
+     */
+    static final int MAX_LENIENT_DEPTH = 128;
+
+    /**
+     * The most characters json-lib may copy for a document it reads in place of the spider's own
+     * reader. It copies the rest of the text for every object and array it meets: 2 MB of small
+     * objects took it more than half a minute, twice for each answer.
+     */
+    static final long MAX_LENIENT_COST = 4_000_000_000L;
+
+    /** A document without the byte order mark and the blanks a server may put around it. */
+    static String jsonText(String body) {
+        int start = 0;
+        int end = body.length();
+        while (start < end
+                && (body.charAt(start) == '\uFEFF' || Character.isWhitespace(body.charAt(start)))) {
+            start++;
+        }
+        while (end > start && Character.isWhitespace(body.charAt(end - 1))) {
+            end--;
+        }
+        return body.substring(start, end);
+    }
+
+    /**
+     * A JSON object or array read by the spider's own reader: in one pass whatever its size, and
+     * with every string left a string.
+     *
+     * @return a {@link Map} or a {@link List}, or {@code null} if the text is not strict JSON, is
+     *     nested deeper than that reader goes, or is a single value.
+     */
+    static Object strictJson(String body) {
+        try {
+            Object value = Json.parse(jsonText(body));
+            return value instanceof Map || value instanceof List ? value : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * json-lib's reading of a document, for what is not strict JSON (names without quotes, single
+     * quotes) and for the code that works on its objects. The document is first freed of a byte
+     * order mark and of blanks, which json-lib refuses, and measured in one pass.
+     *
+     * @param bounded whether a document that would take json-lib too long is refused.
+     * @throws JSONException if the text is not JSON, is nested too deep, or (bounded) is too long.
+     */
+    static JSON lenientJson(String body, boolean bounded) {
+        String text = jsonText(body);
+        int depth = 0;
+        int deepest = 0;
+        long containers = 0;
+        char quote = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '{' || c == '[') {
+                containers++;
+                deepest = Math.max(deepest, ++depth);
+            } else if (c == '}' || c == ']') {
+                depth--;
+            }
+        }
+        if (deepest > MAX_LENIENT_DEPTH) {
+            throw new JSONException("nested too deep");
+        }
+        if (bounded && containers * text.length() > MAX_LENIENT_COST) {
+            throw new JSONException("too long to read");
+        }
+        try {
+            return JSONSerializer.toJSON(text);
+        } catch (StackOverflowError e) {
+            throw new JSONException("nested too deep");
+        }
+    }
+
+    /**
+     * The keys of a JSON object, sorted: one of json-lib's (it returns a raw set) or one the
+     * spider's own reader made.
+     */
+    static List<String> sortedKeys(Map<?, ?> o) {
         List<String> keys = new ArrayList<>();
         for (Object k : o.keySet()) {
             keys.add(String.valueOf(k));
@@ -751,11 +842,16 @@ public final class HttpSources {
                 sink.gap("cap", page.getUrl().getRequestUrl(), "json: over 2 MB, not parsed");
                 return;
             }
-            JSON json;
-            try {
-                json = JSONSerializer.toJSON(page.getBody());
-            } catch (JSONException | ClassCastException e) {
-                return;
+            // The spider's own reader first: it takes a long document in one pass, where json-lib
+            // took more than half a minute for 2 MB of small objects. What is not strict JSON is
+            // left to json-lib, if it is short enough for it.
+            Object json = strictJson(page.getBody());
+            if (json == null) {
+                try {
+                    json = lenientJson(page.getBody(), true);
+                } catch (JSONException | ClassCastException e) {
+                    return;
+                }
             }
             java.util.ArrayDeque<Object> todo = new java.util.ArrayDeque<>();
             todo.add(json);
@@ -779,6 +875,25 @@ public final class HttpSources {
                 } else if (o instanceof JSONArray) {
                     for (Object v : (JSONArray) o) {
                         if (v instanceof JSONObject || v instanceof JSONArray) {
+                            todo.add(v);
+                        }
+                    }
+                } else if (o instanceof Map) {
+                    Map<?, ?> obj = (Map<?, ?>) o;
+                    for (String k : sortedKeys(obj)) {
+                        Object v = obj.get(k);
+                        if (v instanceof String
+                                && KEYS.contains(k.toLowerCase(Locale.ROOT))
+                                && looksLikeLink((String) v)) {
+                            links++;
+                            sink.link(page.getUrl(), (String) v, Lead.SOURCE_JSON, "", "");
+                        } else if (v instanceof Map || v instanceof List) {
+                            todo.add(v);
+                        }
+                    }
+                } else if (o instanceof List) {
+                    for (Object v : (List<?>) o) {
+                        if (v instanceof Map || v instanceof List) {
                             todo.add(v);
                         }
                     }
@@ -826,7 +941,9 @@ public final class HttpSources {
         public void discover(Page page, Sink sink) {
             JSON json;
             try {
-                json = JSONSerializer.toJSON(page.getBody());
+                // A description served with a byte order mark, or after a blank line, was not
+                // read at all.
+                json = lenientJson(page.getBody(), false);
             } catch (JSONException | ClassCastException e) {
                 return;
             }
@@ -843,7 +960,7 @@ public final class HttpSources {
             if (servers instanceof JSONArray) {
                 for (Object s : (JSONArray) servers) {
                     if (s instanceof JSONObject && ((JSONObject) s).opt("url") instanceof String) {
-                        bases.add(stripVariables(((JSONObject) s).getString("url")));
+                        bases.add(serverUrl((JSONObject) s));
                     }
                 }
             }
@@ -954,8 +1071,39 @@ public final class HttpSources {
             }
         }
 
-        private static String stripVariables(String url) {
-            return url.replaceAll("\\{[^}]*}", "");
+        /**
+         * The address of a server with its variables filled in: {@code /api/{version}} with a
+         * default of {@code v2} is {@code /api/v2}. A variable was cut out before, which left
+         * {@code /api/}: every operation of the description was then asked for at an address the
+         * site does not have. One without a default or a first allowed value is still cut.
+         */
+        static String serverUrl(JSONObject server) {
+            String url = server.getString("url");
+            JSONObject variables = server.optJSONObject("variables");
+            Matcher m = Pattern.compile("\\{([^}]*)}").matcher(url);
+            StringBuffer sb = new StringBuffer();
+            while (m.find()) {
+                String value = "";
+                JSONObject variable =
+                        variables == null || variables.isNullObject()
+                                ? null
+                                : variables.optJSONObject(m.group(1));
+                if (variable != null && !variable.isNullObject()) {
+                    Object standard = variable.opt("default");
+                    Object allowed = variable.opt("enum");
+                    if (standard instanceof String || standard instanceof Number) {
+                        value = String.valueOf(standard);
+                    } else if (allowed instanceof JSONArray && !((JSONArray) allowed).isEmpty()) {
+                        Object first = ((JSONArray) allowed).get(0);
+                        if (first instanceof String || first instanceof Number) {
+                            value = String.valueOf(first);
+                        }
+                    }
+                }
+                m.appendReplacement(sb, Matcher.quoteReplacement(value));
+            }
+            m.appendTail(sb);
+            return sb.toString();
         }
 
         private static String join(String base, String path) {

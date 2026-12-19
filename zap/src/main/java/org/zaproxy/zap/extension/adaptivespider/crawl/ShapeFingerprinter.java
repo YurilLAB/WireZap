@@ -23,13 +23,12 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import net.sf.json.JSON;
 import net.sf.json.JSONArray;
 import net.sf.json.JSONException;
 import net.sf.json.JSONObject;
-import net.sf.json.JSONSerializer;
 
 /**
  * Builds {@link Shape}s from the working parts of a response: links, forms with field names and
@@ -177,12 +176,16 @@ public final class ShapeFingerprinter {
     }
 
     private static void jsonFeatures(String body, Set<String> features) {
-        JSON json;
-        try {
-            json = JSONSerializer.toJSON(body);
-        } catch (JSONException | ClassCastException e) {
-            features.add("json|invalid");
-            return;
+        // Every JSON answer comes through here: the spider's own reader takes it in one pass,
+        // and json-lib only what that reader does not take, if it is short enough for it.
+        Object json = HttpSources.strictJson(body);
+        if (json == null) {
+            try {
+                json = HttpSources.lenientJson(body, true);
+            } catch (JSONException | ClassCastException e) {
+                features.add("json|invalid");
+                return;
+            }
         }
         walk(json, "$", features, 0);
     }
@@ -204,6 +207,17 @@ public final class ShapeFingerprinter {
         } else if (value instanceof JSONArray) {
             features.add("json|" + path + ":array");
             for (Object e : (JSONArray) value) {
+                walk(e, path + "[]", features, depth + 1);
+            }
+        } else if (value instanceof Map) {
+            Map<?, ?> o = (Map<?, ?>) value;
+            features.add("json|" + path + ":object");
+            for (String key : HttpSources.sortedKeys(o)) {
+                walk(o.get(key), path + "." + key, features, depth + 1);
+            }
+        } else if (value instanceof List) {
+            features.add("json|" + path + ":array");
+            for (Object e : (List<?>) value) {
                 walk(e, path + "[]", features, depth + 1);
             }
         } else if (value instanceof String) {

@@ -365,6 +365,29 @@ public final class RiskClassifier {
     private static final Set<String> CREDENTIAL_NAME_WORDS =
             Set.of("newpassword", "oldpassword", "currentpassword", "confirmpassword", "newemail");
 
+    /**
+     * Whether the form has a field for a text of several lines and asks for every e-mail address
+     * empty: what a comment or contact form looks like, and a form for the account's own address
+     * does not.
+     */
+    private static boolean takesATextAndAnEmptyAddress(FormModel form) {
+        boolean text = false;
+        for (FormModel.Field f : form.getFields()) {
+            if (f.attributes().containsKey("disabled") || "hidden".equals(f.type())) {
+                continue;
+            }
+            if ("textarea".equals(f.tag())) {
+                text = true;
+            }
+            boolean address =
+                    "email".equals(f.type()) || f.name().toLowerCase(Locale.ROOT).contains("mail");
+            if (address && !f.value().isEmpty()) {
+                return false;
+            }
+        }
+        return text;
+    }
+
     /** Classifies a GET link (or a URL found by another source). */
     public Verdict classifyLink(String method, CanonicalUrl url, String text, String labels) {
         return withPolicy(linkVerdict(method, url, text, labels), url);
@@ -1256,6 +1279,9 @@ public final class RiskClassifier {
             joined.addAll(joinedWords(submit.value()));
             joined.addAll(joinedWords(submit.label()));
         }
+        // What the form says of itself, before what it asks for: its address, its name and its
+        // button.
+        List<String> said = new ArrayList<>(words);
         String override = null;
         for (FormModel.Field f : form.getFields()) {
             if ("hidden".equals(f.type()) && "_method".equalsIgnoreCase(f.name())) {
@@ -1367,8 +1393,19 @@ public final class RiskClassifier {
         boolean mentionsEmail =
                 containsAny(words, "email", "mail") || containsAny(fieldWords, "email");
         boolean newsletter = words.stream().anyMatch(NEWSLETTER_WORDS::contains);
+        // A comment, a review, a message: the form takes a text, and the address beside it is
+        // the writer's, asked for empty. "Add comment" with an e-mail field was read as a form
+        // that changes the account's address and never sent, which kept the scanner from the
+        // one form of a page that stores what a visitor writes. A form that speaks of e-mail
+        // itself, or shows an address it already holds, is still one that changes it.
+        boolean writersAddress =
+                passwords == 0
+                        && !mentionsPassword
+                        && !containsAny(said, "email", "mail")
+                        && takesATextAndAnEmptyAddress(form);
         if (credentialNames
-                || (changeWords && (mentionsPassword || (mentionsEmail && !newsletter)))
+                || (changeWords
+                        && (mentionsPassword || (mentionsEmail && !newsletter && !writersAddress)))
                 || passwords > 1) {
             return new Verdict(
                     RiskClass.CHANGE_CREDENTIALS,

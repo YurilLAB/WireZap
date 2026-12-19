@@ -52,7 +52,6 @@ import java.util.regex.Pattern;
 import net.sf.json.JSONArray;
 import net.sf.json.JSONException;
 import net.sf.json.JSONObject;
-import net.sf.json.JSONSerializer;
 import org.apache.commons.httpclient.URI;
 import org.apache.commons.httpclient.URIException;
 import org.apache.logging.log4j.LogManager;
@@ -2745,13 +2744,32 @@ public final class Crawler {
                         msg.getRequestHeader().getURI().toString(),
                         "body of " + bytes.length + " bytes: only the first " + n + " were read");
             }
+            // A byte order mark says how the body is written, before any header does, and is
+            // not part of the text. Read with the header's character set (or with none, as
+            // ISO-8859-1) it became three stray letters before the first bracket of a JSON
+            // document, which was then not JSON.
             java.nio.charset.Charset cs;
-            try {
-                cs = java.nio.charset.Charset.forName(msg.getResponseBody().getCharset());
-            } catch (RuntimeException e) {
+            int skip = 0;
+            if (n >= 3
+                    && bytes[0] == (byte) 0xEF
+                    && bytes[1] == (byte) 0xBB
+                    && bytes[2] == (byte) 0xBF) {
                 cs = StandardCharsets.UTF_8;
+                skip = 3;
+            } else if (n >= 2 && bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xFE) {
+                cs = StandardCharsets.UTF_16LE;
+                skip = 2;
+            } else if (n >= 2 && bytes[0] == (byte) 0xFE && bytes[1] == (byte) 0xFF) {
+                cs = StandardCharsets.UTF_16BE;
+                skip = 2;
+            } else {
+                try {
+                    cs = java.nio.charset.Charset.forName(msg.getResponseBody().getCharset());
+                } catch (RuntimeException e) {
+                    cs = StandardCharsets.UTF_8;
+                }
             }
-            text = new String(bytes, 0, n, cs);
+            text = new String(bytes, skip, n - skip, cs);
         }
         bodyOf = msg;
         bodyText = text;
@@ -4828,7 +4846,7 @@ public final class Crawler {
             }
             Lead lead = Lead.get(u, Lead.SOURCE_JS, parentId, 0, "graphql introspection", "");
             node(ic, lead, f, null, null, false, "graphql introspection");
-            Object json = JSONSerializer.toJSON(body(f.msg));
+            Object json = HttpSources.lenientJson(body(f.msg), false);
             if (!(json instanceof JSONObject)) {
                 return;
             }
@@ -4856,7 +4874,10 @@ public final class Crawler {
                     }
                 }
             }
-        } catch (URIException | HttpMalformedHeaderException | JSONException e) {
+        } catch (URIException
+                | HttpMalformedHeaderException
+                | JSONException
+                | ClassCastException e) {
             LOGGER.debug("GraphQL introspection failed: {}", e.getMessage());
         }
     }
@@ -4967,8 +4988,9 @@ public final class Crawler {
      * Learns volatile parameters (B1). A slot is one link: the source URL with its query (volatile
      * parameters left out), the link's position among the page's links to the target path, the
      * target path and the parameter. A value is volatile only if the same slot carries another
-     * token-like value on a later fetch of the source (another identity, a resend, or one
-     * confirmation fetch). Two links of one fetch (two "View" links, a cursor chain) never are.
+     * token-like value on a later fetch of the source by the same identity (a resend, or one
+     * confirmation fetch). Two links of one fetch (two "View" links, a cursor chain) never are, nor
+     * the links two identities are served.
      */
     private void observeLinkParams(IdentityCrawl ic, LeadSink page, CanonicalUrl target, int pos) {
         if (target.getQuery() == null || linkValues.size() > 50_000) {
@@ -4976,7 +4998,12 @@ public final class Crawler {
         }
         String source = sourceKey(page.foundOn);
         String targetPath = target.getOrigin() + target.getPath();
-        String slot = source + "\u0000" + pos + "\u0000" + targetPath + "\u0000";
+        // Each identity has its own slots: a value that is one identity's and another one for
+        // the next (profile?id=<the account's own id>) is not a value that changes on every
+        // visit. Compared across identities it made the parameter volatile for the whole crawl,
+        // and every profile, order or document it names one page.
+        String slot =
+                ic.name() + "\u0000" + source + "\u0000" + pos + "\u0000" + targetPath + "\u0000";
         boolean suspicious = false;
         for (CanonicalUrl.Param p : Canonicalizer.parseQuery(target.getQuery())) {
             String[] first = linkValues.get(slot + p.name());

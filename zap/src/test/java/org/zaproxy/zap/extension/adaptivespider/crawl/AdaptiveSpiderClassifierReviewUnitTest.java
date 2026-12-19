@@ -76,6 +76,83 @@ class AdaptiveSpiderClassifierReviewUnitTest extends CrawlTestBase {
         return ANY.classifyLink("GET", url(HOST + path), text, "").riskClass();
     }
 
+    private static RiskClass parsed(String html) {
+        FormModel form = HtmlPage.parse(html).getForms().get(0).form();
+        return ANY.classifyForm(
+                        form,
+                        url(HOST + form.getAction()),
+                        form.getSubmits().isEmpty() ? null : form.getSubmits().get(0))
+                .riskClass();
+    }
+
+    @Test
+    void aFormThatTakesATextAndTheWritersAddressIsAChange() {
+        // "Add" beside an e-mail field was read as a form that changes the account's address:
+        // the comment form, the one that stores what a visitor writes, was never sent.
+        assertThat(
+                parsed(
+                        "<form method=post action=/posts/7/comments><input name=author>"
+                                + "<input type=email name=email>"
+                                + "<textarea name=comment></textarea>"
+                                + "<button>Add comment</button></form>"),
+                is(RiskClass.CHANGE));
+        assertThat(
+                parsed(
+                        "<form method=post action=/products/3/reviews><input name=name>"
+                                + "<input name=email><select name=rating><option>5</select>"
+                                + "<textarea name=review></textarea>"
+                                + "<input type=submit value=\"Add review\"></form>"),
+                is(RiskClass.CHANGE));
+        // A contact form whose hidden field names what it makes.
+        assertThat(
+                parsed(
+                        "<form method=post action=/contact>"
+                                + "<input type=hidden name=form_id value=new_message>"
+                                + "<input name=name><input name=email>"
+                                + "<textarea name=message></textarea>"
+                                + "<input type=submit value=Send></form>"),
+                is(RiskClass.CHANGE));
+    }
+
+    @Test
+    void aFormForTheAccountsOwnAddressIsStillNeverSent() {
+        // No text beside the address.
+        assertThat(
+                parsed(
+                        "<form method=post action=/account><input type=email name=email>"
+                                + "<button>Update</button></form>"),
+                is(RiskClass.CHANGE_CREDENTIALS));
+        // The form speaks of e-mail itself: in its address, or on its button.
+        assertThat(
+                parsed(
+                        "<form method=post action=/account/email><input type=email name=email>"
+                                + "<textarea name=reason></textarea>"
+                                + "<button>Change</button></form>"),
+                is(RiskClass.CHANGE_CREDENTIALS));
+        assertThat(
+                parsed(
+                        "<form method=post action=/profile><input name=email>"
+                                + "<textarea name=bio></textarea>"
+                                + "<button>Update email</button></form>"),
+                is(RiskClass.CHANGE_CREDENTIALS));
+        // It shows the address the account has.
+        assertThat(
+                parsed(
+                        "<form method=post action=/profile>"
+                                + "<input type=email name=email value=\"ada@site.test\">"
+                                + "<textarea name=bio></textarea>"
+                                + "<button>Update profile</button></form>"),
+                is(RiskClass.CHANGE_CREDENTIALS));
+        // A password beside it.
+        assertThat(
+                parsed(
+                        "<form method=post action=/profile><input name=email>"
+                                + "<input type=password name=current_password>"
+                                + "<textarea name=bio></textarea>"
+                                + "<button>Update</button></form>"),
+                is(RiskClass.CHANGE_CREDENTIALS));
+    }
+
     @Test
     void aCartFormThatPaysIsAPayment() {
         // A remove checkbox next to "Pay now": the cart exemption is for removing a line only.
