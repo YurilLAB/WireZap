@@ -100,6 +100,12 @@ final class JsExtractor {
         Set<String> seen = new LinkedHashSet<>();
         int n = js.length();
         int i = 0;
+        // The last character that is not blank or in a comment, and the word it ends if it is
+        // part of one: they tell a regular expression from a division.
+        char last = 0;
+        int lastAt = -1;
+        int wordStart = -1;
+        int wordEnd = -2;
         while (i < n) {
             char c = js.charAt(i);
             if (c == '/' && i + 1 < n && js.charAt(i + 1) == '/') {
@@ -118,9 +124,33 @@ final class JsExtractor {
                 continue;
             }
             if (c != '\'' && c != '"' && c != '`') {
+                if (c == '/' && regexMayStart(js, last, lastAt, wordStart, wordEnd)) {
+                    // A regular expression is skipped whole: /["'&<>]/ would open a string that
+                    // never closes, and \/\// would read as a comment to the end of the line,
+                    // which in a minified script is the rest of the file.
+                    int end = regexEnd(js, i);
+                    if (end > 0) {
+                        i = end;
+                        last = ')';
+                        lastAt = end - 1;
+                        continue;
+                    }
+                }
+                if (!Character.isWhitespace(c)) {
+                    if (Character.isJavaIdentifierPart(c)) {
+                        if (wordEnd != i - 1) {
+                            wordStart = i;
+                        }
+                        wordEnd = i;
+                    }
+                    last = c;
+                    lastAt = i;
+                }
                 i++;
                 continue;
             }
+            last = c;
+            lastAt = i;
             int startOfContent = i + 1;
             int j = startOfContent;
             boolean closed = false;
@@ -161,6 +191,120 @@ final class JsExtractor {
         return longLiterals;
     }
 
+    /** Words a regular expression may follow; after any other word a slash divides. */
+    private static final Set<String> BEFORE_REGEX =
+            Set.of(
+                    "return",
+                    "typeof",
+                    "case",
+                    "in",
+                    "of",
+                    "delete",
+                    "void",
+                    "throw",
+                    "new",
+                    "else",
+                    "do",
+                    "instanceof",
+                    "yield",
+                    "await");
+
+    /** The longest regular expression literal skipped; a longer run is read as before. */
+    private static final int MAX_REGEX = 4096;
+
+    /**
+     * Whether a slash here can open a regular expression: at the start, after an opening bracket, a
+     * separator, an assignment, a logical operator or an arrow, or after a keyword such as {@code
+     * return}. After a name, a number, a closing parenthesis, a string or an arithmetic operator it
+     * divides: reading a division as an expression would skip the text up to the next slash, and
+     * the strings in it.
+     */
+    private static boolean regexMayStart(
+            String js, char last, int lastAt, int wordStart, int wordEnd) {
+        if (last == 0 || "(,=:[!&|?{};".indexOf(last) >= 0) {
+            return true;
+        }
+        if (last == '>') {
+            return lastAt > 0 && js.charAt(lastAt - 1) == '=';
+        }
+        return Character.isJavaIdentifierPart(last)
+                && wordStart >= 0
+                && wordEnd >= wordStart
+                && BEFORE_REGEX.contains(js.substring(wordStart, wordEnd + 1));
+    }
+
+    /**
+     * The index after the regular expression literal that opens at {@code start} and its flags, or
+     * -1 if none closes on the line (the slash divides after all).
+     */
+    private static int regexEnd(String js, int start) {
+        int n = Math.min(js.length(), start + MAX_REGEX);
+        boolean inClass = false;
+        int j = start + 1;
+        while (j < n) {
+            char d = js.charAt(j);
+            if (d == '\\') {
+                j += 2;
+                continue;
+            }
+            if (d == '\n' || d == '\r') {
+                return -1;
+            }
+            if (inClass) {
+                inClass = d != ']';
+            } else if (d == '[') {
+                inClass = true;
+            } else if (d == '/') {
+                j++;
+                while (j < js.length() && Character.isLetter(js.charAt(j))) {
+                    j++;
+                }
+                return j;
+            }
+            j++;
+        }
+        return -1;
+    }
+
+    /**
+     * A template literal with its substitutions filled: {@code `/api/users/${id}/orders`} is {@code
+     * /api/users/1/orders}, and {@code `${API}/users`} is {@code /users} (a substitution the
+     * address starts with is the base the script keeps).
+     *
+     * @return the filled text, or {@code null} if a substitution does not close.
+     */
+    static String fillTemplate(String template) {
+        StringBuilder out = new StringBuilder(template.length());
+        int n = template.length();
+        int i = 0;
+        while (i < n) {
+            if (!template.startsWith("${", i)) {
+                out.append(template.charAt(i++));
+                continue;
+            }
+            int depth = 0;
+            int j = i + 1;
+            while (j < n) {
+                char c = template.charAt(j);
+                if (c == '{') {
+                    depth++;
+                } else if (c == '}' && --depth == 0) {
+                    break;
+                }
+                j++;
+            }
+            if (j >= n) {
+                return null;
+            }
+            i = j + 1;
+            if (out.length() == 0 && i < n && template.charAt(i) == '/') {
+                continue;
+            }
+            out.append('1');
+        }
+        return out.toString();
+    }
+
     private static void literal(
             CanonicalUrl base,
             String value,
@@ -173,7 +317,19 @@ final class JsExtractor {
             DiscoverySource.Sink sink,
             Set<String> seen) {
         if (template && value.contains("${")) {
-            return;
+            // An address the script completes with its own values: fetch(`/api/users/${id}`).
+            // It was dropped. Where a call asks for it, it is read with each value filled in:
+            // the route exists whatever the value, and a parameter in a path is attack surface.
+            String filled = fillTemplate(value);
+            if (filled == null
+                    || prefix
+                    || !PATHLIKE.matcher(filled).matches()
+                    || filled.startsWith("//")
+                    || !(CALL_CONTEXT.matcher(context).find()
+                            || XHR_CONTEXT.matcher(context).find())) {
+                return;
+            }
+            value = filled;
         }
         if (prefix) {
             if (PATHLIKE.matcher(value).matches() && !value.startsWith("//") && seen.add(value)) {

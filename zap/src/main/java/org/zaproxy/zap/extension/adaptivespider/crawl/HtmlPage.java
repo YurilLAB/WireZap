@@ -22,10 +22,12 @@ package org.zaproxy.zap.extension.adaptivespider.crawl;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import net.htmlparser.jericho.Attribute;
 import net.htmlparser.jericho.Element;
 import net.htmlparser.jericho.HTMLElementName;
@@ -76,6 +78,11 @@ public final class HtmlPage {
         // owner): a cart's "Check out" or "Delete" button outside the <form> element.
         Map<String, Element> formsById = new HashMap<>();
         Map<String, List<Element>> namedControls = new HashMap<>();
+        // A form whose end tag is missing: the parser ends it at its start tag, a browser at
+        // the end of the document. Its controls are those that follow it, up to the next form.
+        Map<Element, List<Element>> unclosed = new HashMap<>();
+        Set<Element> inUnclosed = new HashSet<>();
+        Element open = null;
         for (Element e : elements) {
             String name = e.getName().toLowerCase(Locale.ROOT);
             if (HTMLElementName.FORM.equals(name)) {
@@ -83,8 +90,18 @@ public final class HtmlPage {
                 if (!id.isEmpty()) {
                     formsById.putIfAbsent(id, e);
                 }
-            } else if (isControl(name) && e.getAttributeValue("form") != null) {
-                namedControls.computeIfAbsent(attr(e, "form"), k -> new ArrayList<>()).add(e);
+                open = e.getEndTag() == null ? e : null;
+                if (open != null) {
+                    unclosed.put(open, new ArrayList<>());
+                }
+            } else if (isControl(name)) {
+                if (e.getAttributeValue("form") != null) {
+                    namedControls.computeIfAbsent(attr(e, "form"), k -> new ArrayList<>()).add(e);
+                }
+                if (open != null && !insideForm(e)) {
+                    unclosed.get(open).add(e);
+                    inUnclosed.add(e);
+                }
             }
         }
         for (Element e : elements) {
@@ -106,13 +123,16 @@ public final class HtmlPage {
                     }
                     break;
                 case HTMLElementName.FORM:
-                    page.forms.add(new PageForm(form(e, formsById, namedControls), tagPath(e)));
+                    page.forms.add(
+                            new PageForm(
+                                    form(e, formsById, namedControls, unclosed.get(e)),
+                                    tagPath(e)));
                     break;
                 case HTMLElementName.INPUT:
                 case HTMLElementName.BUTTON:
                 case HTMLElementName.SELECT:
                 case HTMLElementName.TEXTAREA:
-                    if (!insideForm(e)) {
+                    if (!insideForm(e) && !inUnclosed.contains(e)) {
                         page.controls.add(
                                 new Control(
                                         name,
@@ -213,11 +233,18 @@ public final class HtmlPage {
     private static List<Element> controlsOf(
             Element formElement,
             Map<String, Element> formsById,
-            Map<String, List<Element>> namedControls) {
+            Map<String, List<Element>> namedControls,
+            List<Element> following) {
         String id = attr(formElement, "id");
         boolean named = !id.isEmpty() && formsById.get(id) == formElement;
         List<Element> out = new ArrayList<>();
-        for (Element e : formElement.getAllElements()) {
+        // The controls nested in the form and, for a form without an end tag, those that follow
+        // what the parser took as its end.
+        List<Element> nested = new ArrayList<>(formElement.getAllElements());
+        if (following != null) {
+            nested.addAll(following);
+        }
+        for (Element e : nested) {
             if (!isControl(e.getName().toLowerCase(Locale.ROOT))) {
                 continue;
             }
@@ -228,7 +255,7 @@ public final class HtmlPage {
         if (named) {
             boolean outside = false;
             for (Element e : namedControls.getOrDefault(id, List.of())) {
-                if (!formElement.encloses(e)) {
+                if (!formElement.encloses(e) && (following == null || !following.contains(e))) {
                     out.add(e);
                     outside = true;
                 }
@@ -243,10 +270,11 @@ public final class HtmlPage {
     private static FormModel form(
             Element formElement,
             Map<String, Element> formsById,
-            Map<String, List<Element>> namedControls) {
+            Map<String, List<Element>> namedControls,
+            List<Element> following) {
         List<FormModel.Field> fields = new ArrayList<>();
         List<FormModel.Submit> submits = new ArrayList<>();
-        for (Element e : controlsOf(formElement, formsById, namedControls)) {
+        for (Element e : controlsOf(formElement, formsById, namedControls, following)) {
             String name = e.getName().toLowerCase(Locale.ROOT);
             if (HTMLElementName.INPUT.equals(name)) {
                 String type = attr(e, "type").toLowerCase(Locale.ROOT);

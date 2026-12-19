@@ -436,9 +436,14 @@ public final class FormFiller {
         int min =
                 Math.min(
                         PatternGenerator.MAX_LENGTH, Math.max(0, integer(attr(f, "minlength"), 0)));
-        int max = Math.max(0, integer(attr(f, "maxlength"), Integer.MAX_VALUE));
+        // As a browser reads it: a maxlength that is not a number of characters (-1, a common
+        // way to write "no limit") is no limit. It emptied the value.
+        int max = integer(attr(f, "maxlength"), Integer.MAX_VALUE);
+        if (max < 0) {
+            max = Integer.MAX_VALUE;
+        }
         String pattern = attr(f, "pattern");
-        if (pattern.length() > MAX_PATTERN) {
+        if (pattern.length() > MAX_PATTERN || repetitionCost(pattern) > MAX_REPETITION) {
             pattern = "";
         }
         Pattern p = null;
@@ -473,6 +478,85 @@ public final class FormFiller {
 
     private static final int MAX_PATTERN = 1024;
     private static final int MAX_MATCH_STEPS = 100_000;
+
+    /** The most times a pattern may ask for something nested to be repeated (see below). */
+    static final long MAX_REPETITION = 100_000;
+
+    /**
+     * How many times a pattern can make the matcher repeat something that reads no character: the
+     * largest product of the counts of nested repetitions, {@code ((x{20}){30}){40}} is 24,000. The
+     * step budget of {@link #matches} counts characters read; a repetition of nothing, {@code
+     * (?:(?:(?:){50000}){50000}){50000}}, reads none and would never end.
+     */
+    static long repetitionCost(String pattern) {
+        long worst = 1;
+        java.util.ArrayDeque<Long> outer = new java.util.ArrayDeque<>();
+        // The largest cost inside the group being read, and the cost of the last atom.
+        long inner = 1;
+        long last = 1;
+        int n = pattern.length();
+        int i = 0;
+        while (i < n) {
+            char c = pattern.charAt(i);
+            if (c == '\\') {
+                if (i + 1 < n && pattern.charAt(i + 1) == 'Q') {
+                    int end = pattern.indexOf("\\E", i + 2);
+                    i = end < 0 ? n : end + 2;
+                } else {
+                    i += 2;
+                }
+                last = 1;
+            } else if (c == '[') {
+                // A class: to its closing bracket, over escapes and nested classes.
+                int depth = 0;
+                while (i < n) {
+                    char k = pattern.charAt(i);
+                    if (k == '\\') {
+                        i++;
+                    } else if (k == '[') {
+                        depth++;
+                    } else if (k == ']' && --depth <= 0) {
+                        break;
+                    }
+                    i++;
+                }
+                i++;
+                last = 1;
+            } else if (c == '(') {
+                outer.push(inner);
+                inner = 1;
+                last = 1;
+                i++;
+            } else if (c == ')') {
+                last = inner;
+                inner = Math.max(outer.isEmpty() ? 1 : outer.pop(), last);
+                i++;
+            } else if (c == '{') {
+                int j = i + 1;
+                long count = 0;
+                while (j < n && Character.isDigit(pattern.charAt(j))) {
+                    count = Math.min(MAX_REPETITION + 1, count * 10 + (pattern.charAt(j) - '0'));
+                    j++;
+                }
+                if (j > i + 1 && j < n && (pattern.charAt(j) == '}' || pattern.charAt(j) == ',')) {
+                    last = Math.min(MAX_REPETITION + 1, last * Math.max(1, count));
+                    inner = Math.max(inner, last);
+                    worst = Math.max(worst, last);
+                    int end = pattern.indexOf('}', j);
+                    i = end < 0 ? n : end + 1;
+                } else {
+                    last = 1;
+                    i++;
+                }
+            } else {
+                if (c != '?' && c != '*' && c != '+') {
+                    last = 1;
+                }
+                i++;
+            }
+        }
+        return worst;
+    }
 
     /**
      * Matches a page-supplied pattern against a short value, with a step budget: a pattern that

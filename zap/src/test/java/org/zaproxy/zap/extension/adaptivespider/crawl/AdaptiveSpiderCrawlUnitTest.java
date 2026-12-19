@@ -1573,7 +1573,10 @@ class AdaptiveSpiderCrawlUnitTest extends CrawlTestBase {
         assertThat(site.count("GET http://site.test/app.js.map"), is(0L));
         // The source map is fetched (in scope) and recorded as found by the js source.
         assertThat(site.count("GET http://site.test/static/app.js.map"), is(1L));
-        assertThat(site.count("GET http://site.test/api/user/"), is(0L));
+        // An address the script completes is asked for with its value filled in, once, and never
+        // as it is written.
+        assertThat(site.count("GET http://site.test/api/user/1"), is(1L));
+        assertThat(site.count("GET http://site.test/api/user/"), is(1L));
         List<String> notes =
                 nodes(c, "guest").stream()
                         .filter(n -> !n.verified())

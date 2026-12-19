@@ -1,0 +1,347 @@
+/*
+ * Zed Attack Proxy (ZAP) and its related class files.
+ *
+ * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ *
+ * Copyright 2026 The ZAP Development Team
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.zaproxy.zap.extension.adaptivespider.crawl;
+
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.lessThanOrEqualTo;
+import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.links;
+import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.page;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.Test;
+
+/**
+ * What a page is read as (review of 19 December 2026): a regular expression in a script does not
+ * hide the calls after it, an address a script completes is read, an address is escaped as a
+ * browser escapes it, a form that is never closed keeps its fields, and a pattern cannot hold the
+ * crawl.
+ */
+class AdaptiveSpiderParserReviewUnitTest extends CrawlTestBase {
+
+    private final Canonicalizer canon = new Canonicalizer();
+
+    private List<String> endpoints(String js) throws Exception {
+        List<String> found = new ArrayList<>();
+        JsExtractor.extract(
+                canon.canonicalize("http://site.test/app.js"),
+                js,
+                new DiscoverySource.Sink() {
+                    @Override
+                    public void link(
+                            CanonicalUrl base,
+                            String reference,
+                            String source,
+                            String text,
+                            String labels) {
+                        found.add("GET " + reference);
+                    }
+
+                    @Override
+                    public void form(CanonicalUrl base, FormModel form, String source) {}
+
+                    @Override
+                    public void note(
+                            CanonicalUrl base,
+                            String reference,
+                            String method,
+                            String source,
+                            String reason) {
+                        found.add("NOTE " + method + " " + reference);
+                    }
+                });
+        return found;
+    }
+
+    private static FormModel.Field field(String... attrs) {
+        Map<String, String> as = new HashMap<>();
+        for (int i = 0; i + 1 < attrs.length; i += 2) {
+            as.put(attrs[i], attrs[i + 1]);
+        }
+        return new FormModel.Field("input", "text", "f", "", false, false, as, List.of());
+    }
+
+    private static String describe(HtmlPage page) {
+        return page.getForms().stream()
+                .map(
+                        f ->
+                                f.form().getAction()
+                                        + " "
+                                        + f.form().getFields().stream()
+                                                .map(FormModel.Field::name)
+                                                .collect(Collectors.joining(","))
+                                        + " submits="
+                                        + f.form().getSubmits().size())
+                .collect(Collectors.joining(" | "));
+    }
+
+    // ---------------------------------------------------------------- scripts
+
+    @Test
+    void aRegularExpressionWithAQuoteDoesNotHideTheCallsAfterIt() throws Exception {
+        // The quote in the class opened a string that swallowed the rest of the script.
+        assertThat(
+                endpoints("var esc=/[\"'&<>]/g;fetch(\"/api/x\");fetch('/api/y')"),
+                contains("GET /api/x", "GET /api/y"));
+        assertThat(
+                endpoints("function q(s){return /'/.test(s)}\nfetch('/api/z')"),
+                contains("GET /api/z"));
+        // After an arrow, and as a statement of its own after a block.
+        assertThat(
+                endpoints(
+                        "var bad=list.filter(s=>/[\"']/.test(s));if(a){b()}/'/.test(c)&&d();fetch('/api/w')"),
+                contains("GET /api/w"));
+    }
+
+    @Test
+    void aRegularExpressionWithEscapedSlashesIsNotAComment() throws Exception {
+        // \/\// read as a comment to the end of the line: in a minified script, the whole file.
+        assertThat(
+                endpoints("var abs=/^([a-z][a-z\\d+\\-.]*:)?\\/\\//i;fetch(\"/api/users\");"),
+                contains("GET /api/users"));
+        assertThat(
+                endpoints("if(/^https?:\\/\\//.test(u)){go()}axios.get('/api/items')"),
+                contains("GET /api/items"));
+    }
+
+    @Test
+    void aDivisionIsStillADivision() throws Exception {
+        // Control: a slash after a name, a number or a closing bracket divides, so what follows
+        // it on the line is read as before.
+        assertThat(
+                endpoints("var r=a/b/c;fetch('/api/a');var h=(w+1)/2;fetch(\"/api/b\");"),
+                contains("GET /api/a", "GET /api/b"));
+        assertThat(
+                endpoints("var half=total/2, url='/api/c'; fetch(url); x = y / z; fetch('/api/d')"),
+                hasItem("GET /api/d"));
+        // After an arithmetic operator too: read as an expression, the first slash would run to
+        // the one in the address and take its opening quote with it.
+        assertThat(
+                endpoints("var m=i++ / 2;fetch('/api/e');var k=n- -1 / j;"),
+                contains("GET /api/e"));
+        assertThat(
+                endpoints("var w=a<b / c;fetch(\"/api/f\");var v=d>e / f;"),
+                contains("GET /api/f"));
+        // And a comment is still a comment.
+        assertThat(endpoints("// fetch('/api/no')\nfetch('/api/yes')"), contains("GET /api/yes"));
+        assertThat(endpoints("/* fetch('/api/no') */fetch('/api/yes')"), contains("GET /api/yes"));
+    }
+
+    @Test
+    void anAddressAScriptCompletesIsReadWithItsValuesFilledIn() throws Exception {
+        assertThat(
+                endpoints("fetch(`/api/users/${id}/orders`)"), contains("GET /api/users/1/orders"));
+        // A base the script keeps in a name is the site the script came from.
+        assertThat(endpoints("axios.get(`${API}/users?page=${n}`)"), contains("GET /users?page=1"));
+        assertThat(
+                endpoints("xhr.open('DELETE', `/api/items/${item.id}`)"),
+                contains("NOTE DELETE /api/items/1"));
+        // Control: outside a call it is any text, and is not reported.
+        assertThat(endpoints("const label = `/total/${a}/${b}`;"), is(empty()));
+        // Control: one that names another site is not made an address of this one.
+        assertThat(endpoints("fetch(`//${cdn}/lib.js`)"), is(empty()));
+    }
+
+    @Test
+    void fillsTheSubstitutionsOfATemplate() {
+        assertThat(JsExtractor.fillTemplate("/a/${b}/c"), is("/a/1/c"));
+        assertThat(JsExtractor.fillTemplate("${base}/a"), is("/a"));
+        assertThat(JsExtractor.fillTemplate("/a/${x ? {y: 1}.y : 2}/c"), is("/a/1/c"));
+        assertThat(JsExtractor.fillTemplate("/plain"), is("/plain"));
+        assertThat(JsExtractor.fillTemplate("/a/${never"), is(nullValue()));
+    }
+
+    @Test
+    void aRouteBehindARegularExpressionIsCrawled() {
+        // The whole way: the script of a page holds an expression, then the call for its data.
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<script>var q=/[\"']/;"
+                                                        + "fetch(`/api/orders/${id}`);"
+                                                        + "fetch('/api/list');</script>"))
+                        .route("site.test/api/list", r -> page("List", links()))
+                        .route("site.test/api/orders/1", r -> page("Order", links()));
+        Crawler c = crawl(site, HOST + "/", config());
+        assertThat(
+                c.getRequestLog().toString(), site.count("GET http://site.test/api/list"), is(1L));
+        assertThat(
+                c.getRequestLog().toString(),
+                site.count("GET http://site.test/api/orders/1"),
+                is(1L));
+    }
+
+    // ---------------------------------------------------------------- addresses
+
+    @Test
+    void anAddressABrowserWouldEscapeIsNotEscapedTwice() throws Exception {
+        // The brackets made the whole address be escaped again: q=a%20b became q=a%2520b, a
+        // different value, and the page it named was never asked for.
+        CanonicalUrl base = canon.canonicalize("http://site.test/dir/page");
+        assertThat(
+                canon.resolve(base, "/p?filter[status]=open&q=a%20b").getRequestUrl(),
+                is("http://site.test/p?filter%5Bstatus%5D=open&q=a%20b"));
+        assertThat(
+                canon.resolve(base, "/a b/c%2Fd?x=1").getRequestUrl(),
+                is("http://site.test/a%20b/c%2Fd?x=1"));
+        // A percent sign that escapes nothing is a percent sign.
+        assertThat(
+                canon.resolve(base, "/p?off=100%&n=[1]").getRequestUrl(),
+                is("http://site.test/p?off=100%25&n=%5B1%5D"));
+        // Control: an address that needs no escaping is as it was.
+        assertThat(
+                canon.resolve(base, "/ok?x=%20y").getRequestUrl(),
+                is("http://site.test/ok?x=%20y"));
+    }
+
+    @Test
+    void escapesWhatABrowserEscapes() {
+        assertThat(Canonicalizer.escapedAsABrowserDoes("/a b"), is("/a%20b"));
+        assertThat(Canonicalizer.escapedAsABrowserDoes("/a%20b"), is("/a%20b"));
+        assertThat(Canonicalizer.escapedAsABrowserDoes("/a%zz"), is("/a%25zz"));
+        assertThat(Canonicalizer.escapedAsABrowserDoes("/caf\u00e9"), is("/caf%C3%A9"));
+        assertThat(
+                Canonicalizer.escapedAsABrowserDoes("http://[::1]:8080/a[1]"),
+                is("http://[::1]:8080/a%5B1%5D"));
+    }
+
+    // ---------------------------------------------------------------- forms
+
+    @Test
+    void aFormThatIsNeverClosedKeepsItsFields() {
+        // Common in hand-written and generated pages; a browser closes it at the end of the
+        // page. Before, the form was read with no field and no button.
+        HtmlPage page =
+                HtmlPage.parse(
+                        "<form method=post action=/save><input name=title>"
+                                + "<textarea name=body></textarea>"
+                                + "<input type=submit value=Save>");
+        assertThat(describe(page), is("/save title,body submits=1"));
+        assertThat(page.getControls(), is(empty()));
+    }
+
+    @Test
+    void anUnclosedFormEndsWhereTheNextFormStarts() {
+        // Control: a form inside an unclosed one keeps its own fields, and takes none of the
+        // outer form's.
+        HtmlPage page =
+                HtmlPage.parse(
+                        "<p><form method=post action=/one><input name=a>"
+                                + "<form method=post action=/two><input name=b>"
+                                + "<button>Go</button></form><input name=c>");
+        assertThat(describe(page), is("/one a submits=0 | /two b submits=1"));
+    }
+
+    @Test
+    void aClosedFormIsReadAsBefore() {
+        // Control: a control after a closed form is not the form's.
+        HtmlPage page = HtmlPage.parse("<form action=/s><input name=q></form><input name=loose>");
+        assertThat(describe(page), is("/s q submits=0"));
+        assertThat(page.getControls().size(), is(1));
+    }
+
+    @Test
+    void anUnclosedFormIsFilledAndSentWithItsFields() {
+        FixtureSite site =
+                new FixtureSite()
+                        .route(
+                                "site.test/",
+                                r ->
+                                        page(
+                                                "Home",
+                                                "<form method=post action=/note>"
+                                                        + "<input name=title>"
+                                                        + "<input type=hidden name=kind value=memo>"
+                                                        + "<input type=submit value=Save>"))
+                        .route("site.test/note", r -> page("Saved", links()));
+        Crawler c = crawl(site, HOST + "/", config());
+        List<String> bodies =
+                site.requests().stream()
+                        .filter(r -> r.method.equals("POST") && r.path.equals("/note"))
+                        .map(r -> r.body)
+                        .collect(Collectors.toList());
+        assertThat(c.getRequestLog().toString(), bodies.size(), is(1));
+        assertThat(bodies.get(0), matchesPattern("title=[^&]+&kind=memo"));
+    }
+
+    // ---------------------------------------------------------------- patterns
+
+    @Test
+    void aPatternThatRepeatsWithoutEndIsNotBuilt() {
+        // Three counted groups, each inside the last, around nothing: the value is built in
+        // 50000^3 steps and never grows, so no length limit stops it. It held the crawl for as
+        // long as the page liked.
+        FormModel.Field f = field("pattern", "(?:(?:(?:){50000}){50000}){50000}x");
+        String value =
+                assertTimeoutPreemptively(
+                        Duration.ofSeconds(10), () -> FormFiller.constrain(f, "hello"));
+        assertThat(value, is("hello"));
+        assertThat(
+                FormFiller.repetitionCost("(?:(?:(?:){50000}){50000}){50000}x"),
+                greaterThan(100_000L));
+    }
+
+    @Test
+    void countsTheRepetitionsAPatternAsksFor() {
+        assertThat(FormFiller.repetitionCost("\\d{4}-\\d{2}-\\d{2}"), lessThanOrEqualTo(100L));
+        assertThat(FormFiller.repetitionCost("[A-Z]{3}[0-9]{5,8}"), lessThanOrEqualTo(100L));
+        assertThat(FormFiller.repetitionCost("(ab){200}{600}"), greaterThan(100_000L));
+        // A count inside a class or after a backslash is text.
+        assertThat(FormFiller.repetitionCost("[{99999}]\\{99999}"), lessThanOrEqualTo(100L));
+        assertThat(FormFiller.repetitionCost(""), lessThanOrEqualTo(1L));
+    }
+
+    @Test
+    void anOrdinaryPatternIsStillHonoured() {
+        // Control: the guard does not cost a field its pattern.
+        assertThat(
+                FormFiller.constrain(field("pattern", "\\d{4}-\\d{2}-\\d{2}"), "hello"),
+                matchesPattern("\\d{4}-\\d{2}-\\d{2}"));
+        assertThat(
+                FormFiller.constrain(field("pattern", "[A-Z]{3}[0-9]{5}"), "hello"),
+                matchesPattern("[A-Z]{3}[0-9]{5}"));
+    }
+
+    @Test
+    void aMaxlengthThatIsNotALengthIsNoLimit() {
+        // maxlength="-1" is a common way to write "no limit", and a browser reads it so.
+        assertThat(FormFiller.constrain(field("maxlength", "-1"), "hello"), is("hello"));
+        assertThat(FormFiller.constrain(field("maxlength", "-5"), "hello"), is(not("")));
+        // Control: a real limit still cuts.
+        assertThat(FormFiller.constrain(field("maxlength", "3"), "hello"), is("hel"));
+    }
+}

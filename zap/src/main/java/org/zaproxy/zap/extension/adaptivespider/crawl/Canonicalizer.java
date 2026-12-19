@@ -379,19 +379,68 @@ public final class Canonicalizer {
     }
 
     private static URI toUri(CanonicalUrl base, String ref) throws URIException {
-        if (base == null) {
+        URI baseUri = base == null ? null : new URI(base.getRequestUrl(), true);
+        try {
+            return baseUri == null ? new URI(ref, true) : new URI(baseUri, ref, true);
+        } catch (URIException e) {
+            // A character a URL may not hold as it is (a space, [ ], { }, |, a letter outside
+            // ASCII). Read as a browser reads it: those are escaped and the escapes the reference
+            // already has are kept. Escaping the whole reference again turned q=a%20b into
+            // q=a%2520b whenever another parameter was written filter[status]=open.
+            String escaped = escapedAsABrowserDoes(ref);
             try {
-                return new URI(ref, true);
-            } catch (URIException e) {
-                return new URI(ref, false);
+                return baseUri == null ? new URI(escaped, true) : new URI(baseUri, escaped, true);
+            } catch (URIException again) {
+                return baseUri == null ? new URI(ref, false) : new URI(baseUri, ref, false);
             }
         }
-        URI baseUri = new URI(base.getRequestUrl(), true);
-        try {
-            return new URI(baseUri, ref, true);
-        } catch (URIException e) {
-            return new URI(baseUri, ref, false);
+    }
+
+    /**
+     * The reference with the characters a URL may not hold escaped, after its authority: blanks,
+     * controls, {@code " < > \ ^ ` { | } [ ]} and whatever is not ASCII (as UTF-8). An escape it
+     * already has is kept; a percent sign that starts none is escaped itself.
+     */
+    static String escapedAsABrowserDoes(String ref) {
+        int from = 0;
+        int scheme = ref.indexOf("://");
+        if (ref.startsWith("//")) {
+            from = 2;
+        } else if (scheme > 0 && ref.substring(0, scheme).matches("[A-Za-z][A-Za-z0-9+.-]*")) {
+            from = scheme + 3;
         }
+        if (from > 0) {
+            // The authority is left as it is: [::1] is a host.
+            while (from < ref.length() && "/?#".indexOf(ref.charAt(from)) < 0) {
+                from++;
+            }
+        }
+        StringBuilder out = new StringBuilder(ref.length() + 16);
+        out.append(ref, 0, from);
+        for (int i = from; i < ref.length(); ) {
+            int c = ref.codePointAt(i);
+            int width = Character.charCount(c);
+            if (c == '%') {
+                boolean escape =
+                        i + 2 < ref.length()
+                                && Character.digit(ref.charAt(i + 1), 16) >= 0
+                                && Character.digit(ref.charAt(i + 2), 16) >= 0;
+                out.append(escape ? "%" : "%25");
+            } else if (c <= ' ' || c >= 0x7f || "\"<>\\^`{|}[]".indexOf(c) >= 0) {
+                byte[] bytes =
+                        new String(Character.toChars(c))
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                for (byte b : bytes) {
+                    out.append('%')
+                            .append(Character.toUpperCase(Character.forDigit((b >> 4) & 0xf, 16)))
+                            .append(Character.toUpperCase(Character.forDigit(b & 0xf, 16)));
+                }
+            } else {
+                out.appendCodePoint(c);
+            }
+            i += width;
+        }
+        return out.toString();
     }
 
     /**
