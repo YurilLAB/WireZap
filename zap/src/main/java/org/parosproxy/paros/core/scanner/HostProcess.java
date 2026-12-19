@@ -227,6 +227,9 @@ public class HostProcess implements Runnable {
     /** WireZap: the verdicts on which parameter names are worth attacking, shared by the rules. */
     private final ParameterNameProbes parameterNameProbes = new ParameterNameProbes();
 
+    /** WireZap: the verdicts on which values the application cuts the tail of, shared likewise. */
+    private final CutTailProbes cutTailProbes = new CutTailProbes();
+
     /** The app rules that scanned the messages, in the order they ran. */
     private final List<Plugin> appPluginsRun = new ArrayList<>();
 
@@ -1456,6 +1459,16 @@ public class HostProcess implements Runnable {
      */
     ParameterNameProbes getParameterNameProbes() {
         return parameterNameProbes;
+    }
+
+    /**
+     * WireZap: gets the verdicts on which values the application drops the last character of,
+     * shared by the rules of this host scan.
+     *
+     * @return the probes, never {@code null}.
+     */
+    CutTailProbes getCutTailProbes() {
+        return cutTailProbes;
     }
 
     /**

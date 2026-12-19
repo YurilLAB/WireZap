@@ -46,6 +46,8 @@
 // ZAP: 2023/01/10 Use logger provided by base class.
 // WireZap: Say in an alert that the attack was in a parameter's name (VariantParameterNames)
 // and attack only the names a probe shows the application reads (ParameterNameProbes).
+// WireZap: Attack with one more character the values whose last one the application drops
+// (VariantCutTails, CutTailProbes), and say so in the alert.
 package org.parosproxy.paros.core.scanner;
 
 import java.util.ArrayList;
@@ -98,6 +100,8 @@ public abstract class AbstractAppParamPlugin extends AbstractAppPlugin {
                 List<NameValuePair> params = this.variant.getParamList();
                 if (variant instanceof VariantParameterNames names && names.isProbed()) {
                     params = namesWorthAttacking(names, params);
+                } else if (variant instanceof VariantCutTails tails) {
+                    params = valuesWithCutTails(tails, params);
                 }
                 this.scan(params);
             } catch (Exception e) {
@@ -257,6 +261,59 @@ public abstract class AbstractAppParamPlugin extends AbstractAppPlugin {
         return worth;
     }
 
+    /**
+     * WireZap: the parameters whose value's last character the application drops, as {@link
+     * CutTailProbes} shows. The answer the scan already has rules out nearly every parameter, so
+     * only the few it leaves are probed; the rules that scan the same message share the verdicts,
+     * and excluded parameters are not probed.
+     */
+    private List<NameValuePair> valuesWithCutTails(
+            VariantCutTails tails, List<NameValuePair> params) {
+        CutTailProbes probes = getParent().getCutTailProbes();
+        if (probes == null) {
+            return Collections.emptyList();
+        }
+        HttpMessage base = getBaseMsg();
+        List<NameValuePair> cut = null;
+        for (NameValuePair pair : params) {
+            if (isStop()) {
+                break;
+            }
+            if (!CutTailProbes.mayBeCut(pair.getValue(), base) || isToExclude(pair)) {
+                continue;
+            }
+            String key =
+                    "tail "
+                            + base.getRequestHeader().getMethod()
+                            + ' '
+                            + base.getRequestHeader().getURI()
+                            + '\n'
+                            + base.getRequestBody()
+                            + '\n'
+                            + pair.getType()
+                            + ' '
+                            + pair.getPosition()
+                            + ' '
+                            + pair.getName();
+            boolean attack =
+                    probes.isCut(
+                            key,
+                            value -> {
+                                HttpMessage probe = getNewMsg();
+                                tails.setWholeValue(probe, pair, value);
+                                sendAndReceive(probe, false);
+                                return probe;
+                            });
+            if (attack) {
+                if (cut == null) {
+                    cut = new ArrayList<>();
+                }
+                cut.add(pair);
+            }
+        }
+        return cut == null ? Collections.emptyList() : cut;
+    }
+
     /** WireZap: the original value of the parameter being attacked. */
     @Override
     String originalValue() {
@@ -280,12 +337,30 @@ public abstract class AbstractAppParamPlugin extends AbstractAppPlugin {
      */
     @Override
     void completeAlert(Alert alert) {
-        if (!(variant instanceof VariantParameterNames) || originalPair == null) {
+        if (originalPair == null) {
             return;
         }
-        String note =
-                Constant.messages.getString(
-                        "wirezap.ascan.paramNames.otherInfo", originalPair.getName());
+        VariantCutTails tails = variant instanceof VariantCutTails cut ? cut : null;
+        if (variant instanceof VariantParameterNames
+                || tails != null && tails.isName(originalPair)) {
+            addToOtherInfo(
+                    alert,
+                    Constant.messages.getString(
+                            "wirezap.ascan.paramNames.otherInfo", originalPair.getName()));
+        }
+        if (tails != null) {
+            // The attack the alert names arrived whole because the request carried one more
+            // character after it.
+            addToOtherInfo(
+                    alert,
+                    Constant.messages.getString(
+                            "wirezap.ascan.cutTails.otherInfo",
+                            originalPair.getName(),
+                            VariantCutTails.PAD));
+        }
+    }
+
+    private static void addToOtherInfo(Alert alert, String note) {
         String otherInfo = alert.getOtherInfo();
         alert.setOtherInfo(
                 otherInfo == null || otherInfo.isEmpty() ? note : otherInfo + "\n\n" + note);
@@ -375,7 +450,10 @@ public abstract class AbstractAppParamPlugin extends AbstractAppPlugin {
     @Override
     protected AlertBuilder newAlert() {
         AlertBuilder builder = super.newAlert();
-        if (variant != null) {
+        if (variant instanceof VariantCutTails tails) {
+            // WireZap: where the parameter is (the query, a header), as for any other attack.
+            builder.setInputVector(tails.getShortName(originalPair));
+        } else if (variant != null) {
             builder.setInputVector(variant.getShortName());
         }
         if (originalPair != null) {

@@ -29,6 +29,7 @@ import org.parosproxy.paros.core.scanner.ScannerParam;
 import org.parosproxy.paros.core.scanner.Variant;
 import org.parosproxy.paros.core.scanner.VariantCookie;
 import org.parosproxy.paros.core.scanner.VariantCustom;
+import org.parosproxy.paros.core.scanner.VariantCutTails;
 import org.parosproxy.paros.core.scanner.VariantDdnPath;
 import org.parosproxy.paros.core.scanner.VariantDirectWebRemotingQuery;
 import org.parosproxy.paros.core.scanner.VariantFormQuery;
@@ -127,6 +128,7 @@ public class VariantFactory {
                             queryNames, formNames, namesMode == VariantParameterNames.Mode.PROBE));
         }
 
+        boolean headers = false;
         if ((targets & ScannerParam.TARGET_HTTPHEADERS) != 0) {
             boolean addVariant = scanOptions.isScanHeadersAllRequests();
             if (!addVariant) {
@@ -140,6 +142,7 @@ public class VariantFactory {
 
             if (addVariant) {
                 listVariant.add(new VariantHeader());
+                headers = true;
             }
         }
 
@@ -147,8 +150,34 @@ public class VariantFactory {
             listVariant.add(new VariantURLPath());
         }
 
-        if ((targets & ScannerParam.TARGET_COOKIE) != 0) {
+        boolean cookies = (targets & ScannerParam.TARGET_COOKIE) != 0;
+        if (cookies) {
             listVariant.add(new VariantCookie(scanOptions.isEncodeCookieValues()));
+        }
+
+        // WireZap: then the same query, form, header and cookie values once more, for those whose
+        // last character the application drops (a rule is offered only the ones a probe shows).
+        if (VariantCutTails.isEnabled(scanOptions.getConfig())) {
+            List<Variant> sources = new ArrayList<>(4);
+            if (queryNames) {
+                sources.add(new VariantURLQuery());
+            }
+            if (formNames) {
+                sources.add(new VariantFormQuery());
+            }
+            if ((queryNames || formNames) && namesMode != VariantParameterNames.Mode.OFF) {
+                // Its own probe finds the names read as data whose last character is dropped.
+                sources.add(new VariantParameterNames(queryNames, formNames, false));
+            }
+            if (headers) {
+                sources.add(new VariantHeader());
+            }
+            if (cookies) {
+                sources.add(new VariantCookie(scanOptions.isEncodeCookieValues()));
+            }
+            if (!sources.isEmpty()) {
+                listVariant.add(new VariantCutTails(sources));
+            }
         }
 
         // Now is time to initialize all the custom Variants

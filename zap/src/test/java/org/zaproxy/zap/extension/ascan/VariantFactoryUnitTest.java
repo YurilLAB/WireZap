@@ -49,6 +49,7 @@ import org.parosproxy.paros.core.scanner.ScannerParam;
 import org.parosproxy.paros.core.scanner.Variant;
 import org.parosproxy.paros.core.scanner.VariantCookie;
 import org.parosproxy.paros.core.scanner.VariantCustom;
+import org.parosproxy.paros.core.scanner.VariantCutTails;
 import org.parosproxy.paros.core.scanner.VariantDdnPath;
 import org.parosproxy.paros.core.scanner.VariantDirectWebRemotingQuery;
 import org.parosproxy.paros.core.scanner.VariantFormQuery;
@@ -105,8 +106,9 @@ class VariantFactoryUnitTest extends WithConfigsTest {
         // When
         List<Variant> variants = factory.createVariants(scanOptions, message);
         // Then
-        // WireZap: the names of query and body parameters, probed first, after their values.
-        assertThat(variants.size(), is(equalTo(12)));
+        // WireZap: the names of query and body parameters, probed first, after their values,
+        // and then the values whose last character the application drops.
+        assertThat(variants.size(), is(equalTo(13)));
         assertThat(variants.get(0).getClass(), is(equalTo(VariantURLQuery.class)));
         assertThat(variants.get(1).getClass(), is(equalTo(VariantODataIdQuery.class)));
         assertThat(variants.get(2).getClass(), is(equalTo(VariantODataFilterQuery.class)));
@@ -118,7 +120,8 @@ class VariantFactoryUnitTest extends WithConfigsTest {
         assertThat(variants.get(8).getClass(), is(equalTo(VariantGWTQuery.class)));
         assertThat(variants.get(9).getClass(), is(equalTo(VariantDirectWebRemotingQuery.class)));
         assertThat(variants.get(10).getClass(), is(equalTo(VariantParameterNames.class)));
-        assertThat(variants.get(11).getClass(), is(equalTo(VariantPlainBody.class)));
+        assertThat(variants.get(11).getClass(), is(equalTo(VariantCutTails.class)));
+        assertThat(variants.get(12).getClass(), is(equalTo(VariantPlainBody.class)));
     }
 
     private static ScannerParam namesOptions(int targets, boolean names) {
@@ -187,7 +190,149 @@ class VariantFactoryUnitTest extends WithConfigsTest {
                                         VariantDdnPath.class,
                                         VariantFormQuery.class,
                                         VariantParameterNames.class,
-                                        VariantHeader.class))));
+                                        VariantHeader.class,
+                                        VariantCutTails.class))));
+    }
+
+    private static Session sessionWithParsers() {
+        Session session = mock(Session.class, withSettings().strictness(Strictness.LENIENT));
+        StandardParameterParser parser = new StandardParameterParser();
+        given(session.getUrlParamParser(any(String.class))).willReturn(parser);
+        given(session.getFormParamParser(any(String.class))).willReturn(parser);
+        given(session.getParameters(any(HttpMessage.class), any(HtmlParameter.Type.class)))
+                .willCallRealMethod();
+        return session;
+    }
+
+    private static ScannerParam tailsOptions(int targets, String mode) {
+        ScannerParam scanOptions = new ScannerParam();
+        ZapXmlConfiguration config = new ZapXmlConfiguration();
+        if (mode != null) {
+            config.setProperty(VariantCutTails.MODE_KEY, mode);
+        }
+        scanOptions.load(config);
+        scanOptions.setTargetParamsInjectable(targets);
+        scanOptions.setTargetParamsEnabledRPC(0);
+        return scanOptions;
+    }
+
+    private static HttpMessage formMessage() throws Exception {
+        HttpMessage message = new HttpMessage(new URI("https://shop.example/search?q=shoes", true));
+        message.getRequestHeader().setMethod("POST");
+        message.getRequestHeader().setHeader("Content-Type", "application/x-www-form-urlencoded");
+        message.getRequestHeader().setHeader("Referer", "https://shop.example/");
+        message.getRequestHeader().setHeader("Cookie", "theme=dark");
+        message.getRequestBody().setBody("color=red");
+        return message;
+    }
+
+    private static List<String> cutTailNames(List<Variant> variants, HttpMessage message) {
+        Variant tails =
+                variants.stream()
+                        .filter(VariantCutTails.class::isInstance)
+                        .findFirst()
+                        .orElseThrow();
+        tails.setMessage(message);
+        return tails.getParamList().stream().map(pair -> pair.getName()).toList();
+    }
+
+    @Test
+    void shouldOfferValuesWithCutTailsAfterEveryOtherBuiltInInjectionPoint() throws Exception {
+        // Given
+        Session session = sessionWithParsers();
+        given(model.getSession()).willReturn(session);
+        ScannerParam scanOptions =
+                tailsOptions(
+                        ScannerParam.TARGET_QUERYSTRING
+                                | ScannerParam.TARGET_POSTDATA
+                                | ScannerParam.TARGET_HTTPHEADERS
+                                | ScannerParam.TARGET_COOKIE,
+                        null);
+        HttpMessage message = formMessage();
+        // When
+        List<Variant> variants = factory.createVariants(scanOptions, message);
+        // Then
+        assertThat(classes(variants).get(variants.size() - 1), is(equalTo(VariantCutTails.class)));
+        assertThat(
+                variants.stream().filter(VariantCutTails.class::isInstance).count(),
+                is(equalTo(1L)));
+        List<String> names = cutTailNames(variants, message);
+        assertThat(names.contains("q"), is(true));
+        assertThat(names.contains("color"), is(true));
+        assertThat(names.contains("Referer"), is(true));
+        assertThat(names.contains("theme"), is(true));
+    }
+
+    @Test
+    void shouldOfferValuesWithCutTailsOnlyWhereValuesAreAttacked() throws Exception {
+        // Given
+        Session session = sessionWithParsers();
+        given(model.getSession()).willReturn(session);
+        HttpMessage message = formMessage();
+        // When
+        List<String> queryOnly =
+                cutTailNames(
+                        factory.createVariants(
+                                tailsOptions(ScannerParam.TARGET_QUERYSTRING, null), message),
+                        message);
+        List<String> cookieOnly =
+                cutTailNames(
+                        factory.createVariants(
+                                tailsOptions(ScannerParam.TARGET_COOKIE, null), message),
+                        message);
+        List<Variant> pathOnly =
+                factory.createVariants(tailsOptions(ScannerParam.TARGET_URLPATH, null), message);
+        // Then
+        // "q" as a value and, as scans attack names by default, once more as a name.
+        assertThat(queryOnly, is(equalTo(List.of("q", "q"))));
+        assertThat(cookieOnly, is(equalTo(List.of("theme"))));
+        assertThat(pathOnly.stream().anyMatch(VariantCutTails.class::isInstance), is(false));
+    }
+
+    @Test
+    void shouldNotOfferHeadersWithCutTailsForARequestWhoseHeadersAreNotScanned() throws Exception {
+        // Given: a request without parameters, and headers scanned only on requests with some.
+        Session session = sessionWithParsers();
+        given(model.getSession()).willReturn(session);
+        HttpMessage message = new HttpMessage(new URI("https://shop.example/about", true));
+        message.getRequestHeader().setHeader("Referer", "https://shop.example/");
+        ScannerParam scanOptions =
+                tailsOptions(
+                        ScannerParam.TARGET_QUERYSTRING | ScannerParam.TARGET_HTTPHEADERS, null);
+        scanOptions.setScanHeadersAllRequests(false);
+        // When
+        List<Variant> variants = factory.createVariants(scanOptions, message);
+        // Then
+        assertThat(variants.stream().anyMatch(VariantHeader.class::isInstance), is(false));
+        assertThat(cutTailNames(variants, message).contains("Referer"), is(false));
+    }
+
+    @Test
+    void shouldOfferNamesWithCutTailsOnlyWhereNamesAreAttacked() throws Exception {
+        // Given
+        Session session = sessionWithParsers();
+        given(model.getSession()).willReturn(session);
+        HttpMessage message = formMessage();
+        ScannerParam namesOff = tailsOptions(ScannerParam.TARGET_QUERYSTRING, null);
+        namesOff.getConfig().setProperty(VariantParameterNames.MODE_KEY, "off");
+        // When
+        List<String> withoutNames =
+                cutTailNames(factory.createVariants(namesOff, message), message);
+        // Then
+        assertThat(withoutNames, is(equalTo(List.of("q"))));
+    }
+
+    @Test
+    void shouldNotOfferValuesWithCutTailsWhenOff() throws Exception {
+        // When
+        List<Variant> variants =
+                factory.createVariants(
+                        tailsOptions(
+                                ScannerParam.TARGET_QUERYSTRING | ScannerParam.TARGET_POSTDATA,
+                                "off"),
+                        formMessage());
+        // Then
+        assertThat(variants.stream().anyMatch(VariantCutTails.class::isInstance), is(false));
     }
 
     @Test
@@ -253,7 +398,7 @@ class VariantFactoryUnitTest extends WithConfigsTest {
         List<Variant> variants = factory.createVariants(scanOptions, message);
 
         // Then
-        assertThat(variants.size(), is(equalTo(15)));
+        assertThat(variants.size(), is(equalTo(16)));
         assertThat(variants.get(0).getClass(), is(equalTo(VariantURLQuery.class)));
         assertThat(variants.get(1).getClass(), is(equalTo(VariantODataIdQuery.class)));
         assertThat(variants.get(2).getClass(), is(equalTo(VariantODataFilterQuery.class)));
@@ -267,8 +412,9 @@ class VariantFactoryUnitTest extends WithConfigsTest {
         assertThat(variants.get(10).getClass(), is(equalTo(VariantHeader.class)));
         assertThat(variants.get(11).getClass(), is(equalTo(VariantURLPath.class)));
         assertThat(variants.get(12).getClass(), is(equalTo(VariantCookie.class)));
-        assertThat(variants.get(13).getClass(), is(equalTo(VariantUserDefined.class)));
-        assertThat(variants.get(14).getClass(), is(equalTo(VariantPlainBody.class)));
+        assertThat(variants.get(13).getClass(), is(equalTo(VariantCutTails.class)));
+        assertThat(variants.get(14).getClass(), is(equalTo(VariantUserDefined.class)));
+        assertThat(variants.get(15).getClass(), is(equalTo(VariantPlainBody.class)));
     }
 
     @Test
@@ -282,7 +428,7 @@ class VariantFactoryUnitTest extends WithConfigsTest {
         // When
         List<Variant> variants = factory.createVariants(scanOptions, message);
         // Then
-        assertThat(variants.size(), is(equalTo(13)));
+        assertThat(variants.size(), is(equalTo(14)));
         assertThat(variants.get(0).getClass(), is(equalTo(VariantURLQuery.class)));
         assertThat(variants.get(1).getClass(), is(equalTo(VariantODataIdQuery.class)));
         assertThat(variants.get(2).getClass(), is(equalTo(VariantODataFilterQuery.class)));
@@ -294,8 +440,9 @@ class VariantFactoryUnitTest extends WithConfigsTest {
         assertThat(variants.get(8).getClass(), is(equalTo(VariantGWTQuery.class)));
         assertThat(variants.get(9).getClass(), is(equalTo(VariantDirectWebRemotingQuery.class)));
         assertThat(variants.get(10).getClass(), is(equalTo(VariantParameterNames.class)));
-        assertThat(variants.get(11).getClass(), is(equalTo(VariantPlainBody.class)));
-        assertThat(variants.get(12).getClass(), is(equalTo(TestVariant.class)));
+        assertThat(variants.get(11).getClass(), is(equalTo(VariantCutTails.class)));
+        assertThat(variants.get(12).getClass(), is(equalTo(VariantPlainBody.class)));
+        assertThat(variants.get(13).getClass(), is(equalTo(TestVariant.class)));
     }
 
     @Test
