@@ -1,9 +1,13 @@
 COPYRIGHT
 ---------
 
-Zed Attack Proxy (ZAP)
+WireZap, YurilLAB's fork of Zed Attack Proxy (ZAP)
 
-The software package is:
+WireZap's own files and changes are:
+
+    Copyright © 2026 The WireZap Development Team
+
+WireZap is based on Zed Attack Proxy (ZAP), which is:
 
     Copyright © 2010-2024 ZAP Development Team
 

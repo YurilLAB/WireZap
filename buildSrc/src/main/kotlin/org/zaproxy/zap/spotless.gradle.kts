@@ -4,7 +4,21 @@ plugins {
     com.diffplug.spotless
 }
 
+// Java files WireZap wrote carry its own notice; every other file keeps ZAP's, as the Apache License requires.
+val wirezapFiles = rootDir.resolve("gradle/spotless/wirezap-files.txt").readLines()
+    .map { it.trim() }
+    .filter { it.isNotEmpty() && !it.startsWith("#") }
+val missingWirezapFiles = wirezapFiles.filterNot { project.file(it).isFile }
+if (missingWirezapFiles.isNotEmpty()) {
+    throw GradleException("gradle/spotless/wirezap-files.txt lists files that do not exist: $missingWirezapFiles")
+}
+
 spotless {
+    format ("wirezapLicense", {
+        licenseHeaderFile(project.file("$rootDir/gradle/spotless/license-wirezap.java"), "package ")
+        target(project.fileTree(project.projectDir) { include(wirezapFiles) })
+    })
+
     format ("license", {
         licenseHeaderFile(project.file("$rootDir/gradle/spotless/license.java"), "package ")
 
@@ -114,6 +128,7 @@ spotless {
                 "src/main/java/org/zaproxy/zap/spider/URLResolver.java",
                 "src/main/java/org/zaproxy/zap/utils/SortedComboBoxModel.java"
             ))
+            exclude(wirezapFiles)
         })
     })
 

@@ -1,9 +1,9 @@
 /*
- * Zed Attack Proxy (ZAP) and its related class files.
+ * WireZap and its related class files.
  *
- * ZAP is an HTTP/HTTPS proxy for assessing web application security.
+ * WireZap is YurilLAB's fork of ZAP, an HTTP/HTTPS proxy for assessing web application security.
  *
- * Copyright 2026 The ZAP Development Team
+ * Copyright 2026 The WireZap Development Team
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
