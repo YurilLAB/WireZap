@@ -36,11 +36,14 @@ import static org.zaproxy.zap.extension.adaptivespider.crawl.FixtureSite.typed;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -63,6 +66,11 @@ class JsCallsUnitTest extends CrawlTestBase {
     }
 
     private JsCalls fake(String mode, String analysis, long timeoutMillis) throws IOException {
+        return fake(mode, analysis, timeoutMillis, JsCalls.MAX_ANSWER);
+    }
+
+    private JsCalls fake(String mode, String analysis, long timeoutMillis, int maxAnswer)
+            throws IOException {
         Path answer = dir.resolve("answer.json");
         Files.writeString(answer, "{\"id\":%ID%,\"analysis\":" + analysis + "}");
         String java =
@@ -77,9 +85,24 @@ class JsCallsUnitTest extends CrawlTestBase {
                                 mode,
                                 answer.toString(),
                                 dir.resolve("requests.log").toString()),
-                        timeoutMillis);
+                        timeoutMillis,
+                        maxAnswer);
         started.add(j);
         return j;
+    }
+
+    /** The stand-in programs of this test still running: their command names this test's folder. */
+    private long running() {
+        String mark = dir.toString();
+        return ProcessHandle.current()
+                .descendants()
+                .filter(ProcessHandle::isAlive)
+                .filter(p -> p.info().commandLine().orElse("").contains(mark))
+                .count();
+    }
+
+    private static long millisSince(long t0) {
+        return (System.nanoTime() - t0) / 1_000_000;
     }
 
     private List<String> requestsSent() throws IOException {
@@ -194,6 +217,73 @@ class JsCallsUnitTest extends CrawlTestBase {
         assertThat(silent.isDisabled(), is(false));
         JsCalls garbage = fake("garbage", ANALYSIS, 30_000);
         assertThat(garbage.analyse("fetch('/a');", List.of()), is(nullValue()));
+    }
+
+    @Test
+    void aProgramThatDoesNotReadIsGivenUpWithinTheTimeLimit() throws Exception {
+        // A script far larger than a pipe holds: writing it would block on a program that does
+        // not read, so the limit has to cover the writing too.
+        JsCalls j = fake("deaf", ANALYSIS, 1500);
+        String script = "fetch('/a');".repeat(200_000);
+        long t0 = System.nanoTime();
+        assertThat(j.analyse(script, List.of()), is(nullValue()));
+        assertThat(millisSince(t0), lessThan(15_000L));
+        assertThat(running(), is(0L));
+        assertThat(j.isDisabled(), is(false));
+    }
+
+    @Test
+    void anAnswerThatNeverEndsIsNotReadPastItsLimit() throws Exception {
+        // A minute to answer, a mebibyte to answer in: the length ends it, long before the time.
+        JsCalls j = fake("flood", ANALYSIS, 60_000, 1024 * 1024);
+        long t0 = System.nanoTime();
+        assertThat(j.analyse("fetch('/a');", List.of()), is(nullValue()));
+        assertThat(millisSince(t0), lessThan(30_000L));
+        assertThat(running(), is(0L));
+    }
+
+    @Test
+    void anAnswerCutShortFailsAndThreeInARowGiveTheProgramUp() throws Exception {
+        JsCalls j = fake("partial", ANALYSIS, 30_000);
+        for (int i = 0; i < JsCalls.MAX_FAILURES; i++) {
+            assertThat(j.analyse("fetch('/a');", List.of()), is(nullValue()));
+        }
+        assertThat(j.isDisabled(), is(true));
+        assertThat(running(), is(0L));
+    }
+
+    @Test
+    void aProgramThatStopsIsStartedAgainForTheNextScript() throws Exception {
+        // It answers one script, then stops: each time it is started again and answers, so the
+        // failures never run three in a row.
+        JsCalls j = fake("once", ANALYSIS, 30_000);
+        for (int round = 0; round < 4; round++) {
+            assertThat(j.analyse("fetch('/a');", List.of()), is(notNullValue()));
+            assertThat(j.analyse("fetch('/b');", List.of()), is(nullValue()));
+        }
+        assertThat(j.isDisabled(), is(false));
+        assertThat(j.analyse("fetch('/c');", List.of()), is(notNullValue()));
+        j.stop();
+        assertThat(running(), is(0L));
+    }
+
+    @Test
+    void answersAreReadALineEachUpToTheLimit() {
+        BlockingQueue<Object> queue = new LinkedBlockingQueue<>();
+        JsCalls.readLines(new StringReader("a\nbb\r\n12345\n"), queue, 5);
+        assertThat(new ArrayList<>(queue).subList(0, 3), contains("a", "bb", "12345"));
+        assertThat(queue.size(), is(4));
+        assertThat(new ArrayList<>(queue).get(3) instanceof String, is(false));
+
+        // One character more ends the reading, whether the line ends or not.
+        for (String text : List.of("a\n123456\nb\n", "a\n123456")) {
+            BlockingQueue<Object> q = new LinkedBlockingQueue<>();
+            JsCalls.readLines(new StringReader(text), q, 5);
+            List<Object> read = new ArrayList<>(q);
+            assertThat(read.size(), is(2));
+            assertThat(read.get(0), is("a"));
+            assertThat(read.get(1) instanceof String, is(false));
+        }
     }
 
     @Test

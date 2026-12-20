@@ -42,7 +42,10 @@ that parses the script and evaluates those expressions without running anything
 - **Summaries** of the functions a script names (what `api.get` does with its parameters) are kept for the site,
   up to 200, and given with the site's next scripts, so a bundle's wrappers are followed in its chunks.
 
-The spider starts the program once and gives it each script with a 5-second limit. It looks for the program at the
+The spider starts the program once and gives it each script with a 5-second limit. The limit covers writing the
+script as well as the answer, so a program that stops reading cannot hold the crawl. An answer over 32 MiB is not
+read, and a program that fails is killed and started again for the next script. The program bounds its own
+memory and time ([its limits](../rust/js-calls/README.md#limits)). It looks for the program at the
 path in the system property `wirezap.jsCalls`, then in the installation's `tools` folder (a Linux archive or a
 Windows installer built with `-PbundleRust=true`). Without it, with `adaptiveSpider.analyseScripts=false`, or after it failed three times in a row,
 scripts are read as text only, as before. The browser source still records, and never sends, what a running page

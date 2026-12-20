@@ -33,7 +33,10 @@ import java.util.regex.Pattern;
  *
  * <p>Arguments: the mode, a file with the analysis to answer (with {@code %ID%} for the request's
  * id), and a file each request line is appended to. Modes: {@code answer}, {@code silent} (reads
- * and never answers), {@code exit} (stops at once), {@code garbage} (answers what is not JSON).
+ * and never answers), {@code exit} (stops at once), {@code garbage} (answers what is not JSON),
+ * {@code deaf} (never reads what it is sent), {@code flood} (answers with a line that never ends),
+ * {@code partial} (writes half an answer and stops), {@code once} (answers the first request and
+ * stops at the second).
  */
 public final class FakeJsCallsProgram {
 
@@ -46,11 +49,15 @@ public final class FakeJsCallsProgram {
         if ("exit".equals(mode)) {
             return;
         }
+        if ("deaf".equals(mode)) {
+            Thread.sleep(Long.MAX_VALUE);
+        }
         String answer = Files.readString(Path.of(args[1]));
         Path log = Path.of(args[2]);
         BufferedReader in =
                 new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         String line;
+        int answered = 0;
         while ((line = in.readLine()) != null) {
             Files.writeString(
                     log, line + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
@@ -61,6 +68,26 @@ public final class FakeJsCallsProgram {
                     break;
                 case "garbage":
                     System.out.println("this is not json");
+                    System.out.flush();
+                    break;
+                case "flood":
+                    byte[] chunk = "x".repeat(64 * 1024).getBytes(StandardCharsets.US_ASCII);
+                    while (true) {
+                        System.out.write(chunk);
+                        if (System.out.checkError()) {
+                            return;
+                        }
+                    }
+                case "partial":
+                    String reply = answer.replace("%ID%", id);
+                    System.out.print(reply.substring(0, reply.length() / 2));
+                    System.out.flush();
+                    return;
+                case "once":
+                    if (answered++ > 0) {
+                        return;
+                    }
+                    System.out.println(answer.replace("%ID%", id));
                     System.out.flush();
                     break;
                 default:

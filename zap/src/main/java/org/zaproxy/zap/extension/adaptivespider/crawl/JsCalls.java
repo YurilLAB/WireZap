@@ -19,11 +19,12 @@
  */
 package org.zaproxy.zap.extension.adaptivespider.crawl;
 
-import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -48,6 +49,12 @@ import org.parosproxy.paros.Constant;
  * {@code tools} folder of the installation. Without it, or after it failed {@value #MAX_FAILURES}
  * times in a row (it stopped, did not answer within {@value #TIMEOUT_MILLIS} ms, or answered what
  * could not be read), the crawl reads scripts with {@link JsExtractor} alone.
+ *
+ * <p>Nothing the program does can hold a crawl or fill the heap: the script is written by a thread
+ * of its own, so the time limit covers writing it, reading it and answering; an answer longer than
+ * {@value #MAX_ANSWER} characters is not read; and a program that fails is killed, and started
+ * again for the next script. The program bounds its own memory and time by its limits (see {@code
+ * rust/js-calls/README.md}).
  */
 final class JsCalls {
 
@@ -61,9 +68,18 @@ final class JsCalls {
     /** The longest script sent, in characters: the program's own limit is 8 MiB. */
     static final int MAX_SOURCE = 4 * 1024 * 1024;
 
+    /**
+     * The longest answer read, in characters. The program's answers stay well below it: at most
+     * 2,000 requests and templates and 200 summaries, each value at most 64 KiB of text.
+     */
+    static final int MAX_ANSWER = 32 * 1024 * 1024;
+
     private static final Logger LOGGER = LogManager.getLogger(JsCalls.class);
 
     private static final Object EOF = new Object();
+
+    /** In place of an answer that passed {@link #maxAnswer}. */
+    private static final Object TOO_LONG = new Object();
 
     private static volatile JsCalls shared;
 
@@ -95,8 +111,10 @@ final class JsCalls {
 
     private final List<String> command;
     private final long timeoutMillis;
+    private final int maxAnswer;
     private Process process;
-    private Writer in;
+    private BlockingQueue<String> outbox;
+    private Thread writer;
     private BlockingQueue<Object> lines;
     private long nextId;
     private int failures;
@@ -107,8 +125,13 @@ final class JsCalls {
     }
 
     JsCalls(List<String> command, long timeoutMillis) {
+        this(command, timeoutMillis, MAX_ANSWER);
+    }
+
+    JsCalls(List<String> command, long timeoutMillis, int maxAnswer) {
         this.command = List.copyOf(command);
         this.timeoutMillis = timeoutMillis;
+        this.maxAnswer = maxAnswer;
     }
 
     /** The adapter to the installed program, or {@code null} if there is none. */
@@ -126,7 +149,12 @@ final class JsCalls {
                     shared = new JsCalls(List.of());
                     shared.disabled = true;
                 } else {
-                    shared = new JsCalls(List.of(program.getAbsolutePath(), "serve"));
+                    JsCalls created = new JsCalls(List.of(program.getAbsolutePath(), "serve"));
+                    // The program ends when its input closes; a program that is busy is killed.
+                    Runtime.getRuntime()
+                            .addShutdownHook(
+                                    new Thread(created::stop, "ZAP-AdaptiveSpider-JsCalls-stop"));
+                    shared = created;
                 }
             }
             return shared.disabled ? null : shared;
@@ -182,11 +210,17 @@ final class JsCalls {
                 line.append(known.get(i));
             }
             line.append("]}\n");
-            in.write(line.toString());
-            in.flush();
+            // Written by the writer thread: a program that does not read cannot hold this one
+            // past the time limit.
+            outbox.add(line.toString());
             Object answer = lines.poll(timeoutMillis, TimeUnit.MILLISECONDS);
-            if (answer == null || answer == EOF) {
-                return fail(answer == null ? "no answer in time" : "the program stopped");
+            if (answer == null || answer == EOF || answer == TOO_LONG) {
+                return fail(
+                        answer == null
+                                ? "no answer in time"
+                                : answer == EOF
+                                        ? "the program stopped"
+                                        : "an answer over " + maxAnswer + " characters");
             }
             Result result = parse((String) answer, id);
             if (result == null) {
@@ -207,31 +241,80 @@ final class JsCalls {
         if (process != null && process.isAlive()) {
             return;
         }
+        stop();
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.redirectError(ProcessBuilder.Redirect.DISCARD);
-        process = pb.start();
-        in = new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8);
-        BlockingQueue<Object> queue = new LinkedBlockingQueue<>();
-        lines = queue;
-        BufferedReader out =
-                new BufferedReader(
-                        new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
-        Thread reader =
-                new Thread(
+        Process started = pb.start();
+        process = started;
+        BlockingQueue<String> toWrite = new LinkedBlockingQueue<>();
+        outbox = toWrite;
+        Writer in =
+                new BufferedWriter(
+                        new OutputStreamWriter(started.getOutputStream(), StandardCharsets.UTF_8));
+        writer =
+                daemon(
                         () -> {
                             try {
-                                String l;
-                                while ((l = out.readLine()) != null) {
-                                    queue.add(l);
+                                while (true) {
+                                    in.write(toWrite.take());
+                                    in.flush();
                                 }
-                            } catch (IOException e) {
+                            } catch (IOException | InterruptedException e) {
                                 // The program was stopped.
                             }
-                            queue.add(EOF);
                         },
-                        "ZAP-AdaptiveSpider-JsCalls");
-        reader.setDaemon(true);
-        reader.start();
+                        "ZAP-AdaptiveSpider-JsCalls-in");
+        BlockingQueue<Object> queue = new LinkedBlockingQueue<>();
+        lines = queue;
+        Reader out = new InputStreamReader(started.getInputStream(), StandardCharsets.UTF_8);
+        daemon(() -> readLines(out, queue, maxAnswer), "ZAP-AdaptiveSpider-JsCalls-out");
+    }
+
+    private static Thread daemon(Runnable r, String name) {
+        Thread t = new Thread(r, name);
+        t.setDaemon(true);
+        t.start();
+        return t;
+    }
+
+    /**
+     * Reads the program's answers, one a line, until it stops: then {@link #EOF}. A line longer
+     * than {@code max} characters ends the reading with {@link #TOO_LONG}, so what the program
+     * writes holds at most that much of the heap.
+     */
+    static void readLines(Reader out, BlockingQueue<Object> queue, int max) {
+        StringBuilder line = new StringBuilder();
+        char[] buf = new char[8192];
+        try (out) {
+            int n;
+            while ((n = out.read(buf)) != -1) {
+                int from = 0;
+                for (int i = 0; i < n; i++) {
+                    if (buf[i] == '\n') {
+                        line.append(buf, from, i - from);
+                        if (line.length() > max) {
+                            queue.add(TOO_LONG);
+                            return;
+                        }
+                        int end = line.length();
+                        if (end > 0 && line.charAt(end - 1) == '\r') {
+                            line.setLength(end - 1);
+                        }
+                        queue.add(line.toString());
+                        line.setLength(0);
+                        from = i + 1;
+                    }
+                }
+                line.append(buf, from, n - from);
+                if (line.length() > max) {
+                    queue.add(TOO_LONG);
+                    return;
+                }
+            }
+        } catch (IOException e) {
+            // The program was stopped.
+        }
+        queue.add(EOF);
     }
 
     private Result fail(String why) {
@@ -251,9 +334,20 @@ final class JsCalls {
     }
 
     synchronized void stop() {
+        if (writer != null) {
+            writer.interrupt();
+            writer = null;
+        }
         if (process != null) {
-            process.destroyForcibly();
+            Process p = process;
             process = null;
+            p.destroyForcibly();
+            try {
+                // Killed at once; waited for, so that none is left running when a crawl ends.
+                p.waitFor(2, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

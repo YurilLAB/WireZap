@@ -51,14 +51,39 @@ Each script is read within these limits. When a limit ends an analysis early, `t
 |---|---|
 | Script size | 8 MiB |
 | Bracket nesting | 1,000 levels (deeper scripts are not parsed) |
-| Evaluation steps | 4,000,000 per script |
+| Evaluation steps | 4,000,000 per script; a value costs one more step for each 16 of its weight |
 | Loop iterations followed | 64 per loop |
-| Nodes in one value | 2,048 |
-| Length of one value | 8,192 characters |
+| Weight of one value | 2,048: one per node, and one per 32 bytes of its text (at most 64 KiB) |
+| Length of one value's text | 8,192 characters |
+| Weight of all the values kept | 1,048,576: variables' values, summaries and requests found |
 | Requests or templates reported | 2,000 each |
 | Summaries a request may carry | 400 |
 
 The parser runs on a thread with a 64 MiB stack. The adapter gives each script 5 seconds.
+
+A value is built only while it stays within its weight: an object or array that would pass it is
+not known, and the rest of it is not read. Past the budget of kept values, a variable is read
+again each time it is used instead of kept, and requests and summaries are dropped with
+`truncated` set. Large values cost steps by their weight, so the step budget bounds time as well
+as work.
+
+These limits were measured on 20 December 2026 with scripts written to defeat them, each about
+7.5 MiB, on one Linux machine:
+
+| Script | Before the weight limits | After |
+|---|---|---|
+| One object of 425,000 fields of 8 KB, read 20,000 times | 5,068 MB, 3.2 s | 119 MB, 0.4 s |
+| 215,000 variables of 8 KB, each read | 2,677 MB, 5.1 s | 167 MB, 1.0 s |
+| 210,000 arrays of 8 KB values given to a `forEach` wrapper | 1,395 MB, 10.3 s | 214 MB, 1.1 s |
+| 241,000 wrappers with 16 KB templates | 518 MB, 0.9 s | 331 MB, 0.8 s |
+| 120,000 objects of 56 KB each | not measured | 229 MB, 0.9 s |
+| Text joined to 8 MB and more | not measured | 13 MB, 0.1 s |
+
+Parsing alone takes 146 to 307 MB for that much dense code, so no script now costs much more
+than its size requires. The crawler sends at most 4M characters. After the largest, the
+program, which stays running between scripts, held 48 MB. On the 3,838 files of the npm check
+below the requests and templates found did not change. The summaries of 20 highlight.js grammar
+functions, which return keyword tables of more than 64 KiB, are no longer given.
 
 ## Checked against published code
 

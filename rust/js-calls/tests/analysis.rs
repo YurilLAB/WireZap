@@ -424,6 +424,58 @@ fn hostile_input_ends_within_its_limits() {
 }
 
 #[test]
+fn large_values_are_not_known_and_cost_their_size() {
+    let big = "x".repeat(8000);
+    // Text joined past what any address or body holds is not known; the rest of the script is.
+    let a = run(&format!(
+        "var a = '{big}'; var b = a + a; fetch(b); fetch(`${{a}}${{a}}`); fetch('/still/' + 'read');"
+    ));
+    assert_eq!(urls(&a), vec!["GET /still/read"]);
+    // An object of more than 64 KiB of text is not known, field by field included.
+    let fields: Vec<String> = (0..20).map(|i| format!("k{i}: a")).collect();
+    let a = run(&format!(
+        "var a = '{big}'; var o = {{api: '/api', {}}}; fetch(o.api); fetch('/after');",
+        fields.join(", ")
+    ));
+    assert_eq!(urls(&a), vec!["GET /after"]);
+    // Below that it is, whatever the length of its other fields.
+    let a = run(&format!(
+        "var a = '{big}'; var o = {{api: '/api', k: a, l: a}}; fetch(o.api + '/items');"
+    ));
+    assert_eq!(urls(&a), vec!["GET /api/items"]);
+}
+
+#[test]
+fn many_large_values_end_the_analysis_early_without_losing_what_came_first() {
+    let big = "y".repeat(8000);
+    let mut js = format!("var a = '{big}'; fetch('/first');");
+    // Each variable is read: kept while the budget allows, then read again each time. None makes
+    // an address (8 KB is past any URL), but each costs steps by its size.
+    for i in 0..3000 {
+        js.push_str(&format!(
+            "var v{i} = a + '{i}'; fetch(v{i}); fetch(v{i} + v{i});"
+        ));
+    }
+    js.push_str("fetch('/last');");
+    let a = run(&js);
+    // Past the budget of kept values the large ones are dropped and the analysis says so; the
+    // small requests on either side of them are still found.
+    assert!(a.truncated);
+    assert_eq!(urls(&a), vec!["GET /first", "GET /last"]);
+    // A script as long, whose values are small, is read to its end.
+    let mut js = String::from("var a = '/p'; fetch('/first');");
+    for i in 0..3000 {
+        js.push_str(&format!("var v{i} = a + '/{i}'; fetch(v{i});"));
+    }
+    js.push_str("fetch('/last');");
+    let a = run(&js);
+    assert!(!a.truncated);
+    assert_eq!(a.requests.len(), 2000, "the reported requests are capped");
+    let all = urls(&a);
+    assert!(all.contains(&"GET /first".to_owned()));
+}
+
+#[test]
 fn the_step_budget_ends_a_long_analysis() {
     let mut js = String::new();
     for i in 0..2000 {

@@ -3,9 +3,13 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The most nodes one value may have. A value that would grow past it (a string doubled in a loop,
-/// a wrapper that nests another) is not known.
+/// The most nodes one value may have, where every {@link TEXT_PER_NODE} bytes of its text count as
+/// one more. A value that would grow past it (a string doubled in a loop, a wrapper that nests
+/// another, an object of long strings) is not known.
 pub const MAX_NODES: usize = 2048;
+
+/// The bytes of text that weigh as much as one node: a value holds at most 64 KiB of text.
+pub const TEXT_PER_NODE: usize = 32;
 
 /// The longest text a value resolves to.
 pub const MAX_TEXT: usize = 8192;
@@ -73,7 +77,8 @@ impl Sym {
         }
     }
 
-    /// The number of nodes in the value.
+    /// The weight of the value: its nodes, and its text by {@link TEXT_PER_NODE}. Counting stops just
+    /// past {@link MAX_NODES}, so it costs at most that much.
     pub fn size(&self) -> usize {
         let mut n = 0;
         self.count(&mut n);
@@ -86,8 +91,24 @@ impl Sym {
             return;
         }
         match self {
-            Sym::Obj(entries) => entries.iter().for_each(|(_, v)| v.count(n)),
-            Sym::Arr(items) | Sym::Concat(items) => items.iter().for_each(|v| v.count(n)),
+            Sym::Str(s) | Sym::Attr(s) | Sym::Element(s) => *n += s.len() / TEXT_PER_NODE,
+            Sym::Obj(entries) => {
+                for (k, v) in entries {
+                    *n += k.len() / TEXT_PER_NODE;
+                    v.count(n);
+                    if *n > MAX_NODES {
+                        return;
+                    }
+                }
+            }
+            Sym::Arr(items) | Sym::Concat(items) => {
+                for v in items {
+                    v.count(n);
+                    if *n > MAX_NODES {
+                        return;
+                    }
+                }
+            }
             Sym::Cond(a, b, c) => {
                 a.count(n);
                 b.count(n);
@@ -97,13 +118,13 @@ impl Sym {
                 a.count(n);
                 b.count(n);
             }
-            Sym::Query(v)
-            | Sym::Json(v)
-            | Sym::Encode(v)
-            | Sym::Axios(v)
-            | Sym::Parsed(v)
-            | Sym::Field(v, _)
-            | Sym::Header(v, _) => v.count(n),
+            Sym::Query(v) | Sym::Json(v) | Sym::Encode(v) | Sym::Axios(v) | Sym::Parsed(v) => {
+                v.count(n)
+            }
+            Sym::Field(v, name) | Sym::Header(v, name) => {
+                *n += name.len() / TEXT_PER_NODE;
+                v.count(n);
+            }
             _ => {}
         }
     }

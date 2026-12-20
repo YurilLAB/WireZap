@@ -5,17 +5,18 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression,
+    Argument, ArrayExpression, ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression,
     AssignmentExpression, AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern,
     CallExpression, ChainElement, Class, ClassElement, Declaration, ExportDefaultDeclarationKind,
     Expression, ForStatement, ForStatementInit, ForStatementLeft, FormalParameters, Function,
-    FunctionBody, LogicalOperator, MemberExpression, NewExpression, ObjectPropertyKind, Program,
-    PropertyKey, SimpleAssignmentTarget, Statement, UpdateOperator, VariableDeclaration,
+    FunctionBody, LogicalOperator, MemberExpression, NewExpression, ObjectExpression,
+    ObjectPropertyKind, Program, PropertyKey, SimpleAssignmentTarget, Statement, TemplateLiteral,
+    UpdateOperator, VariableDeclaration,
 };
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::SourceType;
 
-use crate::sym::{MAX_TEXT, Sym, field, header};
+use crate::sym::{MAX_NODES, MAX_TEXT, Sym, field, header};
 use crate::{Analysis, Dataset, Kind, Limits, Part, Request, Summary, Template};
 
 /// The first id of a function an earlier script summarised.
@@ -29,6 +30,15 @@ const MAX_SUMMARIES: usize = 200;
 
 /// The most templates one function's summary keeps.
 const MAX_TEMPLATES: usize = 32;
+
+/// The weight of all the values one analysis keeps at once (see `Sym::size`): what variables were
+/// found to hold, the functions' summaries and the requests found. Eight times what a 2.5 MB
+/// bundle keeps (redoc's keeps 118,573); past it variables are read again instead of kept, and
+/// the rest ends the analysis.
+const MAX_KEPT: usize = 1024 * 1024;
+
+/// The weight of a value made or copied that costs one more step of the analysis.
+const WEIGHT_PER_STEP: usize = 16;
 
 pub(crate) fn run(source: &str, known: &[Summary], limits: &Limits) -> Analysis {
     if source.len() > limits.max_source {
@@ -151,12 +161,18 @@ struct Analyzer<'a> {
     imported: HashMap<String, (u32, Summary)>,
     state: Vec<FuncState>,
     found: Vec<Template>,
-    seen: HashSet<String>,
+    /// The templates pushed, by a 128-bit digest of what they hold.
+    seen: HashSet<u128>,
     loop_env: Vec<(&'a str, Sym)>,
     stack: Vec<u32>,
     evaluating: HashSet<(usize, &'a str)>,
     evaluating_props: HashSet<String>,
-    memo: HashMap<(usize, &'a str), Sym>,
+    /// What a variable was found to hold, with the value's weight.
+    memo: HashMap<(usize, &'a str), (Sym, usize)>,
+    /// The weight of the values kept: memo, summaries and requests found. At most `MAX_KEPT`.
+    kept: usize,
+    /// The names of the functions earlier scripts summarised, by id less `IMPORTED`.
+    imported_names: Vec<String>,
     steps: u64,
     depth: usize,
     truncated: bool,
@@ -165,7 +181,9 @@ struct Analyzer<'a> {
 impl<'a> Analyzer<'a> {
     fn new(limits: &Limits, known: &[Summary]) -> Self {
         let mut imported = HashMap::new();
+        let mut imported_names = Vec::new();
         for (k, s) in known.iter().take(limits.max_known).enumerate() {
+            imported_names.push(s.name.clone());
             let id = IMPORTED + k as u32;
             let templates: Vec<Template> = s
                 .templates
@@ -212,6 +230,8 @@ impl<'a> Analyzer<'a> {
             evaluating: HashSet::new(),
             evaluating_props: HashSet::new(),
             memo: HashMap::new(),
+            kept: 0,
+            imported_names,
             steps: 0,
             depth: 0,
             truncated: false,
@@ -219,11 +239,27 @@ impl<'a> Analyzer<'a> {
     }
 
     fn tick(&mut self) -> bool {
-        self.steps += 1;
+        self.charge(0)
+    }
+
+    /// One step, and one more for each `WEIGHT_PER_STEP` of a value copied: the analysis's time
+    /// follows what it copies as well as what it reads.
+    fn charge(&mut self, weight: usize) -> bool {
+        self.steps += 1 + (weight / WEIGHT_PER_STEP) as u64;
         if self.steps > self.limits.max_steps {
             self.truncated = true;
             false
         } else {
+            true
+        }
+    }
+
+    /// Takes `weight` from the values the analysis may keep; `false`, and nothing taken, past it.
+    fn keep(&mut self, weight: usize) -> bool {
+        if self.kept + weight > MAX_KEPT {
+            false
+        } else {
+            self.kept += weight;
             true
         }
     }
@@ -653,10 +689,19 @@ impl<'a> Analyzer<'a> {
     }
 
     fn add_return(&mut self, fid: u32, v: Sym) {
-        if let Some(st) = self.state.get_mut(fid as usize)
-            && st.returns.len() < 8
+        let v = v.bounded();
+        if self
+            .state
+            .get(fid as usize)
+            .is_some_and(|st| st.returns.len() < 8)
         {
-            st.returns.push(v.bounded());
+            if !self.keep(v.size()) {
+                self.truncated = true;
+                return;
+            }
+            if let Some(st) = self.state.get_mut(fid as usize) {
+                st.returns.push(v);
+            }
         }
     }
 
@@ -664,12 +709,11 @@ impl<'a> Analyzer<'a> {
     /// script, under its own id.
     fn summary(&mut self, fid: u32) -> (Vec<Template>, Option<Sym>) {
         if fid >= IMPORTED {
-            for (id, s) in self.imported.values() {
-                if *id == fid {
-                    return (s.templates.clone(), s.returns.clone());
-                }
-            }
-            return (Vec::new(), None);
+            let name = self.imported_names.get((fid - IMPORTED) as usize);
+            return match name.and_then(|n| self.imported.get(n)) {
+                Some((id, s)) if *id == fid => (s.templates.clone(), s.returns.clone()),
+                _ => (Vec::new(), None),
+            };
         }
         self.summarize(fid);
         match self.state.get(fid as usize) {
@@ -689,19 +733,27 @@ impl<'a> Analyzer<'a> {
         if matches!(t.url, Sym::Unknown | Sym::Undef | Sym::Null) {
             return;
         }
-        let key = format!("{t:?}");
-        if !self.seen.insert(key) {
+        let weight = template_weight(&t);
+        if !self.charge(weight) || !self.seen.insert(digest(&t)) {
             return;
         }
         for &fid in self.stack.clone().iter().rev() {
             if template_has_param(&t, fid)
-                && let Some(st) = self.state.get_mut(fid as usize)
-                && st.templates.len() < MAX_TEMPLATES
+                && self
+                    .state
+                    .get(fid as usize)
+                    .is_some_and(|st| st.templates.len() < MAX_TEMPLATES)
             {
-                st.templates.push(t.clone());
+                if !self.keep(weight) {
+                    self.truncated = true;
+                    return;
+                }
+                if let Some(st) = self.state.get_mut(fid as usize) {
+                    st.templates.push(t.clone());
+                }
             }
         }
-        if self.found.len() < self.limits.max_results * 2 {
+        if self.found.len() < self.limits.max_results * 2 && self.keep(weight) {
             self.found.push(t);
         } else {
             self.truncated = true;
@@ -1259,6 +1311,10 @@ impl<'a> Analyzer<'a> {
     fn instantiate(&mut self, fid: u32, args: &[Sym]) {
         let (templates, _) = self.summary(fid);
         for t in &templates {
+            let weight = template_weight(t) + args.iter().map(Sym::size).sum::<usize>();
+            if !self.charge(weight) {
+                return;
+            }
             self.push(subst_template(t, fid, args));
         }
     }
@@ -1327,9 +1383,84 @@ impl<'a> Analyzer<'a> {
             return Sym::Unknown;
         }
         self.depth += 1;
-        let v = self.eval_inner(e, scope).bounded();
+        let v = self.eval_inner(e, scope);
         self.depth -= 1;
-        v
+        // A value costs steps by its weight, so the step budget bounds time when the values are
+        // large as well as when they are many.
+        let weight = v.size();
+        if weight > MAX_NODES {
+            return Sym::Unknown;
+        }
+        if self.charge(weight) { v } else { Sym::Unknown }
+    }
+
+    // The arms of `eval_inner` that build composite values, apart so that its frame stays small:
+    // the evaluation recurses up to `MAX_DEPTH` deep on the caller's stack.
+
+    #[inline(never)]
+    fn eval_template(&mut self, t: &'a TemplateLiteral<'a>, scope: usize) -> Sym {
+        let mut parts = Vec::new();
+        let mut weight = 0;
+        for (i, q) in t.quasis.iter().enumerate() {
+            match q.value.cooked.and_then(|c| c.as_str()) {
+                Some(text) if text.len() <= MAX_TEXT => {
+                    parts.push(Sym::Str(text.to_owned()));
+                }
+                _ => return Sym::Unknown,
+            }
+            if let Some(ex) = t.expressions.get(i) {
+                let v = self.eval(ex, scope);
+                weight += v.size();
+                if weight > MAX_NODES {
+                    return Sym::Unknown;
+                }
+                parts.push(v);
+            }
+        }
+        concat(parts)
+    }
+
+    /// An object literal, built only while it stays within `MAX_NODES`: a bigger one is not known,
+    /// and the rest of it is not read.
+    #[inline(never)]
+    fn eval_object(&mut self, o: &'a ObjectExpression<'a>, scope: usize) -> Sym {
+        let mut entries = Vec::new();
+        let mut weight = 1;
+        for p in &o.properties {
+            if let ObjectPropertyKind::ObjectProperty(p) = p
+                && let Some(k) = key_name(&p.key, p.computed)
+            {
+                let v = self.eval(&p.value, scope);
+                weight += v.size() + k.len() / crate::sym::TEXT_PER_NODE;
+                if weight > MAX_NODES {
+                    return Sym::Unknown;
+                }
+                entries.push((k, v));
+            }
+        }
+        Sym::Obj(entries)
+    }
+
+    #[inline(never)]
+    fn eval_array(&mut self, a: &'a ArrayExpression<'a>, scope: usize) -> Sym {
+        let mut items = Vec::new();
+        let mut weight = 1;
+        for el in &a.elements {
+            let v = match el {
+                ArrayExpressionElement::SpreadElement(_) => return Sym::Unknown,
+                ArrayExpressionElement::Elision(_) => Sym::Undef,
+                other => match other.as_expression() {
+                    Some(ex) => self.eval(ex, scope),
+                    None => Sym::Unknown,
+                },
+            };
+            weight += v.size();
+            if weight > MAX_NODES {
+                return Sym::Unknown;
+            }
+            items.push(v);
+        }
+        Sym::Arr(items)
     }
 
     fn eval_inner(&mut self, e: &'a Expression<'a>, scope: usize) -> Sym {
@@ -1341,19 +1472,7 @@ impl<'a> Analyzer<'a> {
             Expression::NumericLiteral(n) => Sym::num(n.value),
             Expression::BooleanLiteral(b) => Sym::Bool(b.value),
             Expression::NullLiteral(_) => Sym::Null,
-            Expression::TemplateLiteral(t) => {
-                let mut parts = Vec::new();
-                for (i, q) in t.quasis.iter().enumerate() {
-                    match q.value.cooked.and_then(|c| c.as_str()) {
-                        Some(text) => parts.push(Sym::Str(text.to_owned())),
-                        None => return Sym::Unknown,
-                    }
-                    if let Some(ex) = t.expressions.get(i) {
-                        parts.push(self.eval(ex, scope));
-                    }
-                }
-                concat(parts)
-            }
+            Expression::TemplateLiteral(t) => self.eval_template(t, scope),
             Expression::Identifier(id) => self.lookup(id.name.as_str(), scope),
             Expression::ParenthesizedExpression(p) => self.eval(&p.expression, scope),
             Expression::SequenceExpression(s) => match s.expressions.last() {
@@ -1398,32 +1517,8 @@ impl<'a> Analyzer<'a> {
                     None => Sym::Cond(Box::new(t), Box::new(a), Box::new(b)),
                 }
             }
-            Expression::ObjectExpression(o) => {
-                let mut entries = Vec::new();
-                for p in &o.properties {
-                    if let ObjectPropertyKind::ObjectProperty(p) = p
-                        && let Some(k) = key_name(&p.key, p.computed)
-                    {
-                        let v = self.eval(&p.value, scope);
-                        entries.push((k, v));
-                    }
-                }
-                Sym::Obj(entries)
-            }
-            Expression::ArrayExpression(a) => {
-                let mut items = Vec::new();
-                for el in &a.elements {
-                    match el {
-                        ArrayExpressionElement::SpreadElement(_) => return Sym::Unknown,
-                        ArrayExpressionElement::Elision(_) => items.push(Sym::Undef),
-                        other => match other.as_expression() {
-                            Some(ex) => items.push(self.eval(ex, scope)),
-                            None => items.push(Sym::Unknown),
-                        },
-                    }
-                }
-                Sym::Arr(items)
-            }
+            Expression::ObjectExpression(o) => self.eval_object(o, scope),
+            Expression::ArrayExpression(a) => self.eval_array(a, scope),
             Expression::FunctionExpression(f) => {
                 self.func_of(f.span.start).map_or(Sym::Unknown, Sym::Func)
             }
@@ -1490,7 +1585,8 @@ impl<'a> Analyzer<'a> {
                 return match b {
                     Binding::Value(e, at) => {
                         let memoize = self.loop_env.is_empty();
-                        if memoize && let Some(v) = self.memo.get(&(id, name)) {
+                        if memoize && let Some((v, _)) = self.memo.get(&(id, name)) {
+                            // `eval` charges for the copy.
                             return v.clone();
                         }
                         if !self.evaluating.insert((id, name)) {
@@ -1498,8 +1594,11 @@ impl<'a> Analyzer<'a> {
                         }
                         let v = self.eval(e, at);
                         self.evaluating.remove(&(id, name));
-                        if memoize && !self.truncated {
-                            self.memo.insert((id, name), v.clone());
+                        let weight = v.size();
+                        // Past the budget a variable is read again each time it is used: the
+                        // steps bound that, as they bound any reading.
+                        if memoize && !self.truncated && self.keep(weight) {
+                            self.memo.insert((id, name), (v.clone(), weight));
                         }
                         v
                     }
@@ -1853,6 +1952,13 @@ fn concat(parts: Vec<Sym>) -> Sym {
             }
         }
     }
+    // Text longer than any address or body read is not known: `text` would give it up anyway.
+    if out
+        .iter()
+        .any(|p| matches!(p, Sym::Str(t) if t.len() > MAX_TEXT))
+    {
+        return Sym::Unknown;
+    }
     if out.len() == 1
         && let Some(Sym::Str(_)) = out.first()
     {
@@ -1862,6 +1968,32 @@ fn concat(parts: Vec<Sym>) -> Sym {
         return Sym::Str(String::new());
     }
     Sym::Concat(out)
+}
+
+/// The weight of a template's values, as `Sym::size` counts it.
+fn template_weight(t: &Template) -> usize {
+    t.method.size() + t.url.size() + t.content_type.size() + t.body.size()
+}
+
+/// A 128-bit digest of a template, to tell templates apart without keeping their text.
+fn digest(t: &Template) -> u128 {
+    use std::fmt::Write as _;
+    use std::hash::{DefaultHasher, Hasher};
+
+    struct Feed(DefaultHasher, DefaultHasher);
+    impl std::fmt::Write for Feed {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0.write(s.as_bytes());
+            self.1.write(s.as_bytes());
+            Ok(())
+        }
+    }
+    let mut second = DefaultHasher::new();
+    second.write_u64(0x9e37_79b9_7f4a_7c15);
+    let mut feed = Feed(DefaultHasher::new(), second);
+    // Writing to a hasher cannot fail.
+    let _ = write!(feed, "{t:?}");
+    (u128::from(feed.0.finish()) << 64) | u128::from(feed.1.finish())
 }
 
 /// The method of a module `import()` loads, which `request` reports as GET.
