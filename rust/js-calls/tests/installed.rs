@@ -415,20 +415,29 @@ fn crawl_once(
     site: &Site,
 ) -> Result<(Vec<String>, String), String> {
     site.take();
-    let mut zap = Zap::start(
-        jar,
-        &work.join(format!("home-{label}")),
-        &work.join(format!("zap-{label}.log")),
-    );
+    let log = work.join(format!("zap-{label}.log"));
+    let mut zap = Zap::start(jar, &work.join(format!("home-{label}")), &log);
     let result = if zap.wait_started(240) {
         zap.crawl(&site.url(), 180)
     } else {
         Err("WireZap did not start".into())
     };
     zap.stop();
-    let stop = result?;
+    let stop = result.map_err(|e| format!("{e}; the end of its log:\n{}", tail(&log, 40)))?;
     let paths: BTreeSet<String> = site.take().into_iter().collect();
     Ok((paths.into_iter().collect(), stop))
+}
+
+/// The last lines of a file, or why it cannot be read.
+fn tail(file: &Path, lines: usize) -> String {
+    match std::fs::read(file) {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            let all: Vec<&str> = text.lines().collect();
+            all[all.len().saturating_sub(lines)..].join("\n")
+        }
+        Err(e) => format!("{}: {e}", file.display()),
+    }
 }
 
 fn report(requested: &Result<(Vec<String>, String), String>) -> Value {
@@ -555,8 +564,11 @@ fn the_installed_spider_uses_the_installed_program() {
         eprintln!("WIREZAP_INSTALLED is not set: no installation checked");
         return;
     };
-    let install = std::fs::canonicalize(PathBuf::from(&install))
+    // Absolute but not canonical: on Windows a canonical path starts with \\?\, which Java reads as
+    // the name of a network share.
+    let install = std::path::absolute(PathBuf::from(&install))
         .unwrap_or_else(|e| panic!("{}: {e}", PathBuf::from(&install).display()));
+    assert!(install.is_dir(), "{} is not a folder", install.display());
     let work = std::env::var_os("WIREZAP_INSTALLED_WORK")
         .filter(|v| !v.is_empty())
         .map_or_else(
