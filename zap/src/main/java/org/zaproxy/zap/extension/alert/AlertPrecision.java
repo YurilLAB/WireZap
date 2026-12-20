@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.commons.configuration.FileConfiguration;
@@ -62,10 +63,16 @@ import org.zaproxy.zap.utils.Stats;
  *
  * <ul>
  *   <li>Application Error Disclosure (90022) on a status 500 alone, when the response body shows no
- *       error detail, and on a directory listing, which the Directory Browsing rule reports.
+ *       error detail, and on a directory listing, which the Directory Browsing rule reports. The
+ *       rule's own list counts as detail, except its two phrases that name nothing: {@code internal
+ *       error} and {@code Internal Server Error}.
  *   <li>Cross-Domain Misconfiguration (10098) and the CORS rule's wildcard alert (40040-2) on a
  *       font, which browsers fetch across origins only through CORS.
- *   <li>Private IP Disclosure (2) when every address it lists is a version number.
+ *   <li>Private IP Disclosure (2) when every address it lists is a version number, or names one of
+ *       the private address ranges, as in {@code 10.0.0.0/8}.
+ *   <li>CSP: Wildcard Directive (10055-4) when the only directive it names is {@code worker-src},
+ *       which the policy leaves to a {@code script-src} with a nonce or hash and {@code
+ *       'strict-dynamic'}: a CSP3 browser then ignores that directive's hosts and schemes.
  *   <li>SQL Injection (40018) on a status 500 alone, when the response is an XPath error.
  *   <li>Vulnerable JS Library (10003) when the version came from a file name with a {@code .min} or
  *       {@code -min} suffix, which the Retire.js reference drops before comparing versions.
@@ -80,6 +87,14 @@ import org.zaproxy.zap.utils.Stats;
  *       the value gives another page than a random value, when a value of the same shape that names
  *       no file gets the same page: the page echoes or parses the value, it does not include a
  *       file.
+ *   <li>Bypassing 403 (40038) through a header ({@code X-Original-URL: /admin}, {@code
+ *       X-Forwarded-For: 127.0.0.1} and the like) when the same request with a header value that
+ *       names nothing the rule's does gets the same page: the header is ignored. See {@link
+ *       #headerControl(Alert)}.
+ *   <li>SQL Injection's boolean check (40018) that restricted the data with {@code AND 1=2}, when a
+ *       second true condition made of the false one's numbers ({@code AND 2=2}) gets another page
+ *       than the alert's ({@code AND 1=1}), while that one still gets the original page: the
+ *       parameter is read as text, not as SQL. See {@link #secondTruth(Alert)}.
  *   <li>NoSQL Injection - MongoDB (40033), which found that appending a query operator such as
  *       {@code [$ne]} to the parameter's name changes the page, when an operator MongoDB does not
  *       have ({@code [$nx]}) changes it the same way: the name was broken, no operator was run. See
@@ -108,6 +123,9 @@ public final class AlertPrecision {
     static final String PATH_TRAVERSAL_FILE_NAME = "6-5";
     static final int SOURCE_FILE_INCLUSION = 43;
     static final int MONGODB_INJECTION = 40033;
+    static final int CSP = 10055;
+    static final String CSP_WILDCARD = "10055-4";
+    static final int FORBIDDEN_BYPASS = 40038;
 
     /**
      * An operator MongoDB does not have, appended to a name as the MongoDB rule appends its own.
@@ -133,6 +151,45 @@ public final class AlertPrecision {
             "ascanrules.sqlinjection.alert.booleanbased.extrainfo.dataexists";
 
     private static final Logger LOGGER = LogManager.getLogger(AlertPrecision.class);
+
+    /**
+     * The patterns of the Application Error Disclosure rule's list that name no code, framework or
+     * product: a body with only these shows no error detail.
+     */
+    static final Set<String> GENERIC_ERRORS = Set.of("internal error", "Internal Server Error");
+
+    /**
+     * The first addresses of the private and link-local ranges: written with a prefix length, they
+     * name a range, not a host.
+     */
+    private static final Set<String> PRIVATE_RANGES =
+            Set.of("10.0.0.0", "172.16.0.0", "192.168.0.0", "169.254.0.0");
+
+    /** The headers the Bypassing 403 rule sends a path in. */
+    private static final Set<String> PATH_HEADERS =
+            Set.of("x-original-url", "x-rewrite-url", "referer");
+
+    /** The headers the Bypassing 403 rule sends the loopback address in. */
+    private static final Set<String> ADDRESS_HEADERS =
+            Set.of(
+                    "x-custom-ip-authorization",
+                    "x-originating-ip",
+                    "x-forwarded-for",
+                    "x-remote-ip",
+                    "x-client-ip",
+                    "x-host",
+                    "x-forwarded-host");
+
+    /** An address of TEST-NET-3 (RFC 5737), which no site trusts. */
+    static final String UNTRUSTED_ADDRESS = "203.0.113.7";
+
+    /**
+     * A comparison of two numbers or two quoted numbers, as the SQL Injection rule writes one. The
+     * second number's closing quote is often left to the query ({@code ' AND '1'='1}), and anything
+     * after the number must be the same in both values, so it is not read here.
+     */
+    private static final Pattern SQL_COMPARISON =
+            Pattern.compile("(['\"]?)(\\d+)\\1\\s*=\\s*(['\"]?)(\\d+)");
 
     /**
      * Error details a response can show: a stack frame, an exception, or the error page of a
@@ -309,6 +366,7 @@ public final class AlertPrecision {
             case PRIVATE_ADDRESS:
             case SQL_INJECTION:
             case VULNERABLE_LIBRARY:
+            case CSP:
                 break;
             default:
                 return null;
@@ -330,7 +388,10 @@ public final class AlertPrecision {
                             ? wildcardOnFont(message)
                             : null;
                 case PRIVATE_ADDRESS:
-                    return versionNotAddress(alert, message);
+                    String version = versionNotAddress(alert, message);
+                    return version != null ? version : rangesNotAddresses(alert, message);
+                case CSP:
+                    return CSP_WILDCARD.equals(alert.getAlertRef()) ? strictWorkers(alert) : null;
                 case SQL_INJECTION:
                     return xpathError(alert, message);
                 case VULNERABLE_LIBRARY:
@@ -385,8 +446,23 @@ public final class AlertPrecision {
             return true;
         }
         ContentMatcher matcher = applicationErrors();
-        return matcher != null
-                && (matcher.findInContent(body) != null || matcher.findInContent(text) != null);
+        return matcher != null && (namesDetail(matcher, body) || namesDetail(matcher, text));
+    }
+
+    /**
+     * Tells whether the rule's list finds in the text a pattern other than the generic phrases: a
+     * regular expression of the list counts whatever it matched.
+     */
+    private static boolean namesDetail(ContentMatcher matcher, String text) {
+        if (matcher.findInContent(text) == null) {
+            return false;
+        }
+        for (String found : matcher.findAllInContent(text)) {
+            if (!GENERIC_ERRORS.contains(found)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static final Pattern PHP_ERROR_START =
@@ -578,6 +654,109 @@ public final class AlertPrecision {
             }
         }
         return "every address it lists follows a version word";
+    }
+
+    /**
+     * Private IP Disclosure when every address it lists is the first of a private or link-local
+     * range, and every occurrence of it in the body has a prefix length after it, as in {@code
+     * 10.0.0.0/8}: the page names the ranges (firewall or network documentation), not a host.
+     */
+    static String rangesNotAddresses(Alert alert, HttpMessage message) {
+        String listed = alert.getOtherInfo();
+        if (listed == null || listed.isBlank()) {
+            return null;
+        }
+        String body = message.getResponseBody().toString();
+        boolean any = false;
+        for (String line : listed.split("\n")) {
+            String address = line.trim();
+            if (address.isEmpty()) {
+                continue;
+            }
+            if (!PRIVATE_RANGES.contains(address)) {
+                return null;
+            }
+            Matcher found =
+                    Pattern.compile("(?<![\\d.])" + Pattern.quote(address) + "(?![\\d.])")
+                            .matcher(body);
+            boolean seen = false;
+            while (found.find()) {
+                seen = true;
+                if (!PREFIX_LENGTH.matcher(body).region(found.end(), body.length()).lookingAt()) {
+                    return null;
+                }
+            }
+            if (!seen) {
+                return null;
+            }
+            any = true;
+        }
+        return any ? "every address it lists names a private range, with its prefix length" : null;
+    }
+
+    private static final Pattern PREFIX_LENGTH = Pattern.compile("/(?:[0-9]|[12][0-9]|3[0-2])\\b");
+
+    /**
+     * CSP: Wildcard Directive, which names in its other information the directives it finds too
+     * broad, when the only one it names is {@code worker-src}, the policy has no {@code worker-src}
+     * or {@code child-src}, and the directive workers fall back to ({@code script-src}, or {@code
+     * default-src} without it) has a nonce or a hash and {@code 'strict-dynamic'}.
+     *
+     * <p>A worker is a script-like request, so CSP3 (section 8.2) applies {@code 'strict-dynamic'}
+     * to it through that fallback: hosts and schemes there (such as {@code https:}, the fallback
+     * for browsers without CSP3) are ignored, and only script the policy already trusts can start a
+     * worker. The rule judges {@code script-src} itself that way, and does not name it.
+     */
+    static String strictWorkers(Alert alert) {
+        String policy = alert.getEvidence();
+        String other = alert.getOtherInfo();
+        if (policy == null || other == null) {
+            return null;
+        }
+        String[] lines = other.strip().split("\n");
+        List<String> named = new ArrayList<>();
+        for (String name : lines[lines.length - 1].split(",")) {
+            if (!name.isBlank()) {
+                named.add(name.strip().toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+        if (!named.equals(List.of("worker-src"))) {
+            return null;
+        }
+        Map<String, List<String>> directives = new java.util.HashMap<>();
+        for (String part : policy.split(";")) {
+            String[] words = part.strip().split("\\s+");
+            if (!words[0].isEmpty()) {
+                directives.putIfAbsent(
+                        words[0].toLowerCase(java.util.Locale.ROOT),
+                        List.of(words).subList(1, words.length));
+            }
+        }
+        if (directives.containsKey("worker-src") || directives.containsKey("child-src")) {
+            return null;
+        }
+        List<String> script = directives.get("script-src");
+        if (script == null) {
+            script = directives.get("default-src");
+        }
+        if (script == null) {
+            return null;
+        }
+        boolean dynamic = false;
+        boolean trusted = false;
+        for (String source : script) {
+            String lower = source.toLowerCase(java.util.Locale.ROOT);
+            dynamic |= lower.equals("'strict-dynamic'");
+            trusted |=
+                    lower.startsWith("'nonce-")
+                            || lower.startsWith("'sha256-")
+                            || lower.startsWith("'sha384-")
+                            || lower.startsWith("'sha512-");
+        }
+        return dynamic && trusted
+                ? "workers fall back to a script-src with 'strict-dynamic', which ignores its hosts"
+                        + " and schemes"
+                : null;
     }
 
     /**
@@ -864,6 +1043,209 @@ public final class AlertPrecision {
                         + (restrictingValue == null ? "the attack" : "the restricting value")
                         + ", gets the same page: the difference came from the page changing"
                         + " between the rule's requests");
+        return true;
+    }
+
+    /**
+     * A second true condition for an alert of the SQL Injection rule's boolean check that
+     * restricted the data: the alert's attack ({@code AND 1=1}) with both numbers of its comparison
+     * replaced by the false condition's other number ({@code AND 2=2} for {@code AND 1=2}), quotes
+     * and spacing kept. {@code null} for any other alert, or when the attack and the restricting
+     * value differ in more than one comparison of numbers.
+     *
+     * <p>SQL gives two true conditions the same rows. An application that reads the value as text,
+     * such as a search that matches any of its words, shows the rows that match {@code 2} with the
+     * second, as it did with the false condition.
+     *
+     * @param alert the alert.
+     * @return the value, or {@code null}.
+     */
+    public static String secondTruth(Alert alert) {
+        String attack = alert.getAttack();
+        String restricting = restrictingValue(alert);
+        if (alert.getPluginId() != SQL_INJECTION || attack == null || restricting == null) {
+            return null;
+        }
+        int differ = 0;
+        int shorter = Math.min(attack.length(), restricting.length());
+        while (differ < shorter && attack.charAt(differ) == restricting.charAt(differ)) {
+            differ++;
+        }
+        Matcher falseOne = SQL_COMPARISON.matcher(restricting);
+        boolean found = false;
+        while (falseOne.find()) {
+            if (falseOne.start() <= differ && differ < falseOne.end()) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return null;
+        }
+        Matcher trueOne = SQL_COMPARISON.matcher(attack).region(falseOne.start(), attack.length());
+        if (!trueOne.lookingAt()
+                || !attack.substring(0, trueOne.start())
+                        .equals(restricting.substring(0, falseOne.start()))
+                || !attack.substring(trueOne.end()).equals(restricting.substring(falseOne.end()))
+                || !trueOne.group(2).equals(trueOne.group(4))
+                || falseOne.group(2).equals(falseOne.group(4))) {
+            return null;
+        }
+        String number =
+                falseOne.group(4).equals(trueOne.group(2)) ? falseOne.group(2) : falseOne.group(4);
+        return attack.substring(0, trueOne.start(2))
+                + number
+                + attack.substring(trueOne.end(2), trueOne.start(4))
+                + number
+                + attack.substring(trueOne.end(4));
+    }
+
+    /**
+     * Tells whether the alert should be dropped after its attack and the {@link #secondTruth(Alert)
+     * second true condition} were sent, one right after the other, after the original value: when
+     * the attack still gets the original page, and the second true condition gets another one, with
+     * the same status and the values sent (and their HTML escapes) taken out of all three. Counts
+     * and logs it if so.
+     *
+     * @param alert an alert for which {@link #secondTruth(Alert)} is not {@code null}.
+     * @param recorded the original request as recorded before the scan, with its response.
+     * @param original the original request sent again, or {@code null} if it could not be sent.
+     * @param truth the request with the alert's attack, sent after it, or {@code null}.
+     * @param secondTruth the request with the second true condition, sent right after, or {@code
+     *     null}.
+     * @param originalValue the parameter's original value, or {@code null} if not known.
+     * @return {@code true} if the two true conditions get different pages.
+     */
+    public static boolean dropAfterSecondTruth(
+            Alert alert,
+            HttpMessage recorded,
+            HttpMessage original,
+            HttpMessage truth,
+            HttpMessage secondTruth,
+            String originalValue) {
+        String second = secondTruth(alert);
+        if (second == null
+                || original == null
+                || truth == null
+                || secondTruth == null
+                || !samePageKind(recorded, original)) {
+            return false;
+        }
+        int status = original.getResponseHeader().getStatusCode();
+        if (truth.getResponseHeader().getStatusCode() != status
+                || secondTruth.getResponseHeader().getStatusCode() != status) {
+            return false;
+        }
+        String[] sent = {originalValue, alert.getAttack(), restrictingValue(alert), second};
+        String one = withoutValues(original.getResponseBody().toString(), sent);
+        String two = withoutValues(truth.getResponseBody().toString(), sent);
+        String three = withoutValues(secondTruth.getResponseBody().toString(), sent);
+        if (!one.equals(two) || two.equals(three)) {
+            return false;
+        }
+        dropped(
+                alert,
+                "a second true condition ("
+                        + second
+                        + ") gets another page than the attack: the value is read as text, not"
+                        + " as SQL");
+        return true;
+    }
+
+    /**
+     * The header an alert of the Bypassing 403 rule sent and a value for it that names nothing the
+     * rule's does.
+     *
+     * @param name the header's name, in lower case.
+     * @param value the value the rule sent.
+     * @param controlValue the control's value.
+     */
+    public record HeaderControl(String name, String value, String controlValue) {}
+
+    /**
+     * The control for a Bypassing 403 alert that came through a header, or {@code null} for any
+     * other alert. The rule sends a path in {@code X-Original-URL}, {@code X-Rewrite-URL} and
+     * {@code Referer}, to the site's root or {@code /anything}, and the loopback address in headers
+     * that may carry a client's address, and reports any 200. A path header's control is a {@link
+     * #lookalike(String) path of the same shape} that names nothing; an address header's is an
+     * address of TEST-NET-3.
+     *
+     * @param alert the alert.
+     * @return the control, or {@code null}.
+     */
+    public static HeaderControl headerControl(Alert alert) {
+        String attack = alert.getAttack();
+        if (alert.getPluginId() != FORBIDDEN_BYPASS
+                || alert.getMessage() == null
+                || attack == null) {
+            return null;
+        }
+        int colon = attack.indexOf(':');
+        if (colon <= 0) {
+            return null;
+        }
+        String name = attack.substring(0, colon).strip().toLowerCase(java.util.Locale.ROOT);
+        String value = attack.substring(colon + 1).strip();
+        String control;
+        if (PATH_HEADERS.contains(name)) {
+            control = lookalike(value);
+        } else if (ADDRESS_HEADERS.contains(name)) {
+            control = UNTRUSTED_ADDRESS;
+        } else {
+            return null;
+        }
+        String sent = alert.getMessage().getRequestHeader().getHeader(name);
+        if (value.isEmpty()
+                || control.equals(value)
+                || sent == null
+                || !value.equals(sent.strip())) {
+            return null;
+        }
+        return new HeaderControl(name, value, control);
+    }
+
+    /**
+     * Tells whether an active alert needs its request and a {@link #headerControl(Alert) control}
+     * sent before it is kept, while the checks are on.
+     *
+     * @param alert the alert.
+     * @return {@code true} if the caller should send the two requests.
+     */
+    public static boolean needsHeaderControl(Alert alert) {
+        return headerControl(alert) != null && isEnabled();
+    }
+
+    /**
+     * Tells whether the alert should be dropped after its request and the control were sent, one
+     * right after the other: when both get the same status and the same page, with the two header
+     * values (and their HTML escapes) taken out of both, the site ignores the header. Counts and
+     * logs it if so.
+     *
+     * @param alert an alert for which {@link #needsHeaderControl(Alert)} is {@code true}.
+     * @param control the alert's control.
+     * @param attack the alert's request sent again, or {@code null} if it could not be sent.
+     * @param sentControl the control sent right after it, or {@code null} if it could not be sent.
+     * @return {@code true} if both get the same page.
+     */
+    public static boolean dropAfterHeaderControl(
+            Alert alert, HeaderControl control, HttpMessage attack, HttpMessage sentControl) {
+        if (attack == null
+                || sentControl == null
+                || attack.getResponseHeader().isEmpty()
+                || attack.getResponseHeader().getStatusCode()
+                        != sentControl.getResponseHeader().getStatusCode()) {
+            return false;
+        }
+        String[] sent = {control.value(), control.controlValue()};
+        if (!withoutValues(attack.getResponseBody().toString(), sent)
+                .equals(withoutValues(sentControl.getResponseBody().toString(), sent))) {
+            return false;
+        }
+        dropped(
+                alert,
+                "the same request with "
+                        + control.controlValue()
+                        + " in the header gets the same page");
         return true;
     }
 

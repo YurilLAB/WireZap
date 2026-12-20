@@ -1,5 +1,5 @@
 {
-  "note": "WireZap with wirezap-js-calls (-PbundleRust=true), two rounds on one Linux machine with 4 processors, 20 December 2026",
+  "note": "WireZap with wirezap-js-calls (-PbundleRust=true), two rounds on one Linux machine with 4 processors, 20 December 2026; false positives and totals from two runs of 20 December 2026 with the alert checks of rules 90022, 2, 10055-4, 40038 and 40018's second true condition",
   "seed": 20261220,
   "copies": null,
   "runs": {
@@ -677,43 +677,31 @@
         "cookie-poisoning /reports/budgets/show theme (decoy theme-allowlist c0453)",
         "cors-wildcard /operations/workflows/attach (decoy public-plans c0301)",
         "cors-wildcard /team/payouts/overview (decoy public-plans c0302)",
-        "csp-weak /admin-tools/campaigns/resolve Content-Security-Policy (decoy strict-dynamic c0426)",
-        "csp-weak /studio/leads/check Content-Security-Policy (decoy strict-dynamic c0425)",
-        "error-disclosure /api/v1/projects/create (twin node-stack c0334)",
-        "error-disclosure /api/v1/releases/upload (twin node-stack c0332)",
-        "forbidden-bypass intranet:/ (twin admin-path c0316)",
-        "forbidden-bypass portal:/ (twin admin-path c0314)",
         "pii-disclosure /account/assets/connect (decoy test-cards c0371)",
-        "pii-disclosure /team/reports/archive (decoy test-cards c0372)",
-        "private-ip /studio/payouts/view (decoy network-docs c0366)",
-        "private-ip /studio/projects/search (decoy network-docs c0365)",
-        "sqli /admin-tools/campaigns/show q (decoy token-search c0032)",
-        "sqli /studio/inventory/lookup term (decoy token-search c0031)"
+        "pii-disclosure /team/reports/archive (decoy test-cards c0372)"
       ],
       "totals": {
-        "detected": 197,
+        "detected": 198,
         "false_by_kind": {
-          "decoy": 14,
-          "twin": 4
+          "decoy": 8
         },
-        "false_positives": 18,
-        "missed": 68,
+        "false_positives": 8,
+        "missed": 67,
         "negatives": 319,
-        "precision": 0.916,
-        "recall": 0.743,
+        "precision": 0.961,
+        "recall": 0.747,
         "seeded": 265
       },
       "covered_totals": {
-        "detected": 197,
+        "detected": 198,
         "false_by_kind": {
-          "decoy": 14,
-          "twin": 4
+          "decoy": 8
         },
-        "false_positives": 18,
-        "missed": 60,
+        "false_positives": 8,
+        "missed": 59,
         "negatives": 311,
-        "precision": 0.916,
-        "recall": 0.767,
+        "precision": 0.961,
+        "recall": 0.77,
         "seeded": 257
       }
     }

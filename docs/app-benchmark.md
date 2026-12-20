@@ -344,6 +344,27 @@ Variants of the classes a rule covers that neither product found in any round:
 
 <p align="center"><img src="images/appbench/appbench-crawl.svg" width="900" alt="Bar charts of the share of entries each spider reached, overall and by the way an entry is found."></p>
 
+### Since the second round
+
+Later on 20 December 2026, WireZap began checking five more alert shapes against the alert's own response, or
+against a control request ([the checks](browser-evidence-plan.md#alerts-their-own-response-disproves)). Run twice
+on the same site and seed, it found the same 198 bugs. It reported 8 false positives instead of 18, all decoys
+that ZAP 2.17.1 reports too. The 10 it no longer reports:
+
+| Kind | Cases | Why it is no longer reported |
+| --- | --- | --- |
+| Fixed twin | `node-stack` (2) | A status 500 whose JSON says only `internal error`: that phrase is in the error rule's own list, but names nothing |
+| Fixed twin | `admin-path` (2) | `X-Original-URL` sent to a root page that ignores it; a path in the header that names nothing gets the same page |
+| Decoy | `token-search` (2) | A search that matches any word: `AND 2=2` shows other rows than `AND 1=1`, where SQL would show the same |
+| Decoy | `strict-dynamic` (2) | `worker-src` falls back to a `script-src` with a nonce and `'strict-dynamic'`, which ignores its `https:` |
+| Decoy | `network-docs` (2) | `10.0.0.0/8` and the like name the private ranges, not a host |
+
+The 8 left are the theme cookie without `HttpOnly`, a theme cookie set only from a list, the public price list
+with `Access-Control-Allow-Origin: *`, and the payment documentation's test card number, two of each. Telling them
+from the bugs they resemble takes knowing what the data means. A test card number is what a staging site shows
+for its customers' cards, so the alert is kept. The detection corpus, the OWASP Benchmark's four sections and
+DVWA gave the same findings as before. [Rows](benchmarks/appbench-2026-12-20-precision.jsonl)
+
 ### What the results show
 
 - **Both products miss the same modern variants.** Neither found, in any round, SQL injection in an `ORDER BY`

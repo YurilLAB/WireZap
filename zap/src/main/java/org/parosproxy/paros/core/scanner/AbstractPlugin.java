@@ -442,7 +442,10 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
      * hold (see {@link AlertPrecision}). A Path Traversal file name alert is checked by sending its
      * request once more without following redirects, and a SQL Injection alert of the boolean check
      * by sending the original request and then the one with the alert's attack (or the restricting
-     * value) again; if they cannot be sent, it is kept.
+     * value) again, and for one that restricted the data, the attack and a second true condition
+     * after them. A Bypassing 403 alert that came through a header is checked by sending its
+     * request and the same request with a header value that names nothing. If they cannot be sent,
+     * it is kept.
      */
     private boolean disprovedByOwnMessage(Alert alert) {
         if (AlertPrecision.drop(alert)) {
@@ -464,8 +467,43 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
                 logger.debug("Could not check alert {}: {}", alert.getAlertRef(), e.getMessage());
                 return false;
             }
-            return AlertPrecision.dropAfterComparison(
-                    alert, getBaseMsg(), original, other, originalValue(), restricting);
+            if (AlertPrecision.dropAfterComparison(
+                    alert, getBaseMsg(), original, other, originalValue(), restricting)) {
+                return true;
+            }
+            String second = AlertPrecision.secondTruth(alert);
+            if (second == null) {
+                return false;
+            }
+            HttpMessage truth = withValue(alert.getAttack());
+            HttpMessage again = withValue(second);
+            if (truth == null || again == null) {
+                return false;
+            }
+            try {
+                sendAndReceive(truth, false);
+                sendAndReceive(again, false);
+            } catch (IOException | RuntimeException e) {
+                logger.debug("Could not check alert {}: {}", alert.getAlertRef(), e.getMessage());
+                return false;
+            }
+            return AlertPrecision.dropAfterSecondTruth(
+                    alert, getBaseMsg(), original, truth, again, originalValue());
+        }
+        if (AlertPrecision.needsHeaderControl(alert)) {
+            AlertPrecision.HeaderControl control = AlertPrecision.headerControl(alert);
+            HttpMessage attack = alert.getMessage().cloneRequest();
+            HttpMessage ignored = alert.getMessage().cloneRequest();
+            ignored.getRequestHeader().setHeader(control.name(), control.controlValue());
+            try {
+                // As the rule sends them, one right after the other.
+                sendAndReceive(attack);
+                sendAndReceive(ignored);
+            } catch (IOException | RuntimeException e) {
+                logger.debug("Could not check alert {}: {}", alert.getAlertRef(), e.getMessage());
+                return false;
+            }
+            return AlertPrecision.dropAfterHeaderControl(alert, control, attack, ignored);
         }
         if (AlertPrecision.needsControl(alert)) {
             AlertPrecision.ControlPair control = AlertPrecision.control(alert);

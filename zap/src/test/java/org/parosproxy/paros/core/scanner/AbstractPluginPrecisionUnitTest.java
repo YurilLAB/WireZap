@@ -527,6 +527,154 @@ class AbstractPluginPrecisionUnitTest extends WithConfigsTest {
         verify(parent).alertFound(any(Alert.class));
     }
 
+    /** Answers each request by the value of its password, decoded. */
+    private void answerByPassword(java.util.function.Function<String, String> bodyOf)
+            throws IOException {
+        lenient()
+                .doAnswer(
+                        invocation -> {
+                            HttpMessage probe = invocation.getArgument(0);
+                            String query = probe.getRequestHeader().getURI().getEscapedQuery();
+                            String value =
+                                    java.net.URLDecoder.decode(
+                                            query.substring("password=".length()),
+                                            java.nio.charset.StandardCharsets.UTF_8);
+                            probes.add(value);
+                            probe.setResponseHeader(
+                                    new HttpResponseHeader(
+                                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"));
+                            probe.setResponseBody(bodyOf.apply(value));
+                            return null;
+                        })
+                .when(sender)
+                .sendAndReceive(any(HttpMessage.class), eq(false));
+    }
+
+    private void raiseLessData() throws Exception {
+        String lessKey = "ascanrules.sqlinjection.alert.booleanbased.extrainfo.dataexists";
+        String lessNote = "Data was returned for the original parameter.";
+        given(Constant.messages.containsKey(lessKey)).willReturn(true);
+        given(Constant.messages.getString(lessKey)).willReturn(lessNote);
+        scanWith(
+                "bar' AND '1'='1' -- ",
+                "bar' AND '1'='1' -- ",
+                "using the boolean conditions [bar' AND '1'='1' -- ] and [bar' AND '1'='2' -- ]\n"
+                        + lessNote);
+    }
+
+    @Test
+    void shouldDropALessDataSqlAlertWhenASecondTrueConditionGetsAnotherPage() throws Exception {
+        // Given: a search that matches any word of the value; "2" matches another row.
+        answerByPassword(
+                value ->
+                        value.contains("'2'")
+                                ? "<p>foo</p><p>Q2 budget</p>"
+                                : value.contains("'1'='2'") ? "<p>none</p>" : "<p>foo</p>");
+        // When
+        raiseLessData();
+        // Then
+        verify(parent, never()).alertFound(any(Alert.class));
+        assertThat(
+                probes,
+                is(
+                        equalTo(
+                                List.of(
+                                        "bar",
+                                        "bar' AND '1'='2' -- ",
+                                        "bar' AND '1'='1' -- ",
+                                        "bar' AND '2'='2' -- "))));
+    }
+
+    @Test
+    void shouldKeepALessDataSqlAlertWhenBothTrueConditionsGetTheOriginalPage() throws Exception {
+        // Given: SQL, where AND 1=2 shows no rows and both true conditions show the original's.
+        answerByPassword(value -> value.contains("'1'='2'") ? "<p>none</p>" : "<p>foo</p>");
+        // When
+        raiseLessData();
+        // Then
+        verify(parent).alertFound(any(Alert.class));
+        assertThat(probes.size(), is(equalTo(4)));
+    }
+
+    /** Answers each request by the X-Original-URL it carries, following redirects as the rule. */
+    private void answerByOriginalUrl(java.util.function.Function<String, String> responseOf)
+            throws IOException {
+        lenient()
+                .doAnswer(
+                        invocation -> {
+                            HttpMessage probe = invocation.getArgument(0);
+                            String path = probe.getRequestHeader().getHeader("X-Original-URL");
+                            probes.add(path);
+                            String[] response = responseOf.apply(path).split("\n", 2);
+                            probe.setResponseHeader(
+                                    new HttpResponseHeader(
+                                            response[0] + "\r\nContent-Type: text/html\r\n"));
+                            probe.setResponseBody(response[1]);
+                            return null;
+                        })
+                .when(sender)
+                .sendAndReceive(
+                        any(HttpMessage.class),
+                        org.mockito.ArgumentMatchers
+                                .<org.zaproxy.zap.network.HttpRequestConfig>any());
+    }
+
+    /** Raises a Bypassing 403 alert on the site's root with X-Original-URL: /admin. */
+    private void raiseHeaderBypass() throws Exception {
+        AbstractPlugin plugin = PluginTestUtils.createAbstractPlugin(40038);
+        plugin.init(new HttpMessage(new URI("http://shop.example/admin", true)), parent);
+        HttpMessage message = new HttpMessage(new URI("http://shop.example/", true));
+        message.getRequestHeader().setHeader("x-original-url", "/admin");
+        message.setResponseHeader("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n");
+        message.setResponseBody("<p>Home</p>");
+        plugin.newAlert()
+                .setAttack("x-original-url: /admin")
+                .setOtherInfo("http://shop.example/admin")
+                .setMessage(message)
+                .raise();
+    }
+
+    @Test
+    void shouldDropAHeaderBypassWhenTheSiteIgnoresTheHeader() throws Exception {
+        // Given
+        answerByOriginalUrl(path -> "HTTP/1.1 200 OK\n<p>Home</p>");
+        // When
+        raiseHeaderBypass();
+        // Then
+        verify(parent, never()).alertFound(any(Alert.class));
+        assertThat(probes, is(equalTo(List.of("/admin", "/nqzva"))));
+    }
+
+    @Test
+    void shouldKeepAHeaderBypassWhenTheSiteServesTheHeadersPath() throws Exception {
+        // Given
+        answerByOriginalUrl(
+                path ->
+                        "/admin".equals(path)
+                                ? "HTTP/1.1 200 OK\n<p>Admin console</p>"
+                                : "HTTP/1.1 404 Not Found\n<p>No such page</p>");
+        // When
+        raiseHeaderBypass();
+        // Then
+        verify(parent).alertFound(any(Alert.class));
+        assertThat(probes, is(equalTo(List.of("/admin", "/nqzva"))));
+    }
+
+    @Test
+    void shouldKeepAHeaderBypassWhenTheControlCannotBeSent() throws Exception {
+        // Given
+        doThrow(new IOException("reset"))
+                .when(sender)
+                .sendAndReceive(
+                        any(HttpMessage.class),
+                        org.mockito.ArgumentMatchers
+                                .<org.zaproxy.zap.network.HttpRequestConfig>any());
+        // When
+        raiseHeaderBypass();
+        // Then
+        verify(parent).alertFound(any(Alert.class));
+    }
+
     /**
      * A SQL injection rule that raises one alert of its boolean check on the parameter it scans.
      */
