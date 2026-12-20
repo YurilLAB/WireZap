@@ -85,6 +85,9 @@
 // WireZap: 2026/12/12 Check SQL injection's boolean alerts again before raising them, and let a
 // parameter rule complete an alert first (an attack in a parameter's name says so). A pause that
 // begins while a request waits for its delay or for the site holds the request too.
+// WireZap: 2026/12/20 Keep apart the scans of bundled rules whose shared state is not safe for
+// concurrent use (SharedStateRules). Check Source Code Disclosure - File Inclusion and the MongoDB
+// rule's operator alerts against a control before raising them.
 package org.parosproxy.paros.core.scanner;
 
 import java.io.IOException;
@@ -423,6 +426,18 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
     }
 
     /**
+     * WireZap: a new request with the given name and value in place of the parameter the rule is
+     * attacking, for the checks of {@link AlertPrecision}.
+     *
+     * @param name the name.
+     * @param value the value.
+     * @return the request, or {@code null} if the rule does not attack parameters.
+     */
+    HttpMessage withNameAndValue(String name, String value) {
+        return null;
+    }
+
+    /**
      * WireZap: tells whether an alert's own message shows that the condition it reports does not
      * hold (see {@link AlertPrecision}). A Path Traversal file name alert is checked by sending its
      * request once more without following redirects, and a SQL Injection alert of the boolean check
@@ -451,6 +466,23 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
             }
             return AlertPrecision.dropAfterComparison(
                     alert, getBaseMsg(), original, other, originalValue(), restricting);
+        }
+        if (AlertPrecision.needsControl(alert)) {
+            AlertPrecision.ControlPair control = AlertPrecision.control(alert);
+            HttpMessage attack = withNameAndValue(control.attackName(), control.attackValue());
+            HttpMessage lookalike = withNameAndValue(control.controlName(), control.controlValue());
+            if (attack == null || lookalike == null) {
+                return false;
+            }
+            try {
+                // One right after the other, so the page has no time to change between them.
+                sendAndReceive(attack, false);
+                sendAndReceive(lookalike, false);
+            } catch (IOException | RuntimeException e) {
+                logger.debug("Could not check alert {}: {}", alert.getAlertRef(), e.getMessage());
+                return false;
+            }
+            return AlertPrecision.dropAfterControl(alert, control, attack, lookalike);
         }
         if (!AlertPrecision.needsProbe(alert)) {
             return false;
@@ -527,7 +559,7 @@ public abstract class AbstractPlugin implements Plugin, Comparable<Object> {
         try {
             if (!isStop()) {
                 this.started = new Date();
-                scan();
+                SharedStateRules.run(getId(), this::isStop, this::scan);
             }
 
         } catch (Exception e) {

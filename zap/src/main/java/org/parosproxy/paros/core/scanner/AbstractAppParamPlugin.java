@@ -48,6 +48,7 @@
 // and attack only the names a probe shows the application reads (ParameterNameProbes).
 // WireZap: Attack with one more character the values whose last one the application drops
 // (VariantCutTails, CutTailProbes), and say so in the alert.
+// WireZap: Build a request with another name and value for the checks of AlertPrecision
 package org.parosproxy.paros.core.scanner;
 
 import java.util.ArrayList;
@@ -328,6 +329,17 @@ public abstract class AbstractAppParamPlugin extends AbstractAppPlugin {
         }
         HttpMessage message = getNewMsg();
         variant.setParameter(message, originalPair, originalPair.getName(), value);
+        return message;
+    }
+
+    /** WireZap: a new request with the given name and value in place of the parameter attacked. */
+    @Override
+    HttpMessage withNameAndValue(String name, String value) {
+        if (variant == null || originalPair == null) {
+            return null;
+        }
+        HttpMessage message = getNewMsg();
+        variant.setParameter(message, originalPair, name, value);
         return message;
     }
 

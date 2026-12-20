@@ -403,6 +403,130 @@ class AbstractPluginPrecisionUnitTest extends WithConfigsTest {
                                         "http://shop.example/login?password=bar%27+OR+%271%27%3D%271%27+--+"))));
     }
 
+    /** Answers each request by its query, with the body the given function makes of it. */
+    private void answerByQuery(java.util.function.Function<String, String> bodyOf)
+            throws IOException {
+        lenient()
+                .doAnswer(
+                        invocation -> {
+                            HttpMessage probe = invocation.getArgument(0);
+                            String query = probe.getRequestHeader().getURI().getEscapedQuery();
+                            probes.add(query);
+                            probe.setResponseHeader(
+                                    new HttpResponseHeader(
+                                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"));
+                            probe.setResponseBody(bodyOf.apply(query));
+                            return null;
+                        })
+                .when(sender)
+                .sendAndReceive(any(HttpMessage.class), eq(false));
+    }
+
+    /** Scans {@code ?contact=Ada} with a rule of the given ID that raises one alert. */
+    private void scanContactWith(int ruleId, String attack) throws Exception {
+        Variant variant = mock(Variant.class);
+        NameValuePair contact =
+                new NameValuePair(NameValuePair.TYPE_QUERY_STRING, "contact", "Ada", 0);
+        lenient()
+                .when(variant.setParameter(any(), any(), any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            HttpMessage message = invocation.getArgument(0);
+                            message.getRequestHeader()
+                                    .getURI()
+                                    .setEscapedQuery(
+                                            AbstractPlugin.getURLEncode(invocation.getArgument(2))
+                                                    + "="
+                                                    + AbstractPlugin.getURLEncode(
+                                                            invocation.getArgument(3)));
+                            return null;
+                        });
+        lenient().when(variant.getParamList()).thenReturn(List.of(contact));
+        org.zaproxy.zap.extension.ascan.VariantFactory factory =
+                mock(org.zaproxy.zap.extension.ascan.VariantFactory.class);
+        lenient().when(factory.createVariants(any(), any())).thenReturn(List.of(variant));
+        RaisingRule rule = new RaisingRule(factory, attack, attack, "", ruleId);
+        HttpMessage recorded =
+                new HttpMessage(new URI("http://shop.example/contacts/view?contact=Ada", true));
+        recorded.setResponseHeader("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n");
+        recorded.setResponseBody("<p>Ada</p>");
+        rule.init(recorded, parent);
+        rule.scan();
+    }
+
+    @Test
+    void shouldDropAFileInclusionAlertWhenALookalikeValueGetsTheSamePage() throws Exception {
+        // Given: the page echoes the value, whatever it is.
+        answerByQuery(query -> "<contact><name>" + query.substring(8) + "</name></contact>");
+        // When: the rule saw the page's own file name, view, give another page than its random
+        // value.
+        scanContactWith(43, "view");
+        // Then
+        verify(parent, never()).alertFound(any(Alert.class));
+        assertThat(probes, is(equalTo(List.of("contact=view", "contact=ivrj"))));
+    }
+
+    @Test
+    void shouldKeepAFileInclusionAlertWhenThePageIncludesTheFile() throws Exception {
+        // Given: the file name gets the file's source; a name of no file gets an error.
+        answerByQuery(
+                query ->
+                        query.equals("contact=view")
+                                ? "<?php include 'header.php'; echo $contact; ?>"
+                                : "<p>No such template</p>");
+        // When
+        scanContactWith(43, "view");
+        // Then
+        verify(parent).alertFound(any(Alert.class));
+    }
+
+    @Test
+    void shouldDropAMongoOperatorAlertWhenAnUnknownOperatorChangesThePageTheSameWay()
+            throws Exception {
+        // Given: an XML API that answers any name with brackets with a parse error.
+        answerByQuery(
+                query ->
+                        query.startsWith("contact%5B")
+                                ? "<error>Malformed element name</error>"
+                                : "<contact>Ada</contact>");
+        // When
+        scanContactWith(40033, "contact[$ne]");
+        // Then
+        verify(parent, never()).alertFound(any(Alert.class));
+        assertThat(probes, is(equalTo(List.of("contact%5B%24ne%5D=", "contact%5B%24nx%5D="))));
+    }
+
+    @Test
+    void shouldKeepAMongoOperatorAlertWhenTheOperatorRuns() throws Exception {
+        // Given: Express's qs passes {$ne: ""} to MongoDB, which rejects an unknown operator.
+        answerByQuery(
+                query ->
+                        query.startsWith("contact%5B%24ne%5D")
+                                ? "<p>Every contact: Ada, Bob, Carol</p>"
+                                : "<p>MongoServerError: unknown operator: $nx</p>");
+        // When
+        scanContactWith(40033, "contact[$ne]");
+        // Then
+        verify(parent).alertFound(any(Alert.class));
+    }
+
+    @Test
+    void shouldSendTheMongoRuleRegexValueWithItsOperator() throws Exception {
+        answerByQuery(query -> "<p>same</p>");
+        scanContactWith(40033, "contact[$regex]");
+        assertThat(
+                probes, is(equalTo(List.of("contact%5B%24regex%5D=.*", "contact%5B%24nx%5D=.*"))));
+    }
+
+    @Test
+    void shouldKeepAControlledAlertWhenTheControlCannotBeSent() throws Exception {
+        doThrow(new IOException("reset"))
+                .when(sender)
+                .sendAndReceive(any(HttpMessage.class), eq(false));
+        scanContactWith(43, "view");
+        verify(parent).alertFound(any(Alert.class));
+    }
+
     /**
      * A SQL injection rule that raises one alert of its boolean check on the parameter it scans.
      */
@@ -411,16 +535,27 @@ class AbstractPluginPrecisionUnitTest extends WithConfigsTest {
         private final String attack;
         private final String attached;
         private final String otherInfo;
+        private final int id;
 
         RaisingRule(
                 org.zaproxy.zap.extension.ascan.VariantFactory factory,
                 String attack,
                 String attached,
                 String otherInfo) {
+            this(factory, attack, attached, otherInfo, 40018);
+        }
+
+        RaisingRule(
+                org.zaproxy.zap.extension.ascan.VariantFactory factory,
+                String attack,
+                String attached,
+                String otherInfo,
+                int id) {
             this.factory = factory;
             this.attack = attack;
             this.attached = attached;
             this.otherInfo = otherInfo;
+            this.id = id;
         }
 
         @Override
@@ -448,7 +583,7 @@ class AbstractPluginPrecisionUnitTest extends WithConfigsTest {
 
         @Override
         public int getId() {
-            return 40018;
+            return id;
         }
 
         @Override

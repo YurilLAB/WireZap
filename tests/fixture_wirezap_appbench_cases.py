@@ -1287,7 +1287,9 @@ def _stored(title, field_title):
             value = str(request.arg(case.param, case.location))[:300]
             with lock:
                 store.append(value)
-                del store[:-20]
+                # The whole thread is kept, so whether a stored value is still shown never depends on
+                # how many requests other rules sent in between (a bound keeps memory in check).
+                del store[:-5000]
             if case.location == "json":
                 return json_reply({"saved": True, "view": case.related[0]})
             return page(title, f'<p>Saved. <a href="{case.related[0]}">See all {field_title}</a>.</p>',

@@ -31,6 +31,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -75,6 +76,14 @@ import org.zaproxy.zap.utils.Stats;
  *       the page changed between the rule's requests (other requests changed the data it shows), so
  *       the difference did not come from the parameter. See {@link #dropAfterComparison(Alert,
  *       HttpMessage, HttpMessage, HttpMessage, String, String)}.
+ *   <li>Source Code Disclosure - File Inclusion (43), which found that the page's own file name as
+ *       the value gives another page than a random value, when a value of the same shape that names
+ *       no file gets the same page: the page echoes or parses the value, it does not include a
+ *       file.
+ *   <li>NoSQL Injection - MongoDB (40033), which found that appending a query operator such as
+ *       {@code [$ne]} to the parameter's name changes the page, when an operator MongoDB does not
+ *       have ({@code [$nx]}) changes it the same way: the name was broken, no operator was run. See
+ *       {@link #dropAfterControl(Alert, ControlPair, HttpMessage, HttpMessage)}.
  * </ul>
  *
  * <p>{@code -config wirezap.alerts.precision=false} turns the checks off. Dropped alerts are
@@ -97,6 +106,17 @@ public final class AlertPrecision {
     static final int VULNERABLE_LIBRARY = 10003;
     static final int PATH_TRAVERSAL = 6;
     static final String PATH_TRAVERSAL_FILE_NAME = "6-5";
+    static final int SOURCE_FILE_INCLUSION = 43;
+    static final int MONGODB_INJECTION = 40033;
+
+    /**
+     * An operator MongoDB does not have, appended to a name as the MongoDB rule appends its own.
+     */
+    static final String UNKNOWN_OPERATOR = "[$nx]";
+
+    /** The operators the MongoDB rule appends to a parameter's name, and the value it sends. */
+    private static final Map<String, String> MONGODB_OPERATOR_VALUES =
+            Map.of("[$ne]", "", "[$regex]", ".*", "[$gt]", "0", "[$eq]", "");
 
     /**
      * The SQL Injection rule's note on the alerts of its boolean check that got more data with
@@ -844,6 +864,127 @@ public final class AlertPrecision {
                         + (restrictingValue == null ? "the attack" : "the restricting value")
                         + ", gets the same page: the difference came from the page changing"
                         + " between the rule's requests");
+        return true;
+    }
+
+    /**
+     * The attack an alert reports and a control that should get the same page if the alert is
+     * wrong: a parameter name and value each.
+     *
+     * @param attackName the parameter's name in the attack.
+     * @param attackValue the attack's value.
+     * @param controlName the parameter's name in the control.
+     * @param controlValue the control's value.
+     */
+    public record ControlPair(
+            String attackName, String attackValue, String controlName, String controlValue) {}
+
+    /**
+     * Tells whether an active alert needs its attack and a control sent before it is kept (see
+     * {@link #control(Alert)}), while the checks are on.
+     *
+     * @param alert the alert.
+     * @return {@code true} if the caller should send the two requests.
+     */
+    public static boolean needsControl(Alert alert) {
+        return alert.getMessage() != null && control(alert) != null && isEnabled();
+    }
+
+    /**
+     * The attack and control for an alert of Source Code Disclosure - File Inclusion (43) or of the
+     * MongoDB rule's operator check (40033), or {@code null} for any other alert.
+     *
+     * <ul>
+     *   <li>43: the attack is the file name the rule sent; the control is a {@link
+     *       #lookalike(String) value of the same shape} that names no file.
+     *   <li>40033: the attack is the parameter's name with the operator the rule appended, and the
+     *       value it sends with it; the control is the name with an operator MongoDB does not have.
+     * </ul>
+     *
+     * @param alert the alert.
+     * @return the control, or {@code null}.
+     */
+    public static ControlPair control(Alert alert) {
+        String param = alert.getParam();
+        String attack = alert.getAttack();
+        if (param == null || param.isEmpty() || attack == null || attack.isEmpty()) {
+            return null;
+        }
+        if (alert.getPluginId() == SOURCE_FILE_INCLUSION) {
+            String lookalike = lookalike(attack);
+            return lookalike.equals(attack)
+                    ? null
+                    : new ControlPair(param, attack, param, lookalike);
+        }
+        if (alert.getPluginId() == MONGODB_INJECTION && attack.startsWith(param)) {
+            String operator = attack.substring(param.length());
+            String value = MONGODB_OPERATOR_VALUES.get(operator);
+            if (value != null) {
+                return new ControlPair(attack, value, param + UNKNOWN_OPERATOR, value);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * A value of the same shape that names nothing the original names: every letter rotated by 13
+     * and every digit by 5, everything else (dots, slashes, dashes) kept.
+     *
+     * @param value the value.
+     * @return the lookalike.
+     */
+    static String lookalike(String value) {
+        StringBuilder out = new StringBuilder(value.length());
+        for (char c : value.toCharArray()) {
+            if (c >= 'a' && c <= 'z') {
+                out.append((char) ('a' + (c - 'a' + 13) % 26));
+            } else if (c >= 'A' && c <= 'Z') {
+                out.append((char) ('A' + (c - 'A' + 13) % 26));
+            } else if (c >= '0' && c <= '9') {
+                out.append((char) ('0' + (c - '0' + 5) % 10));
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    /**
+     * Tells whether the alert should be dropped after its attack and the control were sent again,
+     * one right after the other, and counts and logs it if so: when both get the same status and
+     * the same page, with the names and values sent (and their HTML escapes) taken out of both, the
+     * difference the rule saw did not come from what it reports.
+     *
+     * @param alert an alert for which {@link #needsControl(Alert)} is {@code true}.
+     * @param control the alert's {@link #control(Alert) control}.
+     * @param attack the attack sent again, or {@code null} if it could not be sent.
+     * @param sentControl the control sent right after it, or {@code null} if it could not be sent.
+     * @return {@code true} if both get the same page.
+     */
+    public static boolean dropAfterControl(
+            Alert alert, ControlPair control, HttpMessage attack, HttpMessage sentControl) {
+        if (attack == null
+                || sentControl == null
+                || attack.getResponseHeader().isEmpty()
+                || attack.getResponseHeader().getStatusCode()
+                        != sentControl.getResponseHeader().getStatusCode()) {
+            return false;
+        }
+        String[] sent = {
+            control.attackName(),
+            control.attackValue(),
+            control.controlName(),
+            control.controlValue()
+        };
+        if (!withoutValues(attack.getResponseBody().toString(), sent)
+                .equals(withoutValues(sentControl.getResponseBody().toString(), sent))) {
+            return false;
+        }
+        dropped(
+                alert,
+                alert.getPluginId() == SOURCE_FILE_INCLUSION
+                        ? "a value of the same shape that names no file gets the same page"
+                        : "an operator MongoDB does not have changes the page the same way");
         return true;
     }
 

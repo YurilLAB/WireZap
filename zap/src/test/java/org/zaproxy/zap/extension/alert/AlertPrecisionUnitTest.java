@@ -25,6 +25,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.lessThan;
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.BDDMockito.given;
 
 import java.nio.charset.StandardCharsets;
@@ -91,6 +92,84 @@ class AlertPrecisionUnitTest extends WithConfigsTest {
         alert.setMessage(message);
         alert.setUri(message.getRequestHeader().getURI().toString());
         return alert;
+    }
+
+    private static HttpMessage page(String status, String body) throws Exception {
+        return message(
+                "http://shop.example/contacts/view", status, "Content-Type: text/html\r\n", body);
+    }
+
+    private static Alert controlled(int pluginId, String param, String attack) {
+        Alert alert = new Alert(pluginId);
+        alert.setParam(param);
+        alert.setAttack(attack);
+        return alert;
+    }
+
+    @Test
+    void shouldControlAFileInclusionAlertWithALookalikeOfItsFileName() {
+        assertThat(
+                AlertPrecision.control(controlled(43, "contact", "view")),
+                is(equalTo(new AlertPrecision.ControlPair("contact", "view", "contact", "ivrj"))));
+    }
+
+    @Test
+    void shouldKeepTheShapeOfALookalike() {
+        assertThat(
+                AlertPrecision.lookalike("../WEB-INF/web2.xml"),
+                is(equalTo("../JRO-VAS/jro7.kzy")));
+    }
+
+    @Test
+    void shouldNotControlAFileInclusionAlertWhoseValueHasNoLetterOrDigit() {
+        assertThat(AlertPrecision.control(controlled(43, "contact", "../")), is(nullValue()));
+    }
+
+    @Test
+    void shouldControlAMongoOperatorAlertWithAnOperatorMongoDbDoesNotHave() {
+        assertThat(
+                AlertPrecision.control(controlled(40033, "contact", "contact[$gt]")),
+                is(
+                        equalTo(
+                                new AlertPrecision.ControlPair(
+                                        "contact[$gt]", "0", "contact[$nx]", "0"))));
+        assertThat(
+                AlertPrecision.control(controlled(40033, "contact", "contact[$ne]")).attackValue(),
+                is(equalTo("")));
+    }
+
+    @Test
+    void shouldNotControlOtherMongoAlertsOrOtherRules() {
+        // The rule's error and JSON checks, an attack on another name, and another rule.
+        assertThat(AlertPrecision.control(controlled(40033, "contact", "'")), is(nullValue()));
+        assertThat(
+                AlertPrecision.control(controlled(40033, "contact", "other[$ne]")),
+                is(nullValue()));
+        assertThat(
+                AlertPrecision.control(controlled(40033, "contact", "contact[$where]")),
+                is(nullValue()));
+        assertThat(AlertPrecision.control(controlled(40018, "contact", "view")), is(nullValue()));
+        assertThat(AlertPrecision.control(controlled(43, "", "view")), is(nullValue()));
+    }
+
+    @Test
+    void shouldKeepAControlledAlertWhoseControlGetsAnotherStatusOrPage() throws Exception {
+        Alert alert = controlled(43, "contact", "view");
+        AlertPrecision.ControlPair control = AlertPrecision.control(alert);
+        HttpMessage attack = page("HTTP/1.1 200 OK", "<p>view</p>");
+        assertThat(
+                AlertPrecision.dropAfterControl(
+                        alert, control, attack, page("HTTP/1.1 404 Not Found", "<p>ivrj</p>")),
+                is(false));
+        assertThat(
+                AlertPrecision.dropAfterControl(
+                        alert, control, attack, page("HTTP/1.1 200 OK", "<p>other ivrj</p>")),
+                is(false));
+        assertThat(AlertPrecision.dropAfterControl(alert, control, attack, null), is(false));
+        assertThat(
+                AlertPrecision.dropAfterControl(
+                        alert, control, attack, page("HTTP/1.1 200 OK", "<p>ivrj</p>")),
+                is(true));
     }
 
     private static Alert applicationError(String status, String evidence, String body)

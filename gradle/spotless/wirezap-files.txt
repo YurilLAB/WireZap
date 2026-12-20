@@ -6,6 +6,7 @@ src/jcstress/java/org/zaproxy/zap/network/CrawlResponseReuseStress.java
 src/jcstress/java/org/zaproxy/zap/session/SessionHttpStateStress.java
 src/main/java/org/parosproxy/paros/core/scanner/CutTailProbes.java
 src/main/java/org/parosproxy/paros/core/scanner/ParameterNameProbes.java
+src/main/java/org/parosproxy/paros/core/scanner/SharedStateRules.java
 src/main/java/org/parosproxy/paros/core/scanner/StateDestroyingRequests.java
 src/main/java/org/parosproxy/paros/core/scanner/ThrottleBackOff.java
 src/main/java/org/parosproxy/paros/core/scanner/VariantCutTails.java
@@ -91,6 +92,7 @@ src/test/java/org/parosproxy/paros/core/scanner/CutTailProbesUnitTest.java
 src/test/java/org/parosproxy/paros/core/scanner/HostProcessScanLastUnitTest.java
 src/test/java/org/parosproxy/paros/core/scanner/ParameterNameProbesUnitTest.java
 src/test/java/org/parosproxy/paros/core/scanner/ScannerUnitTest.java
+src/test/java/org/parosproxy/paros/core/scanner/SharedStateRulesUnitTest.java
 src/test/java/org/parosproxy/paros/core/scanner/StateDestroyingRequestsUnitTest.java
 src/test/java/org/parosproxy/paros/core/scanner/ThrottleBackOffUnitTest.java
 src/test/java/org/parosproxy/paros/core/scanner/VariantCutTailsUnitTest.java
