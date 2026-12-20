@@ -2,7 +2,12 @@ name: Windows installer
 
 # Builds the Windows installers as a release does (on Linux, with the Rust components cross-compiled and
 # bundled), installs each on Windows without a user, and checks that the installed WireZap's Adaptive Spider uses
-# the analyser of scripts it carries. install4j runs in evaluation mode here: the repository has no licence.
+# the analyser of scripts it carries.
+#
+# install4j builds nothing without a licence key. With the repository secret INSTALL4J_LICENSE the real installers
+# are built and installed. Without it the jobs check the installation the installers would make, assembled from the
+# same installer data (the common files and the 64-bit or 32-bit files, at the installation's root, as install4j
+# puts them); install4j's own packing and installing are then not tested, and the run says so.
 
 on:
   workflow_dispatch:
@@ -49,19 +54,40 @@ jobs:
           rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu
           cargo build --release --locked --target x86_64-pc-windows-gnu
           cargo build --release --locked --target i686-pc-windows-gnu
-      - name: Build the installers
-        # The installers task downloads install4j and checks its SHA-256 (installers.gradle.kts).
-        run: .github/scripts/gradle-retry.sh :zap:installers -PbundleRust=true
-      - name: List what was built
-        run: ls -la zap/build/install4j/
+      - name: Build the installers, or the installations they would make
+        env:
+          INSTALL4J_LICENSE: ${{ secrets.INSTALL4J_LICENSE }}
+        run: |
+          out="$RUNNER_TEMP/built"
+          mkdir -p "$out"
+          cp rust/target/x86_64-pc-windows-gnu/release/wirezap-js-calls.exe "$out/x86_64-pc-windows-gnu.exe"
+          cp rust/target/i686-pc-windows-gnu/release/wirezap-js-calls.exe "$out/i686-pc-windows-gnu.exe"
+          if [[ -n "$INSTALL4J_LICENSE" ]]; then
+            # The installers task downloads install4j and checks its SHA-256 (installers.gradle.kts).
+            .github/scripts/gradle-retry.sh :zap:installers -PbundleRust=true
+            ls -la zap/build/install4j/
+            cp zap/build/install4j/*_windows.exe "$out/installer-64.exe"
+            cp zap/build/install4j/*_windows-x32.exe "$out/installer-32.exe"
+            echo "Built the Windows installers with install4j." >> "$GITHUB_STEP_SUMMARY"
+          else
+            message="No INSTALL4J_LICENSE secret: install4j builds nothing without a licence, so the installations the installers would make are assembled from their data and checked. install4j's own packing and installing are not tested."
+            echo "::notice::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            .github/scripts/gradle-retry.sh :zap:prepareCommonInstallerData :zap:prepareWin64InstallerData \
+              :zap:prepareWin32InstallerData -PbundleRust=true
+            for bits in 64 32; do
+              tree="$RUNNER_TEMP/tree-$bits"
+              mkdir -p "$tree"
+              cp -a zap/build/installerData/common/. "$tree/"
+              cp -a "zap/build/installerData/win$bits/." "$tree/"
+              (cd "$tree" && zip -qr "$out/tree-$bits.zip" .)
+            done
+          fi
+          ls -la "$out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-installers
-          path: |
-            zap/build/install4j/*_windows.exe
-            zap/build/install4j/*_windows-x32.exe
-            rust/target/x86_64-pc-windows-gnu/release/wirezap-js-calls.exe
-            rust/target/i686-pc-windows-gnu/release/wirezap-js-calls.exe
+          path: ${{ runner.temp }}/built/
           retention-days: 7
           if-no-files-found: error
 
@@ -75,11 +101,9 @@ jobs:
       matrix:
         include:
           - bits: 64
-            installer: '*_windows.exe'
             java-arch: x64
             triple: x86_64-pc-windows-gnu
           - bits: 32
-            installer: '*_windows-x32.exe'
             java-arch: x86
             triple: i686-pc-windows-gnu
     steps:
@@ -96,34 +120,39 @@ jobs:
         with:
           name: windows-installers
           path: ${{ runner.temp }}/built
-      - name: Install without a user
+      - name: Install without a user, or unpack the installation the installer would make
         shell: pwsh
         env:
           # The installer runs on this Java: a 32-bit installer needs a 32-bit one.
           INSTALL4J_JAVA_HOME: ${{ steps.java.outputs.path }}
         run: |
-          $installer = Get-ChildItem -Recurse "$env:RUNNER_TEMP\built" -Filter '${{ matrix.installer }}' | Select-Object -First 1
-          if (-not $installer) { throw 'No ${{ matrix.installer }} was built.' }
+          $built = Join-Path $env:RUNNER_TEMP 'built'
           $dir = Join-Path $env:RUNNER_TEMP 'WireZap'
-          $p = Start-Process -FilePath $installer.FullName -ArgumentList '-q', '-console', '-dir', "`"$dir`"" -Wait -PassThru -NoNewWindow
-          # install4j keeps its log in the installation.
-          $log = Join-Path $dir '.install4j\installation.log'
-          if (Test-Path $log) {
-            Copy-Item $log (Join-Path $env:RUNNER_TEMP 'install.log')
-            Get-Content $log -Tail 40
+          $installer = Join-Path $built 'installer-${{ matrix.bits }}.exe'
+          if (Test-Path $installer) {
+            $p = Start-Process -FilePath $installer -ArgumentList '-q', '-console', '-dir', "`"$dir`"" -Wait -PassThru -NoNewWindow
+            # install4j keeps its log in the installation.
+            $log = Join-Path $dir '.install4j\installation.log'
+            if (Test-Path $log) {
+              Copy-Item $log (Join-Path $env:RUNNER_TEMP 'install.log')
+              Get-Content $log -Tail 40
+            }
+            if ($p.ExitCode -ne 0) { throw "The installer ended with $($p.ExitCode)." }
+            "Installed with the ${{ matrix.bits }}-bit installer." >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            Expand-Archive -Path (Join-Path $built 'tree-${{ matrix.bits }}.zip') -DestinationPath $dir
+            "Unpacked the ${{ matrix.bits }}-bit installation from the installer data (no install4j licence)." >> $env:GITHUB_STEP_SUMMARY
           }
-          if ($p.ExitCode -ne 0) { throw "The installer ended with $($p.ExitCode)." }
           Get-ChildItem $dir | Format-Table Mode, Length, Name
           "WIREZAP_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Check that the installed program is the one built for this Windows
         shell: pwsh
         run: |
           $installed = Join-Path $env:WIREZAP_DIR 'tools\wirezap-js-calls.exe'
-          $built = Get-ChildItem -Recurse "$env:RUNNER_TEMP\built" -Filter 'wirezap-js-calls.exe' |
-            Where-Object { $_.FullName -like '*${{ matrix.triple }}*' } | Select-Object -First 1
+          $built = Join-Path $env:RUNNER_TEMP 'built\${{ matrix.triple }}.exe'
           if (-not (Test-Path $installed)) { throw 'The installation has no tools\wirezap-js-calls.exe.' }
           $a = (Get-FileHash $installed -Algorithm SHA256).Hash
-          $b = (Get-FileHash $built.FullName -Algorithm SHA256).Hash
+          $b = (Get-FileHash $built -Algorithm SHA256).Hash
           "installed $a"
           "built     $b"
           if ($a -ne $b) { throw 'The installed program is not the ${{ matrix.triple }} build.' }
