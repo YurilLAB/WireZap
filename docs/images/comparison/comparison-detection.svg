@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="488" viewBox="0 0 688 488" font-family='system-ui, -apple-system, "Segoe UI", Roboto, sans-serif' role="img" aria-labelledby="t d">
+<title id="t">Vulnerabilities found</title>
+<desc id="d">Share of vulnerable cases found. Command injection (126): WireZap 93.7%, ZAP 2.17.1 79.4%; SQL injection (272): WireZap 100.0%, ZAP 2.17.1 88.1%; Cross-site scripting (246): WireZap 100.0%, ZAP 2.17.1 75.6%; Path traversal (133): WireZap 56.4%, ZAP 2.17.1 16.5%; Corpus, active (71): WireZap 94.4%, ZAP 2.17.1 84.5%; Corpus, passive (90): WireZap 98.9%, ZAP 2.17.1 94.4%; DVWA modules (7): WireZap 100.0%, ZAP 2.17.1 92.9%</desc>
+<rect width="100%" height="100%" rx="8" fill="#ffffff"/>
+<text x="24" y="40" font-size="17" font-weight="600" fill="#191919">Vulnerabilities found</text>
+<text x="24" y="60" font-size="12" fill="#666666">Share of the known vulnerable cases each product reported, mean of 2 rounds. Higher is better.</text>
+<rect x="24" y="72" width="10" height="10" rx="2" fill="#257de0"/>
+<text x="40" y="81" font-size="12" fill="#191919">WireZap</text>
+<rect x="110.4" y="72" width="10" height="10" rx="2" fill="#8a8a8a"/>
+<text x="126.4" y="81" font-size="12" fill="#191919">ZAP 2.17.1</text>
+<text x="24" y="108" font-size="14" font-weight="600" fill="#191919">OWASP Benchmark 1.2, the seeded corpus and DVWA</text>
+<text x="24" y="126" font-size="12" fill="#666666">Benchmark section, corpus category or application (vulnerable cases)</text>
+<line x1="227.2" y1="138" x2="227.2" y2="440" stroke="#c2c2c2" stroke-width="1"/>
+<text x="227.2" y="456" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0%</text>
+<line x1="322.4" y1="138" x2="322.4" y2="440" stroke="#e7e7e7" stroke-width="1"/>
+<text x="322.4" y="456" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">25%</text>
+<line x1="417.6" y1="138" x2="417.6" y2="440" stroke="#e7e7e7" stroke-width="1"/>
+<text x="417.6" y="456" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">50%</text>
+<line x1="512.8" y1="138" x2="512.8" y2="440" stroke="#e7e7e7" stroke-width="1"/>
+<text x="512.8" y="456" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">75%</text>
+<line x1="608.0" y1="138" x2="608.0" y2="440" stroke="#e7e7e7" stroke-width="1"/>
+<text x="608.0" y="456" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">100%</text>
+<text x="24" y="161.0" font-size="12" fill="#191919">Command injection (126)</text>
+<path d="M227.2,142.0h352.6a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-352.6z" fill="#257de0"><title>WireZap, Command injection (126): 94%</title></path>
+<text x="589.8" y="153" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">94%</text>
+<path d="M227.2,158.0h298.2a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-298.2z" fill="#8a8a8a"><title>ZAP 2.17.1, Command injection (126): 79%</title></path>
+<text x="535.4" y="169" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">79%</text>
+<text x="24" y="205.0" font-size="12" fill="#191919">SQL injection (272)</text>
+<path d="M227.2,186.0h376.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-376.8z" fill="#257de0"><title>WireZap, SQL injection (272): 100%</title></path>
+<text x="614.0" y="197" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
+<path d="M227.2,202.0h331.3a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-331.3z" fill="#8a8a8a"><title>ZAP 2.17.1, SQL injection (272): 88%</title></path>
+<text x="568.5" y="213" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">88%</text>
+<text x="24" y="249.0" font-size="12" fill="#191919">Cross-site scripting (246)</text>
+<path d="M227.2,230.0h376.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-376.8z" fill="#257de0"><title>WireZap, Cross-site scripting (246): 100%</title></path>
+<text x="614.0" y="241" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
+<path d="M227.2,246.0h283.9a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-283.9z" fill="#8a8a8a"><title>ZAP 2.17.1, Cross-site scripting (246): 76%</title></path>
+<text x="521.1" y="257" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">76%</text>
+<text x="24" y="293.0" font-size="12" fill="#191919">Path traversal (133)</text>
+<path d="M227.2,274.0h210.7a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-210.7z" fill="#257de0"><title>WireZap, Path traversal (133): 56%</title></path>
+<text x="447.9" y="285" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">56%</text>
+<path d="M227.2,290.0h59.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-59.0z" fill="#8a8a8a"><title>ZAP 2.17.1, Path traversal (133): 17%</title></path>
+<text x="296.2" y="301" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">17%</text>
+<text x="24" y="337.0" font-size="12" fill="#191919">Corpus, active (71)</text>
+<path d="M227.2,318.0h355.3a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-355.3z" fill="#257de0"><title>WireZap, Corpus, active (71): 94%</title></path>
+<text x="592.5" y="329" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">94%</text>
+<path d="M227.2,334.0h317.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-317.8z" fill="#8a8a8a"><title>ZAP 2.17.1, Corpus, active (71): 85%</title></path>
+<text x="555.0" y="345" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">85%</text>
+<text x="24" y="381.0" font-size="12" fill="#191919">Corpus, passive (90)</text>
+<path d="M227.2,362.0h372.6a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-372.6z" fill="#257de0"><title>WireZap, Corpus, passive (90): 99%</title></path>
+<text x="609.8" y="373" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">99%</text>
+<path d="M227.2,378.0h355.6a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-355.6z" fill="#8a8a8a"><title>ZAP 2.17.1, Corpus, passive (90): 94%</title></path>
+<text x="592.8" y="389" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">94%</text>
+<text x="24" y="425.0" font-size="12" fill="#191919">DVWA modules (7)</text>
+<path d="M227.2,406.0h376.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-376.8z" fill="#257de0"><title>WireZap, DVWA modules (7): 100%</title></path>
+<text x="614.0" y="417" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
+<path d="M227.2,422.0h349.6a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-349.6z" fill="#8a8a8a"><title>ZAP 2.17.1, DVWA modules (7): 93%</title></path>
+<text x="586.8" y="433" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">93%</text>
+</svg>

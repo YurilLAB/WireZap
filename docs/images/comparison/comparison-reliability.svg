@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="688" height="740" viewBox="0 0 688 740" font-family='system-ui, -apple-system, "Segoe UI", Roboto, sans-serif' role="img" aria-labelledby="t d">
+<title id="t">Reliability</title>
+<desc id="d">Findings reported in every round, of those reported in any: Command injection: WireZap 100.0%, ZAP 2.17.1 100.0%; SQL injection: WireZap 98.6%, ZAP 2.17.1 97.6%; Cross-site scripting: WireZap 100.0%, ZAP 2.17.1 100.0%; Path traversal: WireZap 100.0%, ZAP 2.17.1 100.0%; Seeded corpus: WireZap 100.0%, ZAP 2.17.1 100.0%; DVWA modules: WireZap 100.0%, ZAP 2.17.1 85.7%. Scans that completed: All scans: WireZap 100.0%, ZAP 2.17.1 100.0%. DVWA requests answered with the sign-in page: Round 1: WireZap 0.0, ZAP 2.17.1 355.0; Round 2: WireZap 0.0, ZAP 2.17.1 44.0</desc>
+<rect width="100%" height="100%" rx="8" fill="#ffffff"/>
+<text x="24" y="40" font-size="17" font-weight="600" fill="#191919">Reliability</text>
+<text x="24" y="60" font-size="12" fill="#666666">Whether a scan gives the same findings when it is run again (2 rounds), completes, and keeps its session.</text>
+<rect x="24" y="72" width="10" height="10" rx="2" fill="#257de0"/>
+<text x="40" y="81" font-size="12" fill="#191919">WireZap</text>
+<rect x="110.4" y="72" width="10" height="10" rx="2" fill="#8a8a8a"/>
+<text x="126.4" y="81" font-size="12" fill="#191919">ZAP 2.17.1</text>
+<text x="24" y="108" font-size="14" font-weight="600" fill="#191919">Same findings in every round</text>
+<text x="24" y="126" font-size="12" fill="#666666">Findings every round reported, of those any round reported.</text>
+<line x1="184.0" y1="138" x2="184.0" y2="396" stroke="#c2c2c2" stroke-width="1"/>
+<text x="184.0" y="412" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0%</text>
+<line x1="290.0" y1="138" x2="290.0" y2="396" stroke="#e7e7e7" stroke-width="1"/>
+<text x="290.0" y="412" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">25%</text>
+<line x1="396.0" y1="138" x2="396.0" y2="396" stroke="#e7e7e7" stroke-width="1"/>
+<text x="396.0" y="412" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">50%</text>
+<line x1="502.0" y1="138" x2="502.0" y2="396" stroke="#e7e7e7" stroke-width="1"/>
+<text x="502.0" y="412" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">75%</text>
+<line x1="608.0" y1="138" x2="608.0" y2="396" stroke="#e7e7e7" stroke-width="1"/>
+<text x="608.0" y="412" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">100%</text>
+<text x="24" y="161.0" font-size="12" fill="#191919">Command injection</text>
+<path d="M184.0,142.0h420.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-420.0z" fill="#257de0"><title>WireZap, Command injection: 100%</title></path>
+<text x="614.0" y="153" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
+<path d="M184.0,158.0h420.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-420.0z" fill="#8a8a8a"><title>ZAP 2.17.1, Command injection: 100%</title></path>
+<text x="614.0" y="169" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
+<text x="24" y="205.0" font-size="12" fill="#191919">SQL injection</text>
+<path d="M184.0,186.0h413.9a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-413.9z" fill="#257de0"><title>WireZap, SQL injection: 99%</title></path>
+<text x="607.9" y="197" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">99%</text>
+<path d="M184.0,202.0h409.6a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-409.6z" fill="#8a8a8a"><title>ZAP 2.17.1, SQL injection: 98%</title></path>
+<text x="603.6" y="213" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">98%</text>
+<text x="24" y="249.0" font-size="12" fill="#191919">Cross-site scripting</text>
+<path d="M184.0,230.0h420.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-420.0z" fill="#257de0"><title>WireZap, Cross-site scripting: 100%</title></path>
+<text x="614.0" y="241" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
+<path d="M184.0,246.0h420.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-420.0z" fill="#8a8a8a"><title>ZAP 2.17.1, Cross-site scripting: 100%</title></path>
+<text x="614.0" y="257" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
+<text x="24" y="293.0" font-size="12" fill="#191919">Path traversal</text>
+<path d="M184.0,274.0h420.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-420.0z" fill="#257de0"><title>WireZap, Path traversal: 100%</title></path>
+<text x="614.0" y="285" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
+<path d="M184.0,290.0h420.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-420.0z" fill="#8a8a8a"><title>ZAP 2.17.1, Path traversal: 100%</title></path>
+<text x="614.0" y="301" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
+<text x="24" y="337.0" font-size="12" fill="#191919">Seeded corpus</text>
+<path d="M184.0,318.0h420.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-420.0z" fill="#257de0"><title>WireZap, Seeded corpus: 100%</title></path>
+<text x="614.0" y="329" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
+<path d="M184.0,334.0h420.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-420.0z" fill="#8a8a8a"><title>ZAP 2.17.1, Seeded corpus: 100%</title></path>
+<text x="614.0" y="345" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
+<text x="24" y="381.0" font-size="12" fill="#191919">DVWA modules</text>
+<path d="M184.0,362.0h420.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-420.0z" fill="#257de0"><title>WireZap, DVWA modules: 100%</title></path>
+<text x="614.0" y="373" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
+<path d="M184.0,378.0h359.4a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-359.4z" fill="#8a8a8a"><title>ZAP 2.17.1, DVWA modules: 86%</title></path>
+<text x="553.4" y="389" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">86%</text>
+<text x="24" y="454" font-size="14" font-weight="600" fill="#191919">Scans that completed</text>
+<text x="24" y="472" font-size="12" fill="#666666">Of the 12 scans each product ran.</text>
+<line x1="120.0" y1="484" x2="120.0" y2="522" stroke="#c2c2c2" stroke-width="1"/>
+<text x="120.0" y="538" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0%</text>
+<line x1="242.0" y1="484" x2="242.0" y2="522" stroke="#e7e7e7" stroke-width="1"/>
+<text x="242.0" y="538" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">25%</text>
+<line x1="364.0" y1="484" x2="364.0" y2="522" stroke="#e7e7e7" stroke-width="1"/>
+<text x="364.0" y="538" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">50%</text>
+<line x1="486.0" y1="484" x2="486.0" y2="522" stroke="#e7e7e7" stroke-width="1"/>
+<text x="486.0" y="538" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">75%</text>
+<line x1="608.0" y1="484" x2="608.0" y2="522" stroke="#e7e7e7" stroke-width="1"/>
+<text x="608.0" y="538" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">100%</text>
+<text x="24" y="507.0" font-size="12" fill="#191919">All scans</text>
+<path d="M120.0,488.0h484.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-484.0z" fill="#257de0"><title>WireZap, All scans: 100%</title></path>
+<text x="614.0" y="499" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
+<path d="M120.0,504.0h484.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-484.0z" fill="#8a8a8a"><title>ZAP 2.17.1, All scans: 100%</title></path>
+<text x="614.0" y="515" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
+<text x="24" y="580" font-size="14" font-weight="600" fill="#191919">DVWA answers that were the sign-in page</text>
+<text x="24" y="598" font-size="12" fill="#666666">Scan requests sent without a live session, so their answers test nothing. Lower is better.</text>
+<line x1="120.0" y1="610" x2="120.0" y2="692" stroke="#c2c2c2" stroke-width="1"/>
+<text x="120.0" y="708" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="242.0" y1="610" x2="242.0" y2="692" stroke="#e7e7e7" stroke-width="1"/>
+<text x="242.0" y="708" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">100</text>
+<line x1="364.0" y1="610" x2="364.0" y2="692" stroke="#e7e7e7" stroke-width="1"/>
+<text x="364.0" y="708" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">200</text>
+<line x1="486.0" y1="610" x2="486.0" y2="692" stroke="#e7e7e7" stroke-width="1"/>
+<text x="486.0" y="708" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">300</text>
+<line x1="608.0" y1="610" x2="608.0" y2="692" stroke="#e7e7e7" stroke-width="1"/>
+<text x="608.0" y="708" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">400</text>
+<text x="24" y="633.0" font-size="12" fill="#191919">Round 1</text>
+<text x="126.0" y="625" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">0</text>
+<path d="M120.0,630.0h429.1a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-429.1z" fill="#8a8a8a"><title>ZAP 2.17.1, Round 1: 355</title></path>
+<text x="559.1" y="641" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">355</text>
+<text x="24" y="677.0" font-size="12" fill="#191919">Round 2</text>
+<text x="126.0" y="669" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">0</text>
+<path d="M120.0,674.0h49.7a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-49.7z" fill="#8a8a8a"><title>ZAP 2.17.1, Round 2: 44</title></path>
+<text x="179.7" y="685" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">44</text>
+</svg>

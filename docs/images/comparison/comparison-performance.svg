@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="526" viewBox="0 0 920 526" font-family='system-ui, -apple-system, "Segoe UI", Roboto, sans-serif' role="img" aria-labelledby="t d">
+<title id="t">Speed, CPU and memory</title>
+<desc id="d">Scan time: OWASP Benchmark: WireZap 183.6, ZAP 2.17.1 285.7; Seeded corpus: WireZap 69.5, ZAP 2.17.1 104.5; DVWA: WireZap 520.0, ZAP 2.17.1 448.0; CPU time: OWASP Benchmark: WireZap 420.9, ZAP 2.17.1 466.6; Seeded corpus: WireZap 74.3, ZAP 2.17.1 62.3; DVWA: WireZap 98.4, ZAP 2.17.1 94.3; Peak memory: OWASP Benchmark: WireZap 1227.7, ZAP 2.17.1 1237.8; Seeded corpus: WireZap 1502.8, ZAP 2.17.1 1736.9; DVWA: WireZap 1190.4, ZAP 2.17.1 1306.9; Requests sent: OWASP Benchmark: WireZap 202346.0, ZAP 2.17.1 185221.0; Seeded corpus: WireZap 38399.0, ZAP 2.17.1 24029.0; DVWA: WireZap 13339.0, ZAP 2.17.1 8749.0</desc>
+<rect width="100%" height="100%" rx="8" fill="#ffffff"/>
+<text x="24" y="40" font-size="17" font-weight="600" fill="#191919">Speed, CPU and memory</text>
+<text x="24" y="60" font-size="12" fill="#666666">The same scans, on one 4-core machine with 15 GiB, each product with its launcher's default heap.</text>
+<rect x="24" y="72" width="10" height="10" rx="2" fill="#257de0"/>
+<text x="40" y="81" font-size="12" fill="#191919">WireZap</text>
+<rect x="110.4" y="72" width="10" height="10" rx="2" fill="#8a8a8a"/>
+<text x="126.4" y="81" font-size="12" fill="#191919">ZAP 2.17.1</text>
+<text x="24" y="108" font-size="14" font-weight="600" fill="#191919">Scan time</text>
+<text x="24" y="126" font-size="12" fill="#666666">Seconds, mean of the rounds (Benchmark: its four sections). Lower is better.</text>
+<line x1="148.0" y1="138" x2="148.0" y2="264" stroke="#c2c2c2" stroke-width="1"/>
+<text x="148.0" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="228.0" y1="138" x2="228.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="228.0" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">200</text>
+<line x1="308.0" y1="138" x2="308.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="308.0" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">400</text>
+<line x1="388.0" y1="138" x2="388.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="388.0" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">600</text>
+<text x="24" y="161.0" font-size="12" fill="#191919">OWASP Benchmark</text>
+<path d="M148.0,142.0h69.4a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-69.4z" fill="#257de0"><title>WireZap, OWASP Benchmark: 184</title></path>
+<text x="227.4" y="153" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">184</text>
+<path d="M148.0,158.0h110.3a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-110.3z" fill="#8a8a8a"><title>ZAP 2.17.1, OWASP Benchmark: 286</title></path>
+<text x="268.3" y="169" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">286</text>
+<text x="24" y="205.0" font-size="12" fill="#191919">Seeded corpus</text>
+<path d="M148.0,186.0h23.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-23.8z" fill="#257de0"><title>WireZap, Seeded corpus: 70</title></path>
+<text x="181.8" y="197" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">70</text>
+<path d="M148.0,202.0h37.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-37.8z" fill="#8a8a8a"><title>ZAP 2.17.1, Seeded corpus: 104</title></path>
+<text x="195.8" y="213" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">104</text>
+<text x="24" y="249.0" font-size="12" fill="#191919">DVWA</text>
+<path d="M148.0,230.0h204.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-204.0z" fill="#257de0"><title>WireZap, DVWA: 520</title></path>
+<text x="362.0" y="241" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">520</text>
+<path d="M148.0,246.0h175.2a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-175.2z" fill="#8a8a8a"><title>ZAP 2.17.1, DVWA: 448</title></path>
+<text x="333.2" y="257" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">448</text>
+<text x="476" y="108" font-size="14" font-weight="600" fill="#191919">CPU time</text>
+<text x="476" y="126" font-size="12" fill="#666666">Seconds of processor time ZAP used, start to stop. Lower is better.</text>
+<line x1="600.0" y1="138" x2="600.0" y2="264" stroke="#c2c2c2" stroke-width="1"/>
+<text x="600.0" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="648.0" y1="138" x2="648.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="648.0" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">100</text>
+<line x1="696.0" y1="138" x2="696.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="696.0" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">200</text>
+<line x1="744.0" y1="138" x2="744.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="744.0" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">300</text>
+<line x1="792.0" y1="138" x2="792.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="792.0" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">400</text>
+<line x1="840.0" y1="138" x2="840.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="840.0" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">500</text>
+<text x="476" y="161.0" font-size="12" fill="#191919">OWASP Benchmark</text>
+<path d="M600.0,142.0h198.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-198.0z" fill="#257de0"><title>WireZap, OWASP Benchmark: 421</title></path>
+<text x="808.0" y="153" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">421</text>
+<path d="M600.0,158.0h220.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-220.0z" fill="#8a8a8a"><title>ZAP 2.17.1, OWASP Benchmark: 467</title></path>
+<text x="830.0" y="169" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">467</text>
+<text x="476" y="205.0" font-size="12" fill="#191919">Seeded corpus</text>
+<path d="M600.0,186.0h31.7a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-31.7z" fill="#257de0"><title>WireZap, Seeded corpus: 74</title></path>
+<text x="641.7" y="197" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">74</text>
+<path d="M600.0,202.0h25.9a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-25.9z" fill="#8a8a8a"><title>ZAP 2.17.1, Seeded corpus: 62</title></path>
+<text x="635.9" y="213" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">62</text>
+<text x="476" y="249.0" font-size="12" fill="#191919">DVWA</text>
+<path d="M600.0,230.0h43.2a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-43.2z" fill="#257de0"><title>WireZap, DVWA: 98</title></path>
+<text x="653.2" y="241" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">98</text>
+<path d="M600.0,246.0h41.3a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-41.3z" fill="#8a8a8a"><title>ZAP 2.17.1, DVWA: 94</title></path>
+<text x="651.3" y="257" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">94</text>
+<text x="24" y="322" font-size="14" font-weight="600" fill="#191919">Peak memory</text>
+<text x="24" y="340" font-size="12" fill="#666666">Most resident memory ZAP used in one scan, MiB. Lower is better.</text>
+<line x1="148.0" y1="352" x2="148.0" y2="478" stroke="#c2c2c2" stroke-width="1"/>
+<text x="148.0" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="208.0" y1="352" x2="208.0" y2="478" stroke="#e7e7e7" stroke-width="1"/>
+<text x="208.0" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">500</text>
+<line x1="268.0" y1="352" x2="268.0" y2="478" stroke="#e7e7e7" stroke-width="1"/>
+<text x="268.0" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">1,000</text>
+<line x1="328.0" y1="352" x2="328.0" y2="478" stroke="#e7e7e7" stroke-width="1"/>
+<text x="328.0" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">1,500</text>
+<line x1="388.0" y1="352" x2="388.0" y2="478" stroke="#e7e7e7" stroke-width="1"/>
+<text x="388.0" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">2,000</text>
+<text x="24" y="375.0" font-size="12" fill="#191919">OWASP Benchmark</text>
+<path d="M148.0,356.0h143.3a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-143.3z" fill="#257de0"><title>WireZap, OWASP Benchmark: 1,228</title></path>
+<text x="301.3" y="367" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">1,228</text>
+<path d="M148.0,372.0h144.5a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-144.5z" fill="#8a8a8a"><title>ZAP 2.17.1, OWASP Benchmark: 1,238</title></path>
+<text x="302.5" y="383" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">1,238</text>
+<text x="24" y="419.0" font-size="12" fill="#191919">Seeded corpus</text>
+<path d="M148.0,400.0h176.3a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-176.3z" fill="#257de0"><title>WireZap, Seeded corpus: 1,503</title></path>
+<text x="334.3" y="411" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">1,503</text>
+<path d="M148.0,416.0h204.4a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-204.4z" fill="#8a8a8a"><title>ZAP 2.17.1, Seeded corpus: 1,737</title></path>
+<text x="362.4" y="427" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">1,737</text>
+<text x="24" y="463.0" font-size="12" fill="#191919">DVWA</text>
+<path d="M148.0,444.0h138.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-138.8z" fill="#257de0"><title>WireZap, DVWA: 1,190</title></path>
+<text x="296.8" y="455" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">1,190</text>
+<path d="M148.0,460.0h152.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-152.8z" fill="#8a8a8a"><title>ZAP 2.17.1, DVWA: 1,307</title></path>
+<text x="310.8" y="471" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">1,307</text>
+<text x="476" y="322" font-size="14" font-weight="600" fill="#191919">Requests sent</text>
+<text x="476" y="340" font-size="12" fill="#666666">Requests the scans sent to the site, mean of the rounds.</text>
+<line x1="600.0" y1="352" x2="600.0" y2="478" stroke="#c2c2c2" stroke-width="1"/>
+<text x="600.0" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="648.0" y1="352" x2="648.0" y2="478" stroke="#e7e7e7" stroke-width="1"/>
+<text x="648.0" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">50K</text>
+<line x1="696.0" y1="352" x2="696.0" y2="478" stroke="#e7e7e7" stroke-width="1"/>
+<text x="696.0" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">100K</text>
+<line x1="744.0" y1="352" x2="744.0" y2="478" stroke="#e7e7e7" stroke-width="1"/>
+<text x="744.0" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">150K</text>
+<line x1="792.0" y1="352" x2="792.0" y2="478" stroke="#e7e7e7" stroke-width="1"/>
+<text x="792.0" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">200K</text>
+<line x1="840.0" y1="352" x2="840.0" y2="478" stroke="#e7e7e7" stroke-width="1"/>
+<text x="840.0" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">250K</text>
+<text x="476" y="375.0" font-size="12" fill="#191919">OWASP Benchmark</text>
+<path d="M600.0,356.0h190.3a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-190.3z" fill="#257de0"><title>WireZap, OWASP Benchmark: 202,346</title></path>
+<text x="800.3" y="367" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">202,346</text>
+<path d="M600.0,372.0h173.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-173.8z" fill="#8a8a8a"><title>ZAP 2.17.1, OWASP Benchmark: 185,221</title></path>
+<text x="783.8" y="383" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">185,221</text>
+<text x="476" y="419.0" font-size="12" fill="#191919">Seeded corpus</text>
+<path d="M600.0,400.0h32.9a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-32.9z" fill="#257de0"><title>WireZap, Seeded corpus: 38,399</title></path>
+<text x="642.9" y="411" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">38,399</text>
+<path d="M600.0,416.0h19.1a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-19.1z" fill="#8a8a8a"><title>ZAP 2.17.1, Seeded corpus: 24,029</title></path>
+<text x="629.1" y="427" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">24,029</text>
+<text x="476" y="463.0" font-size="12" fill="#191919">DVWA</text>
+<path d="M600.0,444.0h8.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-8.8z" fill="#257de0"><title>WireZap, DVWA: 13,339</title></path>
+<text x="618.8" y="455" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">13,339</text>
+<path d="M600.0,460.0h4.4a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-4.4z" fill="#8a8a8a"><title>ZAP 2.17.1, DVWA: 8,749</title></path>
+<text x="614.4" y="471" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">8,749</text>
+</svg>

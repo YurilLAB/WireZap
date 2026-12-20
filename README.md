@@ -11,12 +11,22 @@ WireZap is YurilLAB’s fork of ZAP (Zed Attack Proxy). When you browse an appli
 
 The fork ships a pinned set of add-ons, tools for checking recorded crawl evidence, and a desktop report editor where you can redact text before exporting a copy. You can try the editor on a fictional report in the built-in walkthrough.
 
+Its scanner also finds more vulnerabilities than ZAP 2.17.1 with fewer false positives: on the OWASP Benchmark it found 711 of 777 vulnerable cases against ZAP's 548, and on its seeded corpus it reported 4 false positives against ZAP's 28. The [comparison](#wirezap-compared-with-zap) shows how that was measured, on three targets, with charts.
+
 ## Table of contents
 
+- [WireZap compared with ZAP](#wirezap-compared-with-zap)
+  - [Results at a glance](#results-at-a-glance)
+  - [Vulnerabilities found](#vulnerabilities-found)
+  - [False positives and accuracy](#false-positives-and-accuracy)
+  - [Speed, CPU and memory](#speed-cpu-and-memory)
+  - [Reliability](#reliability)
+  - [How it was measured](#how-it-was-measured)
 - [Getting started](#getting-started)
   - [Run the desktop](#run-the-desktop)
   - [Basic commands](#basic-commands)
 - [What WireZap changes](#what-wirezap-changes)
+  - [Scanning and detection](#scanning-and-detection)
   - [Spiders and coverage](#spiders-and-coverage)
   - [Report review and sharing](#report-review-and-sharing)
 - [Help and troubleshooting](#help-and-troubleshooting)
@@ -25,6 +35,60 @@ The fork ships a pinned set of add-ons, tools for checking recorded crawl eviden
 - [Development](#development)
   - [Where the changes live](#where-the-changes-live)
   - [Roadmap and validation](#roadmap-and-validation)
+
+## WireZap compared with ZAP
+
+On 20 December 2026 WireZap (`cc64afa`) and the official ZAP 2.17.1 release scanned three targets with the same settings on the same machine, twice each: the command injection, SQL injection, cross-site scripting and path traversal sections of the [OWASP Benchmark](https://owasp.org/www-project-benchmark/) 1.2, an outside answer key of 1,478 test cases; WireZap's seeded detection corpus; and [DVWA](https://github.com/digininja/DVWA), a vulnerable application neither project wrote. Each product ran with the add-ons it ships. In the charts WireZap is blue and ZAP gray.
+
+### Results at a glance
+
+| Measure | ZAP 2.17.1 | WireZap |
+| --- | ---: | ---: |
+| OWASP Benchmark score, mean of four sections (higher is better) | 0.646 | **0.873** |
+| OWASP Benchmark vulnerable cases found, of 777 | 547 to 548 | **711** |
+| OWASP Benchmark safe cases reported, of 701 | 2 to 3 | 1 to 3 |
+| Corpus issues found, of 161 | 145 | **156** |
+| Corpus false positives | 28 | **4** |
+| DVWA modules found, of 7 | 6 to 7 | 7 |
+| DVWA scan requests answered with the sign-in page | 44 to 355 | **0** |
+| Scan time in seconds: Benchmark, corpus, DVWA | 286, 104, **448** | **184**, **70**, 520 |
+| Peak memory of the largest scan, MiB | 1,737 | 1,503 |
+| Scans that completed | 12 of 12 | 12 of 12 |
+
+Where the rounds differed the table gives both ends. Bold marks the better result where the two differ by more than the rounds varied. Every scan's result is in [the full tables](docs/zap-comparison.md#results).
+
+### Vulnerabilities found
+
+WireZap found every SQL injection and cross-site scripting case in the Benchmark, 18 more command injection cases and 53 more path traversal cases than ZAP. On the corpus it found 156 of 161 seeded issues against ZAP's 145, and on DVWA all seven graded modules in both rounds, where ZAP found six and then seven. The Benchmark gain comes from WireZap's own scanner changes, listed in [Scanning and detection](#scanning-and-detection): before them WireZap found the same 100, 239, 186 and 22 cases ZAP finds here. On the corpus and DVWA, rules WireZap bundles that ZAP's archive leaves out add to it.
+
+<p align="center"><img src="docs/images/comparison/comparison-detection.svg" width="720" alt="Bar chart of the share of known vulnerable cases each product found, by OWASP Benchmark section, corpus category and DVWA."></p>
+
+### False positives and accuracy
+
+Neither product reported a safe Benchmark case outside SQL injection. There both reported two or three of the same few safe cases, from the boolean check of the SQL injection rule they share. On the corpus ZAP reported 28 false positives and WireZap 4, mostly because WireZap drops an alert its own response disproves. The OWASP Benchmark's own score, the true positive rate minus the false positive rate, was 0.646 for ZAP and 0.873 for WireZap.
+
+<p align="center"><img src="docs/images/comparison/comparison-accuracy.svg" width="720" alt="Bar charts of false positives, OWASP Benchmark score and corpus precision for each product."></p>
+
+### Speed, CPU and memory
+
+WireZap finished the Benchmark in 184 seconds against 286, and the corpus in 70 against 104, while sending more requests: its active scan starts the next request as soon as a thread is free, where ZAP's waited for 200 ms. On DVWA it took 520 seconds against 448, because it ran more rules and sent 52% more requests. Its peak memory was no higher than ZAP's on any target, and varied about as much between rounds as between the products. Its CPU time was lower on the Benchmark and higher on the corpus and DVWA, where it did more work.
+
+<p align="center"><img src="docs/images/comparison/comparison-performance.svg" width="900" alt="Bar charts of scan time, CPU time, peak memory and requests sent for each product on each target."></p>
+
+### Reliability
+
+Every scan of both products completed, and each gave the same findings in both rounds on the Benchmark and the corpus, apart from the few SQL injection false positives that come and go in both. On DVWA, ZAP's scans lost their session: DVWA answered 355 and then 44 of their requests with its sign-in page, so those requests tested nothing, and in the first round ZAP missed the brute-force module. WireZap kept its session in both rounds and found all seven modules each time; it fixed the race that sends a request without the session cookie ([details](docs/browser-evidence-plan.md#requests-sent-without-the-session-cookie)).
+
+<p align="center"><img src="docs/images/comparison/comparison-reliability.svg" width="720" alt="Bar charts of how often each product reported the same findings in both rounds, how many scans completed, and how many DVWA requests were answered with the sign-in page."></p>
+
+### How it was measured
+
+- Both products scanned each target twice, alternating which went first, on one Linux machine with 4 processors and 15 GiB, each with its launcher's default heap.
+- The Benchmark's four sections each ran in a fresh container with no network but ZAP's, with only that section's rules at medium strength and threshold. Stock ZAP has no rule 300001, WireZap's own, so its path traversal scans ran rule 6 alone.
+- Peak memory and CPU time were read from `/proc` for the ZAP process four times a second, from its start to its stop.
+- Part of WireZap's lead on the corpus and DVWA comes from rules it bundles that ZAP's archive does not ship; the Benchmark scans ran the same rules in both.
+
+The full method, every result by round, what each difference comes from and what the comparison does not show are in [WireZap compared with ZAP 2.17.1](docs/zap-comparison.md). The charts are drawn from the [recorded rows](docs/benchmarks/zap-comparison-2026-12-20.jsonl) by [a script](tests/benchmark_wirezap_zap_comparison.py) you can run again.
 
 ## Getting started
 
@@ -53,6 +117,22 @@ Run these from the repository root. The offline tools use Python 3.12. To try th
 | Run the offline evidence tests | `python3 -m unittest discover -s tests -p "test_wirezap_*.py"` |
 
 ## What WireZap changes
+
+### Scanning and detection
+
+WireZap changes how ZAP's active scan reaches and checks an application. Each change was measured against the OWASP Benchmark, the seeded corpus and DVWA before it shipped, and a regression in any of them fails CI.
+
+| Change | What it finds or fixes | Details |
+| --- | --- | --- |
+| Parameter names are attacked after a probe | Applications that read a parameter's name as data, which ZAP never attacks | [OWASP Benchmark](docs/browser-evidence-plan.md#owasp-benchmark) |
+| Cookie attacks a cookie cannot carry are percent-encoded | Payloads with `;` that ZAP sends cut in two | [OWASP Benchmark](docs/browser-evidence-plan.md#owasp-benchmark) |
+| One more character for values whose last character is dropped | Reflected XSS in pages that trim the value they echo | [Values and files](docs/browser-evidence-plan.md#values-with-a-dropped-last-character-and-files-that-only-exist) |
+| Rule 300001, Path Traversal (File Existence) | Pages that only say whether a file exists | [Values and files](docs/browser-evidence-plan.md#values-with-a-dropped-last-character-and-files-that-only-exist) · [Rule IDs](docs/scanners.md) |
+| SQL injection's boolean alerts are checked again | False positives where the page changed for another reason | [OWASP Benchmark](docs/browser-evidence-plan.md#owasp-benchmark) |
+| Alerts their own response disproves are dropped | False positives such as a status 500 with no error in it | [Alert checks](docs/browser-evidence-plan.md#alerts-their-own-response-disproves) |
+| Requests that destroy state are scanned last | Stored XSS lost when a "clear" request ran between priming and reading | [Scanned last](docs/browser-evidence-plan.md#requests-that-destroy-state-scanned-last) |
+| Threads start work as soon as they are free | Scans that waited 200 ms for each free thread | [Without waiting](docs/browser-evidence-plan.md#starting-active-scan-work-without-waiting) |
+| Back-off when a site throttles | Scans that overload a site or are blocked by it | [Throttling](docs/browser-evidence-plan.md#load-on-the-site-and-sites-that-throttle-the-scan) |
 
 ### Spiders and coverage
 
@@ -89,6 +169,8 @@ For a bug, include your WireZap commit or package version, OS, Java version, and
 | Change | Location in the repository |
 | --- | --- |
 | Default add-ons and version pins | [Bundle manifest](zap/src/main/main-add-ons.yml) |
+| Active scan changes and WireZap's own rule | [Scanner core](zap/src/main/java/org/parosproxy/paros/core/scanner/) · [Rule 300001](zap/src/main/java/org/zaproxy/zap/extension/ascan/FileExistenceScanRule.java) |
+| Comparison with ZAP and its charts | [Results and method](docs/zap-comparison.md) · [Chart script](tests/benchmark_wirezap_zap_comparison.py) · [OWASP Benchmark harness](tests/benchmark_wirezap_owasp_benchmark.py) |
 | Packaged spider sequence and shared-session benchmark | [Baseline wrapper](docker/zap-baseline.py) · [Museum benchmark](tests/benchmark_wirezap_museum_session.py) |
 | Offline HTTP coverage and browser-state checks | [HAR reader](tools/wirezap/har.py) · [Browser map](tools/wirezap/browser_map.py) |
 | Manual ticket handoff and reviewer study | [Handoff command](tools/wirezap/handoff.py) · [Reviewer study instructions](docs/burp-professional-comparison.md#run-the-reviewer-study) |

@@ -1,0 +1,484 @@
+{
+ "corpus": {
+  "stock": {
+   "agreement": 1.0,
+   "categories": {
+    "active": {
+     "false_positives": [
+      6,
+      6
+     ],
+     "found": [
+      60,
+      60
+     ],
+     "precision": [
+      0.909,
+      0.909
+     ],
+     "recall": [
+      0.845,
+      0.845
+     ],
+     "seeded": 71
+    },
+    "passive": {
+     "false_positives": [
+      22,
+      22
+     ],
+     "found": [
+      85,
+      85
+     ],
+     "precision": [
+      0.794,
+      0.794
+     ],
+     "recall": [
+      0.944,
+      0.944
+     ],
+     "seeded": 90
+    }
+   },
+   "cpu_seconds": [
+    65.5,
+    59.1
+   ],
+   "peak_rss_mib": [
+    1736.9,
+    1334.0
+   ],
+   "requests": [
+    24283,
+    23775
+   ],
+   "rounds": 2,
+   "seconds": [
+    104,
+    105
+   ]
+  },
+  "wirezap": {
+   "agreement": 1.0,
+   "categories": {
+    "active": {
+     "false_positives": [
+      0,
+      0
+     ],
+     "found": [
+      67,
+      67
+     ],
+     "precision": [
+      1.0,
+      1.0
+     ],
+     "recall": [
+      0.944,
+      0.944
+     ],
+     "seeded": 71
+    },
+    "passive": {
+     "false_positives": [
+      4,
+      4
+     ],
+     "found": [
+      89,
+      89
+     ],
+     "precision": [
+      0.957,
+      0.957
+     ],
+     "recall": [
+      0.989,
+      0.989
+     ],
+     "seeded": 90
+    }
+   },
+   "cpu_seconds": [
+    76.1,
+    72.5
+   ],
+   "peak_rss_mib": [
+    1242.6,
+    1502.8
+   ],
+   "requests": [
+    38468,
+    38330
+   ],
+   "rounds": 2,
+   "seconds": [
+    70,
+    69
+   ]
+  }
+ },
+ "dvwa": {
+  "stock": {
+   "agreement": 0.8571428571428571,
+   "alerts": [
+    557,
+    569
+   ],
+   "cpu_seconds": [
+    89.0,
+    99.7
+   ],
+   "found": [
+    6,
+    7
+   ],
+   "modules": 7,
+   "peak_rss_mib": [
+    1306.9,
+    1239.7
+   ],
+   "requests": [
+    8766,
+    8732
+   ],
+   "rounds": 2,
+   "seconds": [
+    445,
+    451
+   ],
+   "signed_out": [
+    355,
+    44
+   ]
+  },
+  "wirezap": {
+   "agreement": 1.0,
+   "alerts": [
+    838,
+    838
+   ],
+   "cpu_seconds": [
+    96.2,
+    100.6
+   ],
+   "found": [
+    7,
+    7
+   ],
+   "modules": 7,
+   "peak_rss_mib": [
+    1190.4,
+    1165.8
+   ],
+   "requests": [
+    13345,
+    13333
+   ],
+   "rounds": 2,
+   "seconds": [
+    519,
+    521
+   ],
+   "signed_out": [
+    0,
+    0
+   ]
+  }
+ },
+ "owasp": {
+  "cmdi": {
+   "stock": {
+    "agreement": 1.0,
+    "cpu_seconds": [
+     82.3,
+     75.1
+    ],
+    "false_positives": [
+     0,
+     0
+    ],
+    "found": [
+     100,
+     100
+    ],
+    "peak_rss_mib": [
+     903.0,
+     844.5
+    ],
+    "requests": [
+     19790,
+     19789
+    ],
+    "rounds": 2,
+    "safe": 125,
+    "scan_seconds": [
+     38.1,
+     36.1
+    ],
+    "score": [
+     0.7937,
+     0.7937
+    ],
+    "vulnerable": 126
+   },
+   "wirezap": {
+    "agreement": 1.0,
+    "cpu_seconds": [
+     72.2,
+     72.5
+    ],
+    "false_positives": [
+     0,
+     0
+    ],
+    "found": [
+     118,
+     118
+    ],
+    "peak_rss_mib": [
+     757.7,
+     800.1
+    ],
+    "requests": [
+     21008,
+     21010
+    ],
+    "rounds": 2,
+    "safe": 125,
+    "scan_seconds": [
+     32.1,
+     32.1
+    ],
+    "score": [
+     0.9365,
+     0.9365
+    ],
+    "vulnerable": 126
+   }
+  },
+  "pathtraver": {
+   "stock": {
+    "agreement": 1.0,
+    "cpu_seconds": [
+     64.6,
+     69.6
+    ],
+    "false_positives": [
+     0,
+     0
+    ],
+    "found": [
+     22,
+     22
+    ],
+    "peak_rss_mib": [
+     772.7,
+     838.9
+    ],
+    "requests": [
+     17937,
+     17937
+    ],
+    "rounds": 2,
+    "safe": 135,
+    "scan_seconds": [
+     24.1,
+     24.1
+    ],
+    "score": [
+     0.1654,
+     0.1654
+    ],
+    "vulnerable": 133
+   },
+   "wirezap": {
+    "agreement": 1.0,
+    "cpu_seconds": [
+     83.2,
+     80.1
+    ],
+    "false_positives": [
+     0,
+     0
+    ],
+    "found": [
+     75,
+     75
+    ],
+    "peak_rss_mib": [
+     790.0,
+     855.9
+    ],
+    "requests": [
+     26396,
+     26396
+    ],
+    "rounds": 2,
+    "safe": 135,
+    "scan_seconds": [
+     26.1,
+     26.1
+    ],
+    "score": [
+     0.5639,
+     0.5639
+    ],
+    "vulnerable": 133
+   }
+  },
+  "sqli": {
+   "stock": {
+    "agreement": 0.9755102040816327,
+    "cpu_seconds": [
+     256.2,
+     252.9
+    ],
+    "false_positives": [
+     3,
+     2
+    ],
+    "found": [
+     239,
+     240
+    ],
+    "peak_rss_mib": [
+     1237.8,
+     1187.8
+    ],
+    "requests": [
+     137328,
+     137331
+    ],
+    "rounds": 2,
+    "safe": 232,
+    "scan_seconds": [
+     198.4,
+     198.4
+    ],
+    "score": [
+     0.8657,
+     0.8737
+    ],
+    "vulnerable": 272
+   },
+   "wirezap": {
+    "agreement": 0.9855072463768116,
+    "cpu_seconds": [
+     185.9,
+     190.8
+    ],
+    "false_positives": [
+     3,
+     1
+    ],
+    "found": [
+     272,
+     272
+    ],
+    "peak_rss_mib": [
+     1204.9,
+     1227.7
+    ],
+    "requests": [
+     141963,
+     141998
+    ],
+    "rounds": 2,
+    "safe": 232,
+    "scan_seconds": [
+     106.2,
+     110.3
+    ],
+    "score": [
+     0.9871,
+     0.9957
+    ],
+    "vulnerable": 272
+   }
+  },
+  "xss": {
+   "stock": {
+    "agreement": 1.0,
+    "cpu_seconds": [
+     62.3,
+     70.3
+    ],
+    "false_positives": [
+     0,
+     0
+    ],
+    "found": [
+     186,
+     186
+    ],
+    "peak_rss_mib": [
+     826.9,
+     862.2
+    ],
+    "requests": [
+     10165,
+     10165
+    ],
+    "rounds": 2,
+    "safe": 209,
+    "scan_seconds": [
+     26.1,
+     26.1
+    ],
+    "score": [
+     0.7561,
+     0.7561
+    ],
+    "vulnerable": 246
+   },
+   "wirezap": {
+    "agreement": 1.0,
+    "cpu_seconds": [
+     77.4,
+     79.6
+    ],
+    "false_positives": [
+     0,
+     0
+    ],
+    "found": [
+     246,
+     246
+    ],
+    "peak_rss_mib": [
+     891.9,
+     1057.0
+    ],
+    "requests": [
+     12962,
+     12959
+    ],
+    "rounds": 2,
+    "safe": 209,
+    "scan_seconds": [
+     18.1,
+     16.1
+    ],
+    "score": [
+     1.0,
+     1.0
+    ],
+    "vulnerable": 246
+   }
+  }
+ },
+ "runs": {
+  "stock": {
+   "completed": 12,
+   "scans": 12
+  },
+  "wirezap": {
+   "completed": 12,
+   "scans": 12
+  }
+ }
+}

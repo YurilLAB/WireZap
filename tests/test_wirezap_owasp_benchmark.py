@@ -79,6 +79,38 @@ class Requests(unittest.TestCase):
         self.assertIn(f"Content-Length: {len(body)}", lines)
 
 
+class Policy(unittest.TestCase):
+    class Api:
+        def __init__(self, scanners):
+            self.scanners = scanners
+            self.calls = []
+
+        def call(self, component, kind, name, **params):
+            self.calls.append((name, params))
+            if name == "scanners":
+                return {"scanners": [{"id": str(rule), "enabled": "false"} for rule in self.scanners]}
+            return {"Result": "OK"}
+
+    def test_enables_only_the_rules_the_installation_has_and_returns_the_others(self):
+        api = self.Api([6, 40012])
+        missing = bm._policy(api, "benchmark", (6, 300001))
+        self.assertEqual(missing, [300001])
+        enabled = [params["ids"] for name, params in api.calls if name == "enableScanners"]
+        self.assertEqual(enabled, ["6"])
+        strengths = [params["id"] for name, params in api.calls if name == "setScannerAttackStrength"]
+        self.assertEqual(strengths, ["6"])
+
+    def test_misses_nothing_when_the_installation_has_every_rule(self):
+        api = self.Api([6, 300001])
+        self.assertEqual(bm._policy(api, "benchmark", (6, 300001)), [])
+        enabled = [params["ids"] for name, params in api.calls if name == "enableScanners"]
+        self.assertEqual(enabled, ["6,300001"])
+
+    def test_refuses_a_section_none_of_whose_rules_the_installation_has(self):
+        with self.assertRaisesRegex(ValueError, "none of the section's rules"):
+            bm._policy(self.Api([40012]), "benchmark", (6, 300001))
+
+
 class Scoring(unittest.TestCase):
     def alerts(self):
         return [

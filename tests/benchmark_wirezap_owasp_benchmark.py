@@ -181,9 +181,20 @@ def _wait(api, component, scan, deadline):
 
 
 def _policy(api, name, rules):
+    """A policy of the section's rules that the installation has, at medium strength and threshold.
+
+    Returns the rules it does not have: stock ZAP has no WireZap rule (300001), and asking it to enable one
+    is refused, so the scan runs with the rest and the row records what was missing."""
     api.call("ascan", "action", "addScanPolicy", scanPolicyName=name, alertThreshold="MEDIUM",
              attackStrength="MEDIUM")
     api.call("ascan", "action", "disableAllScanners", scanPolicyName=name)
+    known = {str(scanner.get("id")) for scanner in unwrap(api.call("ascan", "view", "scanners",
+                                                                  scanPolicyName=name), "scanners") or []
+             if isinstance(scanner, dict)}
+    missing = [rule for rule in rules if str(rule) not in known]
+    rules = [rule for rule in rules if str(rule) in known]
+    if not rules:
+        raise ValueError(f"the installation has none of the section's rules {missing}")
     ids = ",".join(str(rule) for rule in rules)
     api.call("ascan", "action", "enableScanners", ids=ids, scanPolicyName=name)
     for rule in rules:
@@ -191,6 +202,7 @@ def _policy(api, name, rules):
                  scanPolicyName=name)
         api.call("ascan", "action", "setScannerAlertThreshold", id=str(rule), alertThreshold="MEDIUM",
                  scanPolicyName=name)
+    return missing
 
 
 def _rule_progress(api, scan):
@@ -247,7 +259,7 @@ def measure(installation, data, section, *, target=DEFAULT_TARGET, seeding="spid
                 urls = unwrap(api.call("core", "view", "urls", baseurl=f"{target}/{section}"), "urls")
                 row["seeded_servlets"] = len({m.group(1) for u in urls
                                               if (m := SERVLET_PATH.search(urlsplit(u).path))})
-                _policy(api, "benchmark", rules)
+                row["missing_rules"] = _policy(api, "benchmark", rules)
                 scan_started = time.monotonic()
                 # No URL: the scan covers every node of the context.
                 scan = str(unwrap(api.call("ascan", "action", "scan", recurse="true", contextId=context,
