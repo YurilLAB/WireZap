@@ -1,6 +1,6 @@
 """Check the stock ZAP and WireZap comparison summary and its charts."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
@@ -76,7 +76,7 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(summary["runs"], {"wirezap": {"scans": 10, "completed": 10},
                                            "stock": {"scans": 10, "completed": 10}})
         self.assertNotIn("dvwa", summary)
-        self.assertNotIn("failed", summary)
+        self.assertNotIn("excluded", summary)
 
     def test_measures_how_far_the_rounds_agree(self):
         data = rows()
@@ -95,22 +95,139 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(summary["dvwa"]["wirezap"]["modules"], 3)
         self.assertEqual(summary["dvwa"]["stock"]["found"], [2, 2])
 
-    def test_names_a_scan_that_did_not_complete(self):
-        data = rows()
-        data[2]["status"] = "failed"
-        summary = comparison.summarize(data)
-        self.assertEqual(summary["failed"], ["wirezap sqli round 1"])
-        self.assertEqual(summary["runs"]["wirezap"], {"scans": 10, "completed": 9})
+def where(data, **match):
+    """The rows whose fields have the given values."""
+    return [row for row in data if all(row.get(name) == value for name, value in match.items())]
 
-    def test_refuses_rows_without_a_product_or_a_missing_run(self):
+
+def without(data, **match):
+    found = where(data, **match)
+    if not found:
+        raise AssertionError(f"no row matches {match}")
+    return [row for row in data if row not in found]
+
+
+class ValidationTest(unittest.TestCase):
+    """A comparison is summarized only when it is complete and counts each scan once."""
+
+    def refused(self, data, message):
+        with self.assertRaisesRegex(ValueError, message):
+            comparison.summarize(data)
+
+    def test_refuses_a_scan_measured_twice(self):
+        data = rows(dvwa=True)
+        for match in ({"record": "owasp_benchmark", "product": "stock", "round": 2, "section": "xss"},
+                      {"record": "detection_corpus", "product": "wirezap", "round": 1},
+                      {"record": "dvwa_detection", "product": "stock", "round": 1}):
+            with self.subTest(match=match):
+                self.refused(data + [dict(where(data, **match)[0])], "duplicate measurement of")
+
+    def test_refuses_a_second_resources_row_for_one_scan(self):
+        data = rows()
+        copy = dict(where(data, record="resources", benchmark="owasp", product="wirezap", round=1, section="sqli")[0])
+        copy["peak_rss_mib"] = 1
+        self.refused(data + [copy], "duplicate resources row for owasp wirezap round 1 sqli")
+
+    def test_refuses_a_missing_round(self):
+        data = without(rows(), record="owasp_benchmark", product="wirezap", round=1, section="pathtraver")
+        data = without(data, record="resources", product="wirezap", round=1, section="pathtraver")
+        self.refused(data, r"owasp wirezap pathtraver is missing round\(s\) \[1\]")
+
+    def test_refuses_a_part_one_product_never_ran(self):
+        data = rows()
+        for row in where(data, product="stock", section="cmdi"):
+            data.remove(row)
+        self.refused(data, "no stock measurement of owasp cmdi")
+
+    def test_refuses_benchmarks_run_a_different_number_of_rounds(self):
+        data = rows()
+        for row in where(data, benchmark="corpus") + where(data, record="detection_corpus"):
+            if row["round"] == 2:
+                data.remove(row)
+        self.refused(data, r"a different number of rounds: \[1, 2\]")
+
+    def test_refuses_a_scan_without_its_resources(self):
+        data = without(rows(dvwa=True), record="resources", benchmark="dvwa", product="wirezap", round=2)
+        self.refused(data, "no resources row for dvwa wirezap round 2")
+
+    def test_refuses_resources_of_a_scan_that_is_not_there(self):
+        data = rows() + [resources("owasp", "wirezap", 3, "xss", 900.0, 40.0)]
+        self.refused(data, "resources row for owasp wirezap round 3 xss, which has no measurement")
+
+    def test_refuses_resources_without_their_numbers(self):
+        data = rows()
+        where(data, record="resources", product="stock", round=1, section="xss")[0].pop("cpu_seconds")
+        self.refused(data, "resources row for owasp stock round 1 xss has no cpu_seconds")
+
+    def test_refuses_rounds_that_do_not_start_at_one(self):
+        data = rows()
+        for row in where(data, round=1):
+            row["round"] = 0
+        self.refused(data, "rounds start at 1")
+
+    def test_refuses_rows_scored_against_different_answer_keys(self):
+        data = rows()
+        row = where(data, record="owasp_benchmark", product="stock", round=2, section="xss")[0]
+        row["false_negatives"] += 1
+        self.refused(data, "owasp xss was scored against different answer keys")
+
+    def test_refuses_two_corpus_editions_in_one_comparison(self):
+        data = rows()
+        for row in where(data, product="stock", round=1, record="detection_corpus") + \
+                where(data, product="stock", round=1, benchmark="corpus"):
+            row["edition" if row["record"] == "detection_corpus" else "section"] = "browser"
+        self.refused(data, r"one corpus edition per comparison, not \['browser', 'server'\]")
+
+    def test_refuses_an_unknown_section(self):
+        data = rows()
+        where(data, record="owasp_benchmark", product="stock", round=1, section="xss")[0]["section"] = "ldapi"
+        self.refused(data, "owasp stock round 1 ldapi: unknown Benchmark section")
+
+    def test_refuses_a_scan_that_did_not_complete_unless_it_says_why_it_is_left_out(self):
+        data = rows()
+        failed = dict(where(data, record="owasp_benchmark", product="wirezap", round=1, section="sqli")[0])
+        failed["status"] = "incomplete"
+        self.refused(data + [failed], r"owasp wirezap round 1 sqli did not complete \('incomplete'\)")
+        failed["excluded"] = "the daemon stopped; run again as round 1"
+        summary = comparison.summarize(data + [failed])
+        # The run that took its place is used; the one left out counts as a scan that did not complete.
+        self.assertEqual(summary["runs"]["wirezap"], {"scans": 11, "completed": 10})
+        self.assertEqual(summary["owasp"]["sqli"]["wirezap"]["rounds"], 2)
+        self.assertEqual(summary["excluded"], ["owasp wirezap round 1 sqli: the daemon stopped; run again as round 1"])
+
+    def test_refuses_a_measured_scan_marked_excluded(self):
+        data = rows()
+        where(data, record="detection_corpus", product="stock", round=1)[0]["excluded"] = "why"
+        self.refused(data, "measured and excluded at once")
+
+    def test_refuses_rows_without_a_product_or_a_whole_round(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "rows.jsonl"
-            path.write_text(json.dumps({"record": "owasp_benchmark", "round": 1}) + "\n", encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "line 1 has no product or round"):
-                comparison.read_rows(path)
-        with self.assertRaisesRegex(ValueError, "no stock run of the Benchmark's cmdi section"):
-            comparison.summarize([row for row in rows()
-                                  if not (row["product"] == "stock" and row.get("section") == "cmdi")])
+            for row in ({"record": "owasp_benchmark", "round": 1},
+                        {"record": "owasp_benchmark", "product": "stock", "round": True},
+                        {"record": "owasp_benchmark", "product": "stock", "round": "1"}):
+                with self.subTest(row=row):
+                    path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "line 1 has no product or round"):
+                        comparison.read_rows(path)
+
+    def test_the_command_refuses_and_writes_nothing(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            data = rows()
+            data.append(dict(data[0]))
+            (folder / "rows.jsonl").write_text("".join(json.dumps(row) + "\n" for row in data), encoding="utf-8")
+            with redirect_stderr(StringIO()) as err:
+                code = comparison.main(["summarize", str(folder / "rows.jsonl"), str(folder / "summary.json")])
+            self.assertEqual(code, 2)
+            self.assertIn("refused: duplicate measurement of owasp wirezap round 1 cmdi", err.getvalue())
+            self.assertFalse((folder / "summary.json").exists())
+
+    def test_accepts_the_published_comparison(self):
+        published = Path(__file__).parent.parent / "docs" / "benchmarks" / "zap-comparison-2026-12-20.jsonl"
+        summary = comparison.summarize(comparison.read_rows(published))
+        recorded = json.loads(published.with_name("zap-comparison-2026-12-20-summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary, recorded)
 
 
 class TablesTest(unittest.TestCase):

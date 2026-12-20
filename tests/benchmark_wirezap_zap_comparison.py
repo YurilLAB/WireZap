@@ -7,7 +7,9 @@
 The rows are those of ``benchmark_wirezap_owasp_benchmark.py`` and ``benchmark_wirezap_detection_corpus.py``,
 each with ``product`` ("stock" or "wirezap") and ``round`` added, and one ``resources`` row for each scan:
 the peak resident memory and CPU time of the scan's ZAP process, sampled from ``/proc`` while it ran.
-``summarize`` reduces them to what the charts and the README show; ``tables`` prints them as Markdown;
+``summarize`` first checks that the rows make one complete comparison (``validate``): no scan measured twice,
+every round of every part of every benchmark present for both products, one resources row for each scan, and one
+answer key for each part. It then reduces them to what the charts and the README show; ``tables`` prints them as Markdown;
 ``charts`` writes one SVG for each of
 detection, false positives and accuracy, performance, and reliability. The charts are static images for a
 Markdown page: WireZap is drawn in blue and stock ZAP in gray, each bar is labelled with its value, and each
@@ -29,16 +31,120 @@ OWASP_SECTIONS = (("cmdi", "Command injection"), ("sqli", "SQL injection"), ("xs
 CORPUS_CATEGORIES = (("active", "Corpus, active"), ("passive", "Corpus, passive"))
 
 
+MEASUREMENTS = {"owasp_benchmark": "owasp", "detection_corpus": "corpus", "dvwa_detection": "dvwa"}
+RESOURCE_FIELDS = ("peak_rss_mib", "cpu_seconds")
+
+
 def read_rows(path):
     rows = []
     for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
         row = json.loads(line)
-        if row.get("product") not in PRODUCTS or not isinstance(row.get("round"), int):
+        round_ = row.get("round") if isinstance(row, dict) else None
+        if row.get("product") not in PRODUCTS or not isinstance(round_, int) or isinstance(round_, bool):
             raise ValueError(f"line {number} has no product or round")
         rows.append(row)
     return rows
+
+
+def _unit(row):
+    """The benchmark and the part of it a row measures: a Benchmark section, a corpus edition, or DVWA."""
+    record = row.get("record")
+    if record == "resources":
+        return row.get("benchmark"), row.get("section")
+    benchmark = MEASUREMENTS.get(record)
+    if benchmark == "owasp":
+        return benchmark, row.get("section")
+    if benchmark == "corpus":
+        return benchmark, row.get("edition")
+    if benchmark == "dvwa":
+        return benchmark, None
+    raise ValueError(f"unknown record {record!r}")
+
+
+def _name(key):
+    benchmark, product, round_, unit = key
+    return f"{benchmark} {product} round {round_}" + (f" {unit}" if unit else "")
+
+
+def validate(rows):
+    """Refuse rows that would make a comparison incomplete or count a scan twice.
+
+    Every scan is one measurement row, keyed by benchmark, product, round and section (or corpus edition), with
+    one ``resources`` row of the same key. Within a comparison every part of every benchmark has rounds 1 to N
+    for both products, with one N for all; every row of a part was scored against the same answer key. A scan
+    that did not complete is refused, unless the row says why it is left out (``excluded``): then it counts as a
+    scan that did not complete and is left out of every other figure, and its round must be run again.
+
+    Returns the measurement rows, the resources by key and the excluded rows."""
+    measured, resources, excluded = {}, {}, []
+    for row in rows:
+        if row["round"] < 1:
+            raise ValueError(f"{row.get('record')} {row['product']} has round {row['round']}: rounds start at 1")
+        benchmark, unit = _unit(row)
+        key = (benchmark, row["product"], row["round"], unit)
+        if benchmark == "owasp" and unit not in dict(OWASP_SECTIONS):
+            raise ValueError(f"{_name(key)}: unknown Benchmark section")
+        if row["record"] == "resources":
+            if benchmark not in MEASUREMENTS.values():
+                raise ValueError(f"resources row for unknown benchmark {benchmark!r}")
+            if key in resources:
+                raise ValueError(f"duplicate resources row for {_name(key)}")
+            for name in RESOURCE_FIELDS:
+                value = row.get(name)
+                if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+                    raise ValueError(f"resources row for {_name(key)} has no {name}")
+            resources[key] = row
+        elif row.get("status") != "measured":
+            if not row.get("excluded"):
+                raise ValueError(f"{_name(key)} did not complete ({row.get('status')!r}): run it again, or keep it "
+                                 "with an 'excluded' reason")
+            excluded.append(row)
+        else:
+            if row.get("excluded"):
+                raise ValueError(f"{_name(key)} is measured and excluded at once")
+            if key in measured:
+                raise ValueError(f"duplicate measurement of {_name(key)}")
+            measured[key] = row
+    editions = {unit for benchmark, _, _, unit in measured if benchmark == "corpus"}
+    if len(editions) > 1:
+        raise ValueError(f"one corpus edition per comparison, not {sorted(editions)}")
+    for key in resources:
+        if key not in measured:
+            raise ValueError(f"resources row for {_name(key)}, which has no measurement")
+    for key in measured:
+        if key not in resources:
+            raise ValueError(f"no resources row for {_name(key)}")
+    rounds = defaultdict(set)
+    for benchmark, product, round_, unit in measured:
+        rounds[(benchmark, unit, product)].add(round_)
+    for benchmark, unit in {(b, u) for b, _, _, u in measured}:
+        for product in PRODUCTS:
+            if not rounds.get((benchmark, unit, product)):
+                raise ValueError(f"no {product} measurement of {benchmark}" + (f" {unit}" if unit else ""))
+    counts = set()
+    for (benchmark, unit, product), numbers in sorted(rounds.items(), key=str):
+        if numbers != set(range(1, len(numbers) + 1)):
+            missing = sorted(set(range(1, max(numbers) + 1)) - numbers)
+            raise ValueError(f"{benchmark} {product}" + (f" {unit}" if unit else "") + f" is missing round(s) {missing}")
+        counts.add(len(numbers))
+    if len(counts) > 1:
+        raise ValueError(f"the benchmarks were run a different number of rounds: {sorted(counts)}")
+    keys = defaultdict(set)
+    for (benchmark, product, round_, unit), row in measured.items():
+        if benchmark == "owasp":
+            answer = (row["true_positives"] + row["false_negatives"], row["false_positives"] + row["true_negatives"])
+        elif benchmark == "corpus":
+            answer = tuple(sorted((c, row["categories"][c]["seeded"]) for c, _ in CORPUS_CATEGORIES))
+        else:
+            answer = len(row["detected"]) + len(row["missed"])
+        keys[(benchmark, unit)].add(answer)
+    for (benchmark, unit), answers in keys.items():
+        if len(answers) > 1:
+            raise ValueError(f"{benchmark}" + (f" {unit}" if unit else "") + f" was scored against different answer keys: "
+                             f"{sorted(answers, key=str)}")
+    return measured, resources, excluded
 
 
 def _mean(values):
@@ -64,28 +170,23 @@ def _signed_out(row):
 
 
 def summarize(rows):
+    measured, resources, excluded = validate(rows)
     owasp = defaultdict(lambda: defaultdict(list))
     corpus = defaultdict(list)
     dvwa = defaultdict(list)
-    resources = defaultdict(dict)
-    for row in rows:
-        record = row.get("record")
-        if record == "owasp_benchmark":
-            owasp[row["section"]][row["product"]].append(row)
-        elif record == "detection_corpus":
-            corpus[row["product"]].append(row)
-        elif record == "dvwa_detection":
-            dvwa[row["product"]].append(row)
-        elif record == "resources":
-            resources[(row["benchmark"], row["product"], row["round"], row.get("section"))] = row
+    resources = {key: row for key, row in resources.items()}
+    for (benchmark, product, _, unit), row in measured.items():
+        if benchmark == "owasp":
+            owasp[unit][product].append(row)
+        elif benchmark == "corpus":
+            corpus[product].append(row)
         else:
-            raise ValueError(f"unknown record {record!r}")
-    failed = [row for row in rows if row.get("record") != "resources" and row.get("status") != "measured"]
+            dvwa[product].append(row)
     summary = {"owasp": {}, "corpus": {}, "runs": {}}
     for product in PRODUCTS:
-        mine = [row for row in rows if row["product"] == product and row.get("record") != "resources"]
-        summary["runs"][product] = {"scans": len(mine),
-                                    "completed": sum(1 for row in mine if row.get("status") == "measured")}
+        done = sum(1 for key in measured if key[1] == product)
+        failed = sum(1 for row in excluded if row["product"] == product)
+        summary["runs"][product] = {"scans": done + failed, "completed": done}
     for section, _ in OWASP_SECTIONS:
         summary["owasp"][section] = {}
         for product in PRODUCTS:
@@ -94,7 +195,7 @@ def summarize(rows):
                 raise ValueError(f"no {product} run of the Benchmark's {section} section")
             vulnerable = runs[0]["true_positives"] + runs[0]["false_negatives"]
             safe = runs[0]["false_positives"] + runs[0]["true_negatives"]
-            used = [resources.get(("owasp", product, row["round"], section)) for row in runs]
+            used = [resources[("owasp", product, row["round"], section)] for row in runs]
             summary["owasp"][section][product] = {
                 "rounds": len(runs), "vulnerable": vulnerable, "safe": safe,
                 "found": [row["true_positives"] for row in runs],
@@ -102,8 +203,8 @@ def summarize(rows):
                 "score": [row["score"] for row in runs],
                 "scan_seconds": [row["scan_seconds"] for row in runs],
                 "requests": [row["scan_requests"] for row in runs],
-                "peak_rss_mib": [r["peak_rss_mib"] for r in used if r],
-                "cpu_seconds": [r["cpu_seconds"] for r in used if r],
+                "peak_rss_mib": [r["peak_rss_mib"] for r in used],
+                "cpu_seconds": [r["cpu_seconds"] for r in used],
                 "agreement": _agreement([set(row["reported_vulnerable"]) | set(row["reported_safe"])
                                          for row in runs]),
             }
@@ -111,12 +212,12 @@ def summarize(rows):
         runs = sorted(corpus[product], key=lambda row: row["round"])
         if not runs:
             raise ValueError(f"no {product} run of the corpus")
-        used = [resources.get(("corpus", product, row["round"], row["edition"])) for row in runs]
+        used = [resources[("corpus", product, row["round"], row["edition"])] for row in runs]
         entry = {"rounds": len(runs), "categories": {},
                  "seconds": [row["elapsed_seconds"] for row in runs],
                  "requests": [row["origin_requests"] for row in runs],
-                 "peak_rss_mib": [r["peak_rss_mib"] for r in used if r],
-                 "cpu_seconds": [r["cpu_seconds"] for r in used if r],
+                 "peak_rss_mib": [r["peak_rss_mib"] for r in used],
+                 "cpu_seconds": [r["cpu_seconds"] for r in used],
                  "agreement": _agreement([set(row["detected"]) | set(row["false_positives"]) for row in runs])}
         for category, _ in CORPUS_CATEGORIES:
             numbers = [row["categories"][category] for row in runs]
@@ -134,7 +235,7 @@ def summarize(rows):
             runs = sorted(dvwa[product], key=lambda row: row["round"])
             if not runs:
                 raise ValueError(f"no {product} run of DVWA")
-            used = [resources.get(("dvwa", product, row["round"], None)) for row in runs]
+            used = [resources[("dvwa", product, row["round"], None)] for row in runs]
             summary["dvwa"][product] = {
                 "rounds": len(runs),
                 "modules": len(runs[0]["detected"]) + len(runs[0]["missed"]),
@@ -143,13 +244,13 @@ def summarize(rows):
                 "seconds": [row["elapsed_seconds"] for row in runs],
                 "requests": [row["scan_requests"] for row in runs],
                 "signed_out": [_signed_out(row) for row in runs],
-                "peak_rss_mib": [r["peak_rss_mib"] for r in used if r],
-                "cpu_seconds": [r["cpu_seconds"] for r in used if r],
+                "peak_rss_mib": [r["peak_rss_mib"] for r in used],
+                "cpu_seconds": [r["cpu_seconds"] for r in used],
                 "agreement": _agreement([set(row["detected"]) for row in runs]),
             }
-    if failed:
-        summary["failed"] = [f"{row['product']} {row.get('section') or row.get('edition')} round {row['round']}"
-                             for row in failed]
+    if excluded:
+        summary["excluded"] = [f"{_name((_unit(row)[0], row['product'], row['round'], _unit(row)[1]))}: "
+                               f"{row['excluded']}" for row in excluded]
     return summary
 
 
@@ -517,9 +618,14 @@ def main(argv=None):
     charts_command.add_argument("directory", type=Path)
     args = parser.parse_args(argv)
     if args.command == "summarize":
-        summary = summarize(read_rows(args.rows))
+        try:
+            summary = summarize(read_rows(args.rows))
+        except (ValueError, KeyError) as error:
+            # Nothing is written: a comparison that is incomplete or counts a scan twice is not summarized.
+            print(f"refused: {error}", file=sys.stderr)
+            return 2
         args.summary.write_text(json.dumps(summary, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-        return 1 if summary.get("failed") else 0
+        return 0
     summary = json.loads(args.summary.read_text(encoding="utf-8"))
     if args.command == "tables":
         sys.stdout.write(tables(summary))

@@ -160,7 +160,12 @@ the products.
 The rows of every scan are in [zap-comparison-2026-12-20.jsonl](benchmarks/zap-comparison-2026-12-20.jsonl) and
 the summary the charts are drawn from in [zap-comparison-2026-12-20-summary.json](benchmarks/zap-comparison-2026-12-20-summary.json).
 To scan again, run each harness with each installation as the links above describe, add `product` (`stock` or
-`wirezap`) and `round` to each row, and add one `resources` row per scan with its peak memory and CPU time. Then:
+`wirezap`) and `round` to each row, and add one `resources` row per scan with its peak memory and CPU time.
+`summarize` refuses, and writes nothing, when the rows do not make one complete comparison: a scan measured twice,
+a round missing for either product, benchmarks run a different number of rounds, a scan without its resources
+row (or resources without their scan), rows of one part scored against different answer keys, or a scan that did
+not complete. A scan that did not complete may be kept with an `excluded` reason; it then counts as a scan that
+did not complete and its round must be run again. Then:
 
 ```sh
 python3 tests/benchmark_wirezap_zap_comparison.py summarize rows.jsonl summary.json
