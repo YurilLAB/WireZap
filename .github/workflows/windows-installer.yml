@@ -21,7 +21,6 @@ on:
       - 'buildSrc/src/main/kotlin/org/zaproxy/zap/installers.gradle.kts'
       - 'zap/src/main/installer/**'
       - 'zap/src/main/java/org/zaproxy/zap/extension/adaptivespider/**'
-      - 'tests/check_wirezap_installed_js_calls.py'
       - '.github/workflows/windows-installer.yml'
 
 concurrency:
@@ -160,12 +159,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The installed program does not run.' }
       - name: Crawl with the installed WireZap, with its tools folder and without
         shell: pwsh
+        working-directory: rust
         env:
           JAVA_HOME: ${{ steps.java.outputs.path }}
+          # The check (rust/js-calls/tests/installed.rs) runs on this machine's own toolchain; it starts the
+          # installed WireZap on the Java above and reads the installed program, whichever Windows it was built for.
+          WIREZAP_INSTALLED_WORK: ${{ runner.temp }}\check
         run: |
-          python tests/check_wirezap_installed_js_calls.py --install $env:WIREZAP_DIR --work "$env:RUNNER_TEMP\check" |
-            Tee-Object -FilePath "$env:RUNNER_TEMP\check.json"
+          rustup toolchain install
+          $env:WIREZAP_INSTALLED = $env:WIREZAP_DIR
+          cargo test --locked --test installed -- --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'The installed WireZap did not pass its checks.' }
+          if (-not (Test-Path "$env:WIREZAP_INSTALLED_WORK\installed.json")) { throw 'The check wrote no report.' }
       - name: Upload the logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -173,7 +178,7 @@ jobs:
           name: windows-install-${{ matrix.bits }}
           path: |
             ${{ runner.temp }}/install.log
-            ${{ runner.temp }}/check.json
+            ${{ runner.temp }}/check/installed.json
             ${{ runner.temp }}/check/*.log
           retention-days: 7
           if-no-files-found: warn

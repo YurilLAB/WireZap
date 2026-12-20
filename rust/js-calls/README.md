@@ -127,3 +127,10 @@ cross-compiled on Linux for 64-bit and 32-bit Windows: see
 program a small console's scripts with their summaries, a 2 MB bundle, text outside ASCII, deeply nested
 brackets and a broken script, and compares every answer with the library's. Name the programs in
 `WIREZAP_JS_CALLS_BUILDS`, separated as `PATH` is. Without it the test checks the program built with it.
+
+`tests/installed.rs` checks an installed WireZap: that it carries the program, that the program runs, and that
+the Adaptive Spider's crawl of a small site requests an address only a script builds, and stops requesting it once
+the `tools` folder is renamed. Name the installation in `WIREZAP_INSTALLED` and run
+`cargo test --test installed -- --nocapture` on the machine it was built for; the daemons' logs and the report
+`installed.json` go in `WIREZAP_INSTALLED_WORK`. Without `WIREZAP_INSTALLED` the test checks nothing. The Windows
+installer workflow runs it on each installation it makes.

@@ -161,6 +161,11 @@ To build the installers run the task `:zap:installers`. With `-PbundleRust=true`
 
 Once the build is finished the installers will be located in the directory `zap/build/install4j/`.
 
+The [Windows installer workflow](.github/workflows/windows-installer.yml) builds them with the Rust components,
+installs each on Windows without a user and crawls with the installed WireZap. It needs the repository secret
+`INSTALL4J_LICENSE`. Without that secret, it checks the installation each installer would make, assembled from
+the installer data, instead.
+
 **NOTE:** The following properties must be defined (e.g. in file `GRADLE_HOME/gradle.properties` ) to successfully and properly build the installers:
  - `install4jHomeDir` - install4j installation directory;
  - `install4jLicense` - install4j license key.

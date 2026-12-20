@@ -88,4 +88,17 @@ cross-compiled there for `x86_64-pc-windows-gnu` and `i686-pc-windows-gnu`, and 
 - On Windows, it sends those two files the same scripts and compares every answer with a build made on that
   machine (`tests/shipped.rs`). It then runs a crawl through each with the Java adapter.
 
-CI does not build the installers themselves: install4j needs a licence.
+The [Windows installer workflow](../.github/workflows/windows-installer.yml) goes further. It runs weekly, on
+demand, and on pushes that change the components, the installer build or the Adaptive Spider. It builds what a
+release ships and installs it on Windows, a 64-bit installation on a 64-bit Java and a 32-bit one on a 32-bit Java.
+It checks that the installed program is the one built for that Windows and that it runs. Then it starts the
+installed WireZap and crawls a small site whose only link to one page is built by a script: the crawl must request
+that page, and must not once the `tools` folder is renamed
+([check](../rust/js-calls/tests/installed.rs), which runs on any installation named in `WIREZAP_INSTALLED`).
+
+install4j builds nothing without a licence key. With the repository secret `INSTALL4J_LICENSE`, the workflow
+builds the real installers and runs each without a user (`-q -console -dir`). Without the secret, it assembles
+the installation each installer would make from the same installer data and unpacks that instead. In that case
+install4j's own packing and installing are not tested, and the run says so in its summary. The repository has
+no such secret yet, so the runs so far (first on `e333438`, both installations passing) tested the assembled
+installations, not the installers.
