@@ -77,3 +77,15 @@ A component that ships with WireZap is built with `cargo build --release --locke
 `tools` folder with `./gradlew :zap:distLinux -PbundleRust=true`. A build without it behaves as before. Java
 CI builds that way for the application benchmark, the museum editions and the crawler-pitfalls site, so the
 Adaptive Spider is gated as it ships. The `build` job's tests use a debug build of the same programs.
+
+The Windows installers carry it too (since 20 December 2026). They are built on Linux, so the component is
+cross-compiled there for `x86_64-pc-windows-gnu` and `i686-pc-windows-gnu`, and `./gradlew :zap:installers
+-PbundleRust=true` puts each program in its installer's `tools` folder
+([build steps](../BUILDING.md#rust-components)). Java CI checks every push in two jobs:
+
+- On Linux, it cross-compiles both programs, checks that they need only libraries Windows has, and stages them
+  as the installers would carry them.
+- On Windows, it sends those two files the same scripts and compares every answer with a build made on that
+  machine (`tests/shipped.rs`). It then runs a crawl through each with the Java adapter.
+
+CI does not build the installers themselves: install4j needs a licence.

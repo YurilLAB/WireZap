@@ -94,4 +94,11 @@ cargo +nightly fuzz run analyze -- -max_total_time=300
 ```
 
 To put the program in a WireZap build, build it first, then run `./gradlew :zap:distLinux -PbundleRust=true`.
-The Linux archive then carries it in `tools/`.
+The Linux archive then carries it in `tools/`. The Windows installers carry `wirezap-js-calls.exe` the same way,
+cross-compiled on Linux for 64-bit and 32-bit Windows: see
+[the build steps](../../BUILDING.md#rust-components).
+
+`tests/shipped.rs` checks that a build made on another machine answers as the one on yours. It sends each
+program a small console's scripts with their summaries, a 2 MB bundle, text outside ASCII, deeply nested
+brackets and a broken script, and compares every answer with the library's. Name the programs in
+`WIREZAP_JS_CALLS_BUILDS`, separated as `PATH` is. Without it the test checks the program built with it.

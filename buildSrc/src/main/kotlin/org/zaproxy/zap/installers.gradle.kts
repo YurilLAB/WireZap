@@ -76,6 +76,41 @@ val createExe by tasks.existing(Launch4jLibraryTask::class) {
 }
 val zapExe = createExe.map { it.dest }
 
+// The Rust components (rust/), cross-compiled beforehand for Windows with
+// cargo build --release --locked --target <triple>: with -PbundleRust=true each Windows installer
+// carries wirezap-js-calls.exe in its tools folder, where the Adaptive Spider finds it. Without the
+// property the installers are as before and scripts are read as text.
+val bundleRust = providers.gradleProperty("bundleRust").map { it.toBoolean() }.orElse(false)
+
+/**
+ * Puts the Windows build of the Rust components for [triple] in the installer data's tools folder.
+ * [machine] is the machine its PE header must name, so one installer never carries the other's build.
+ */
+fun Sync.bundleRustTools(triple: String, machine: Int, machineName: String) {
+    if (!bundleRust.get()) {
+        return
+    }
+    val tool = rootProject.file("rust/target/$triple/release/wirezap-js-calls.exe")
+    doFirst {
+        if (!tool.isFile) {
+            throw GradleException(
+                "-PbundleRust=true needs $tool: run rustup target add $triple and " +
+                    "cargo build --release --locked --target $triple in rust/.")
+        }
+        // "MZ", the offset of "PE\0\0" at 0x3c, then the machine: 0x8664 x86-64, 0x014c x86.
+        val bytes = tool.readBytes()
+        val word = { at: Int -> (bytes[at].toInt() and 0xff) or ((bytes[at + 1].toInt() and 0xff) shl 8) }
+        val header = if (bytes.size >= 0x40 && word(0) == 0x5a4d) word(0x3c) or (word(0x3e) shl 16) else -1
+        val found = if (header >= 0 && header + 6 <= bytes.size && word(header) == 0x4550) word(header + 4) else -1
+        if (found != machine) {
+            throw GradleException("$tool is not a Windows program for $machineName.")
+        }
+    }
+    from(tool) {
+        into("tools")
+    }
+}
+
 val prepareWin32InstallerData by tasks.registering(Sync::class) {
     destinationDir = File(installerDataDir, "win32")
     from(zapExe)
@@ -85,6 +120,7 @@ val prepareWin32InstallerData by tasks.registering(Sync::class) {
                 "*linux*.zap",
                 "*macos*.zap"))
     }
+    bundleRustTools("i686-pc-windows-gnu", 0x014c, "32-bit x86")
 }
 
 val prepareWin64InstallerData by tasks.registering(Sync::class) {
@@ -96,6 +132,7 @@ val prepareWin64InstallerData by tasks.registering(Sync::class) {
                 "*linux*.zap",
                 "*macos*.zap"))
     }
+    bundleRustTools("x86_64-pc-windows-gnu", 0x8664, "64-bit x86")
 }
 
 val installers by tasks.registering(Install4jTask::class) {

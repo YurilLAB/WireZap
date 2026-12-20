@@ -216,6 +216,110 @@ jobs:
           tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/$name/cargo-deny" check
 
+  windows-tools-build:
+    name: Rust components for the Windows installers
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Cross-compile the Rust components for 64-bit and 32-bit Windows
+        # The installers are built on Linux, so their Windows programs are too: the same toolchain,
+        # with the MinGW-w64 linkers and the two Windows targets added.
+        working-directory: rust
+        run: |
+          sudo -n apt-get update
+          sudo -n apt-get install --yes --no-install-recommends gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
+          rustup toolchain install
+          rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu
+          cargo build --release --locked --target x86_64-pc-windows-gnu
+          cargo build --release --locked --target i686-pc-windows-gnu
+      - name: Check that each needs only libraries Windows has
+        # An installer carries the program alone: a MinGW runtime library it asked for would be missing.
+        shell: bash
+        run: |
+          for triple in x86_64-pc-windows-gnu i686-pc-windows-gnu; do
+            program="rust/target/$triple/release/wirezap-js-calls.exe"
+            needed=$(x86_64-w64-mingw32-objdump -p "$program" | awk '/DLL Name:/ {print tolower($3)}' | sort -u)
+            [[ -n "$needed" ]]
+            echo "$triple needs:" $needed
+            other=$(grep -Evx '(kernel32|ntdll|msvcrt|advapi32|bcrypt|bcryptprimitives|userenv|ws2_32)\.dll|api-ms-win-[a-z0-9-]+\.dll' <<< "$needed" || true)
+            if [[ -n "$other" ]]; then
+              echo "::error::$program needs libraries Windows does not have:" $other
+              exit 1
+            fi
+          done
+      - name: Put them in the installers' data
+        # The step install4j packs: tools/wirezap-js-calls.exe beside ZAP.exe and plugin, the 64-bit
+        # program in the 64-bit installer's folder and the 32-bit one in the other's.
+        shell: bash
+        run: |
+          .github/scripts/gradle-retry.sh :zap:prepareWin64InstallerData :zap:prepareWin32InstallerData -PbundleRust=true
+          cmp rust/target/x86_64-pc-windows-gnu/release/wirezap-js-calls.exe zap/build/installerData/win64/tools/wirezap-js-calls.exe
+          cmp rust/target/i686-pc-windows-gnu/release/wirezap-js-calls.exe zap/build/installerData/win32/tools/wirezap-js-calls.exe
+          [[ -f zap/build/installerData/win64/ZAP.exe && -d zap/build/installerData/win64/plugin ]]
+      - name: Upload the programs as the installers would carry them
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer-tools
+          path: |
+            zap/build/installerData/win64/tools/wirezap-js-calls.exe
+            zap/build/installerData/win32/tools/wirezap-js-calls.exe
+          retention-days: 7
+          if-no-files-found: error
+
+  windows-tools:
+    name: Rust components of the Windows installers, run on Windows
+    needs: windows-tools-build
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-installer-tools
+          path: ${{ runner.temp }}/installer-tools
+      - name: Check that each program answers as a build made here does
+        # tests/shipped.rs sends both programs the same scripts and compares every answer with the
+        # library built on this machine. The 32-bit program runs here as it does on 32-bit Windows.
+        shell: bash
+        working-directory: rust
+        run: |
+          rustup toolchain install
+          tools=$(cygpath -w "$RUNNER_TEMP/installer-tools")
+          export WIREZAP_JS_CALLS_BUILDS="$tools\\win64\\tools\\wirezap-js-calls.exe;$tools\\win32\\tools\\wirezap-js-calls.exe"
+          cargo test --locked --test shipped -- --nocapture | tee "$RUNNER_TEMP/shipped.log"
+          [[ $(grep -c '^checked .*wirezap-js-calls\.exe: ' "$RUNNER_TEMP/shipped.log") -eq 2 ]]
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Crawl through each program with the Adaptive Spider's adapter
+        shell: pwsh
+        run: |
+          $test = 'org.zaproxy.zap.extension.adaptivespider.crawl.JsCallsUnitTest.liveTheConsoleOfASinglePageAppIsCrawledThroughItsChunks'
+          foreach ($folder in 'win64', 'win32') {
+            $program = Join-Path $env:RUNNER_TEMP "installer-tools\$folder\tools\wirezap-js-calls.exe"
+            .\gradlew.bat :zap:test --tests $test "-Pwirezap.jsCalls=$program" --rerun
+            if ($LASTEXITCODE -ne 0) {
+              throw "The crawl through the $folder program failed."
+            }
+            [xml]$report = Get-Content -Raw 'zap/build/test-results/test/TEST-org.zaproxy.zap.extension.adaptivespider.crawl.JsCallsUnitTest.xml'
+            $suite = $report.testsuite
+            if ($suite.tests -ne '1' -or $suite.skipped -ne '0' -or $suite.failures -ne '0' -or $suite.errors -ne '0') {
+              throw "Expected one executed crawl through the $folder program."
+            }
+          }
+
   appbench:
     name: Application benchmark detection and crawl coverage
     runs-on: ubuntu-latest

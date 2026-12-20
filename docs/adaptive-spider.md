@@ -43,8 +43,8 @@ that parses the script and evaluates those expressions without running anything
   up to 200, and given with the site's next scripts, so a bundle's wrappers are followed in its chunks.
 
 The spider starts the program once and gives it each script with a 5-second limit. It looks for the program at the
-path in the system property `wirezap.jsCalls`, then in the installation's `tools` folder (a Linux archive built with
-`-PbundleRust=true`). Without it, with `adaptiveSpider.analyseScripts=false`, or after it failed three times in a row,
+path in the system property `wirezap.jsCalls`, then in the installation's `tools` folder (a Linux archive or a
+Windows installer built with `-PbundleRust=true`). Without it, with `adaptiveSpider.analyseScripts=false`, or after it failed three times in a row,
 scripts are read as text only, as before. The browser source still records, and never sends, what a running page
 sends.
 

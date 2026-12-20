@@ -70,6 +70,25 @@ archive, build them in release first:
 ./gradlew :zap:distLinux -PbundleRust=true
 ```
 
+The Windows installers are built on Linux, so their programs are cross-compiled there, one for the 64-bit
+installer and one for the 32-bit one. That needs the MinGW-w64 linkers and the two Windows targets:
+
+```bash
+sudo apt-get install gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
+cd rust
+rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu
+cargo build --release --locked --target x86_64-pc-windows-gnu
+cargo build --release --locked --target i686-pc-windows-gnu
+cd ..
+./gradlew :zap:installers -PbundleRust=true
+```
+
+Each Windows installer then puts `wirezap-js-calls.exe` in the installation's `tools` folder. The build stops if a
+program is missing or was built for the other architecture. To check a build made elsewhere against the one on
+your machine, name it in `WIREZAP_JS_CALLS_BUILDS` (separated as `PATH` is) and run
+`cargo test --manifest-path rust/Cargo.toml --test shipped`. Java CI does that on Windows with both programs.
+The Linux installer does not carry the components; the Linux archive does.
+
 The fuzz targets need a nightly toolchain and `cargo-fuzz`:
 
 ```bash
@@ -137,7 +156,8 @@ To build it run the task `:zap:distLinux`.
 ## Installers
 The installers for Linux and Windows are built with [install4j]. The Windows executable is built with the [launch4j], invoked with Gradle plugin [gradle-launch4j].
 
-To build the installers run the task `:zap:installers`.
+To build the installers run the task `:zap:installers`. With `-PbundleRust=true` the Windows installers carry the
+[Rust components](#rust-components), built beforehand.
 
 Once the build is finished the installers will be located in the directory `zap/build/install4j/`.
 
