@@ -1,0 +1,2 @@
+document.querySelectorAll('button[data-call]').forEach(function (b) { b.addEventListener('click', function () { fetch(b.dataset.call, {method: b.dataset.method, credentials: 'same-origin', headers: b.dataset.type ? {'Content-Type': b.dataset.type} : {}, body: b.dataset.method === 'GET' ? undefined : b.dataset.body}); }); });
+document.querySelectorAll('[data-go]').forEach(function (b) { b.addEventListener('click', function () { location.assign(b.dataset.go); }); });

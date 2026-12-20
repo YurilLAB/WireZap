@@ -35,6 +35,13 @@ jobs:
           distribution: 'temurin'
           java-version: ${{ matrix.java }}
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Build the Rust components for the tests that run them
+        # The pinned toolchain comes from rust/rust-toolchain.toml; the Java tests named live run the
+        # analyser of scripts for real (rust/js-calls), the others do not need it.
+        working-directory: rust
+        run: |
+          rustup toolchain install
+          cargo build --locked
       - run: .github/scripts/gradle-retry.sh assemble
       - run: .github/scripts/gradle-retry.sh check
       - name: Verify the Linux archive
@@ -169,6 +176,46 @@ jobs:
           path: ${{ runner.temp }}/wirezap-detection.jsonl
           if-no-files-found: warn
 
+  rust:
+    name: Rust components on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install
+          cargo --version
+      - name: Check the formatting
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Check licences, sources and advisories
+        if: runner.os == 'Linux'
+        env:
+          DENY_VERSION: 0.22.3
+          DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          name="cargo-deny-$DENY_VERSION-x86_64-unknown-linux-musl"
+          curl --fail --location --silent --show-error --retry 2 --max-time 120 --proto '=https' --proto-redir '=https' \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$DENY_VERSION/$name.tar.gz" \
+            --output "$RUNNER_TEMP/cargo-deny.tar.gz"
+          echo "$DENY_SHA256  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/$name/cargo-deny" check
+
   appbench:
     name: Application benchmark detection and crawl coverage
     runs-on: ubuntu-latest
@@ -193,8 +240,10 @@ jobs:
           python3 -m unittest -v test_wirezap_appbench.SiteTest.test_the_xss_bugs_run_in_a_browser_and_their_fixes_do_not 2>&1 | tee "$RUNNER_TEMP/browser.log"
           ! grep -q "skipped" "$RUNNER_TEMP/browser.log"
         shell: bash
-      - name: Build the Linux archive
-        run: .github/scripts/gradle-retry.sh :zap:distLinux
+      - name: Build the Linux archive with the analyser of scripts
+        run: |
+          (cd rust && rustup toolchain install && cargo build --release --locked)
+          .github/scripts/gradle-retry.sh :zap:distLinux -PbundleRust=true
       - name: Scan and crawl the application benchmark in an isolated network
         timeout-minutes: 35
         run: |
@@ -247,8 +296,11 @@ jobs:
           distribution: 'temurin'
           java-version: 17
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-      - name: Build the Linux archive
-        run: .github/scripts/gradle-retry.sh :zap:distLinux
+      - name: Build the Linux archive with the analyser of scripts
+        # The Adaptive Spider is gated as it ships, with wirezap-js-calls in the archive's tools folder.
+        run: |
+          (cd rust && rustup toolchain install && cargo build --release --locked)
+          .github/scripts/gradle-retry.sh :zap:distLinux -PbundleRust=true
       - name: Crawl each edition with each spider in an isolated network
         timeout-minutes: 40
         run: |
@@ -344,8 +396,11 @@ jobs:
           distribution: 'temurin'
           java-version: 17
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-      - name: Build the Linux archive
-        run: .github/scripts/gradle-retry.sh :zap:distLinux
+      - name: Build the Linux archive with the analyser of scripts
+        # The Adaptive Spider is gated as it ships, with wirezap-js-calls in the archive's tools folder.
+        run: |
+          (cd rust && rustup toolchain install && cargo build --release --locked)
+          .github/scripts/gradle-retry.sh :zap:distLinux -PbundleRust=true
       - name: Unpack the Linux archive and name the pitfalls hosts
         run: |
           archives=(zap/build/distributions/*_Linux.tar.gz)

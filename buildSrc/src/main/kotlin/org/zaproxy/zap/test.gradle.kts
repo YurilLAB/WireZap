@@ -8,6 +8,17 @@ plugins {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    // The Rust analyser of scripts (rust/js-calls), when it has been built: the tests that run it
+    // for real use it, the others skip. -Pwirezap.jsCalls=PATH names another build.
+    val exe = if (System.getProperty("os.name").lowercase().contains("win")) ".exe" else ""
+    val jsCalls = providers.gradleProperty("wirezap.jsCalls").orNull
+        ?: listOf("release", "debug")
+            .map { rootProject.file("rust/target/$it/wirezap-js-calls$exe") }
+            .firstOrNull { it.canExecute() }
+            ?.absolutePath
+    if (jsCalls != null) {
+        systemProperty("wirezap.test.jsCalls", jsCalls)
+    }
 }
 
 tasks.register("testAll") {

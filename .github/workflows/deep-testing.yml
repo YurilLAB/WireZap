@@ -14,7 +14,7 @@ on:
         description: 'Mutation testing areas, comma-separated, or all'
         default: 'all'
       fuzz_minutes:
-        description: 'Minutes of fuzzing for each Jazzer and Atheris target'
+        description: 'Minutes of fuzzing for each Jazzer, Atheris and cargo-fuzz target'
         default: '10'
       jcstress_mode:
         description: 'jcstress mode: sanity, quick, default or tough'
@@ -225,6 +225,54 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: atheris-corpus-${{ matrix.target }}
+          path: ${{ runner.temp }}/corpus
+          retention-days: 14
+          if-no-files-found: ignore
+
+  cargo-fuzz:
+    name: cargo-fuzz (js-calls)
+    needs: plan
+    if: (inputs.parts || 'all') == 'all' || inputs.parts == 'fuzzing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install a nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install --locked cargo-fuzz@0.13.2
+      - name: Fetch the corpus the previous run kept
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/findings"
+          cp rust/js-calls/fuzz/corpus/analyze/*.js "$RUNNER_TEMP/corpus/"
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deep-testing.yml/runs?status=completed&per_page=20" \
+            --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID)][0].id // empty")
+          if [ -n "$run" ] && gh run download "$run" -R "$GITHUB_REPOSITORY" -n "cargo-fuzz-corpus-js-calls" -D "$RUNNER_TEMP/corpus"; then
+            echo "Starting from $(find "$RUNNER_TEMP/corpus" -type f | wc -l) inputs kept by run $run."
+          else
+            echo "No corpus kept yet."
+          fi
+      - name: Fuzz for ${{ env.FUZZ_MINUTES }} minutes
+        working-directory: rust/js-calls/fuzz
+        run: |
+          cargo +nightly fuzz run analyze "$RUNNER_TEMP/corpus" -- -max_total_time=$((FUZZ_MINUTES * 60)) \
+            -timeout=20 -rss_limit_mb=4096 -artifact_prefix="$RUNNER_TEMP/findings/"
+      - name: Upload the inputs the fuzzer found
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-fuzz-findings-js-calls
+          path: ${{ runner.temp }}/findings
+          if-no-files-found: ignore
+      - name: Keep the corpus for the next run
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-fuzz-corpus-js-calls
           path: ${{ runner.temp }}/corpus
           retention-days: 14
           if-no-files-found: ignore

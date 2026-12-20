@@ -34,9 +34,9 @@ import net.sf.json.JSONObject;
 
 /**
  * Builds the request an OpenAPI 3 or Swagger 2 operation describes: its parameters with a value
- * each, and its body (JSON, urlencoded or multipart) from the examples and schemas of the
- * definition. Nothing here sends anything; the values are the definition's own examples, defaults
- * and first enum values, or plain ones ({@code test}, {@code 1}) as the form filler uses.
+ * each, and its body (JSON, urlencoded, multipart, XML or YAML) from the examples and schemas of
+ * the definition. Nothing here sends anything; the values are the definition's own examples,
+ * defaults and first enum values, or plain ones ({@code test}, {@code 1}) as the form filler uses.
  */
 final class OpenApiSample {
 
@@ -228,12 +228,27 @@ final class OpenApiSample {
             }
         }
         if (chosen == null) {
-            // Another media type (XML, plain text): only as the definition spells it out.
+            // Another media type (XML, plain text): as the definition spells it out.
             for (String t : types) {
                 Object example = example(object(content.get(t)));
                 if (example instanceof String && !t.contains("*")) {
                     return new Body(t, (String) example);
                 }
+            }
+            // Without that, XML and YAML are written from the schema as JSON is.
+            for (String t : types) {
+                if (t.contains("*") || writtenAs(t) == null) {
+                    continue;
+                }
+                JSONObject media = object(content.get(t));
+                Object value = example(media);
+                if (value == OMIT && media != null) {
+                    value = sample(media.opt("schema"), 0);
+                }
+                if (value == OMIT || values > MAX_VALUES) {
+                    return null;
+                }
+                return new Body(t, write(t, media == null ? null : media.opt("schema"), value));
             }
             return null;
         }
@@ -315,11 +330,26 @@ final class OpenApiSample {
                 }
             }
             if (!consumes.isEmpty() && !consumes.contains(type)) {
-                return null;
+                // An API that takes only XML or YAML is written that way.
+                type = null;
+                for (String c : consumes) {
+                    if (type == null && writtenAs(c) != null) {
+                        type = c;
+                    }
+                }
+                if (type == null) {
+                    return null;
+                }
             }
             Object value = sample(bodyParameter.opt("schema"), 0);
             if (values > MAX_VALUES) {
                 return null;
+            }
+            if (!type.toLowerCase(Locale.ROOT).contains("json")) {
+                if (value == OMIT) {
+                    return null;
+                }
+                return new Body(type, write(type, bodyParameter.opt("schema"), value));
             }
             return new Body(type, Json.write(value == OMIT ? new LinkedHashMap<>() : value));
         }
@@ -335,6 +365,200 @@ final class OpenApiSample {
         return multipart
                 ? multipart(form, files)
                 : new Body("application/x-www-form-urlencoded", urlencoded(form));
+    }
+
+    /**
+     * How a body of the media type is written from its schema: {@code "xml"} ({@code
+     * application/xml}, {@code text/xml}, {@code +xml}; not SOAP, which needs an envelope), {@code
+     * "yaml"}, or {@code null} for neither.
+     */
+    static String writtenAs(String mediaType) {
+        String t = mediaType.toLowerCase(Locale.ROOT);
+        int semicolon = t.indexOf(';');
+        if (semicolon >= 0) {
+            t = t.substring(0, semicolon);
+        }
+        t = t.trim();
+        if (t.contains("soap")) {
+            return null;
+        }
+        if (t.endsWith("/xml") || t.endsWith("+xml")) {
+            return "xml";
+        }
+        if (t.endsWith("/yaml") || t.endsWith("/x-yaml") || t.endsWith("+yaml")) {
+            return "yaml";
+        }
+        return null;
+    }
+
+    private String write(String mediaType, Object schema, Object value) {
+        if ("yaml".equals(writtenAs(mediaType))) {
+            // JSON is YAML (1.2, flow style): every YAML parser reads it, and it quotes what a
+            // plain YAML scalar would turn into another type (yes, 0012, ~).
+            return Json.write(value);
+        }
+        StringBuilder xml = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+        writeXml(xml, rootName(schema), schema, value, 0);
+        return xml.toString();
+    }
+
+    /**
+     * The name of the document's element: the schema's {@code xml.name}, or the name it is given
+     * under {@code components/schemas} or {@code definitions}, as OpenAPI's XML object says.
+     */
+    private String rootName(Object schema) {
+        String ref = ref(schema);
+        JSONObject s = object(resolve(schema));
+        JSONObject xml = s == null ? null : object(s.opt("xml"));
+        if (xml != null && !xml.optString("name").isEmpty()) {
+            return xmlName(xml.optString("name"));
+        }
+        if (ref != null && ref.startsWith("#/")) {
+            return xmlName(ref.substring(ref.lastIndexOf('/') + 1));
+        }
+        return "root";
+    }
+
+    /**
+     * Writes {@code value} as the element {@code name}: an object's members as child elements, or
+     * as attributes where their schema says {@code xml.attribute}; an array as one element per
+     * value, wrapped in an element of its own name where the schema says {@code xml.wrapped}.
+     */
+    private void writeXml(StringBuilder out, String name, Object schema, Object value, int depth) {
+        JSONObject s = depth > MAX_DEPTH ? null : object(resolve(schema));
+        if (value instanceof List) {
+            JSONObject xml = s == null ? null : object(s.opt("xml"));
+            Object items = s == null ? null : s.opt("items");
+            JSONObject itemXml =
+                    object(
+                            object(resolve(items)) == null
+                                    ? null
+                                    : object(resolve(items)).opt("xml"));
+            String itemName =
+                    itemXml != null && !itemXml.optString("name").isEmpty()
+                            ? xmlName(itemXml.optString("name"))
+                            : name;
+            boolean wrapped = xml != null && xml.optBoolean("wrapped", false);
+            if (wrapped) {
+                out.append('<').append(name).append('>');
+            }
+            for (Object element : (List<?>) value) {
+                writeXml(out, itemName, items, element, depth + 1);
+            }
+            if (wrapped) {
+                out.append("</").append(name).append('>');
+            }
+            return;
+        }
+        out.append('<').append(name);
+        if (!(value instanceof Map)) {
+            out.append('>');
+            out.append(escapeXml(value == null ? "" : text(value)));
+            out.append("</").append(name).append('>');
+            return;
+        }
+        List<Map.Entry<?, ?>> children = new ArrayList<>();
+        for (Map.Entry<?, ?> e : ((Map<?, ?>) value).entrySet()) {
+            JSONObject property = object(resolve(propertySchema(s, String.valueOf(e.getKey()))));
+            JSONObject xml = property == null ? null : object(property.opt("xml"));
+            if (xml != null
+                    && xml.optBoolean("attribute", false)
+                    && !(e.getValue() instanceof Map)
+                    && !(e.getValue() instanceof List)) {
+                out.append(' ')
+                        .append(elementName(String.valueOf(e.getKey()), xml))
+                        .append("=\"")
+                        .append(escapeXml(e.getValue() == null ? "" : text(e.getValue())))
+                        .append('"');
+            } else {
+                children.add(e);
+            }
+        }
+        out.append('>');
+        for (Map.Entry<?, ?> e : children) {
+            Object property = propertySchema(s, String.valueOf(e.getKey()));
+            JSONObject resolved = object(resolve(property));
+            JSONObject xml = resolved == null ? null : object(resolved.opt("xml"));
+            writeXml(
+                    out,
+                    elementName(String.valueOf(e.getKey()), xml),
+                    property,
+                    e.getValue(),
+                    depth + 1);
+        }
+        out.append("</").append(name).append('>');
+    }
+
+    /** The schema of an object's property, in its own properties or those of its allOf. */
+    private Object propertySchema(JSONObject schema, String name) {
+        if (schema == null) {
+            return null;
+        }
+        JSONObject properties = object(schema.opt("properties"));
+        if (properties != null && properties.has(name)) {
+            return properties.get(name);
+        }
+        Object allOf = schema.opt("allOf");
+        if (allOf instanceof JSONArray) {
+            for (Object part : (JSONArray) allOf) {
+                JSONObject p = object(resolve(part));
+                JSONObject partProperties = p == null ? null : object(p.opt("properties"));
+                if (partProperties != null && partProperties.has(name)) {
+                    return partProperties.get(name);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String elementName(String property, JSONObject xml) {
+        return xml != null && !xml.optString("name").isEmpty()
+                ? xmlName(xml.optString("name"))
+                : xmlName(property);
+    }
+
+    /** A name XML allows: other characters become {@code _}, and it starts with a letter or _. */
+    static String xmlName(String name) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            boolean ok =
+                    Character.isLetter(c)
+                            || c == '_'
+                            || (i > 0 && (Character.isDigit(c) || c == '-' || c == '.'));
+            sb.append(ok ? c : '_');
+        }
+        if (sb.length() == 0 || sb.toString().toLowerCase(Locale.ROOT).startsWith("xml")) {
+            sb.insert(0, '_');
+        }
+        return sb.toString();
+    }
+
+    private static String escapeXml(String text) {
+        StringBuilder sb = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '<':
+                    sb.append("&lt;");
+                    break;
+                case '>':
+                    sb.append("&gt;");
+                    break;
+                case '&':
+                    sb.append("&amp;");
+                    break;
+                case '"':
+                    sb.append("&quot;");
+                    break;
+                default:
+                    if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') {
+                        continue;
+                    }
+                    sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     /** The names of an object schema's properties that are files ({@code format: binary}). */

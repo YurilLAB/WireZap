@@ -39,17 +39,24 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The attack surface an API definition describes (review of 19 December 2026): an operation that is
- * not a GET is never called by the crawl, and is recorded with the request the definition describes
- * (every parameter, the body from its schema and examples) so that someone can authorise it and the
- * active scanner can test it; a GET is asked with its optional parameters too.
+ * not a GET is built with the request the definition describes (every parameter, the body from its
+ * schema and examples). A read-only crawl never calls it and records it, so that someone can
+ * authorise it and the active scanner can test it; since 20 December 2026 a crawl that sends
+ * changes sends it as it submits a posted form, under the same classes and allowlist. A GET is
+ * asked with its optional parameters too.
  */
 class AdaptiveSpiderApiSurfaceUnitTest extends CrawlTestBase {
+
+    /** The default: changes are recorded, not sent. */
+    private CrawlConfig.Builder readOnly() {
+        return config().actionPolicy(ActionPolicy.DEFAULT);
+    }
 
     private static FixtureSite api(String spec) {
         return new FixtureSite()
                 .route("site.test/", r -> page("Home", links("/openapi.json")))
                 .route("site.test/openapi.json", r -> typed("application/json", spec))
-                .route("site.test/api/", r -> typed("application/json", "{\"ok\":true}"));
+                .prefix("site.test/api/", r -> typed("application/json", "{\"ok\":true}"));
     }
 
     private static Evidence.Observed observedAt(Crawler c, String methodAndUrl) {
@@ -98,8 +105,8 @@ class AdaptiveSpiderApiSurfaceUnitTest extends CrawlTestBase {
     @Test
     void anOperationThatIsNotAGetIsRecordedWithTheRequestItsDefinitionDescribes() {
         FixtureSite site = api(USERS);
-        Crawler c = crawl(site, HOST + "/", config());
-        // Never called by the crawl, even with changes allowed.
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        // Never called by a read-only crawl.
         assertThat(nonGets(site), is(empty()));
         Evidence.Observed create = observedAt(c, "POST http://site.test/api/users?notify=true");
         assertThat(create.contentType(), is("application/json"));
@@ -140,7 +147,7 @@ class AdaptiveSpiderApiSurfaceUnitTest extends CrawlTestBase {
     @Test
     void anAuthorisedOperationIsSentAsRecordedAndOnlyOfTheClassesNamed() {
         FixtureSite site = api(USERS);
-        Crawler c = crawl(site, HOST + "/", config());
+        Crawler c = crawl(site, HOST + "/", readOnly());
         List<Evidence.Authorised> outcomes = c.sendObserved(EnumSet.of(RiskClass.CHANGE), Set.of());
         assertThat(
                 outcomes.stream().map(Evidence.Authorised::sent).collect(Collectors.toList()),
@@ -182,7 +189,7 @@ class AdaptiveSpiderApiSurfaceUnitTest extends CrawlTestBase {
                                 + "\"/api/things\":{\"post\":{\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{"
                                 + "\"type\":\"object\",\"properties\":{\"password\":{\"type\":\"string\",\"format\":\"password\"},"
                                 + "\"secret_token\":{\"type\":\"string\",\"example\":\"s3cr3t-value-123\"}}}}}}}}}}");
-        Crawler c = crawl(site, HOST + "/", config());
+        Crawler c = crawl(site, HOST + "/", readOnly());
         assertThat(
                 observedAt(c, "POST http://site.test/api/session/logout").riskClass(),
                 is(RiskClass.END_SESSION.name()));
@@ -226,7 +233,7 @@ class AdaptiveSpiderApiSurfaceUnitTest extends CrawlTestBase {
                                 + "{\"in\":\"formData\",\"name\":\"file\",\"type\":\"file\"}]}}},"
                                 + "\"definitions\":{\"Pet\":{\"type\":\"object\",\"properties\":{"
                                 + "\"name\":{\"type\":\"string\",\"example\":\"Rex\"},\"age\":{\"type\":\"integer\"}}}}}");
-        Crawler c = crawl(site, HOST + "/", config());
+        Crawler c = crawl(site, HOST + "/", readOnly());
         Evidence.Observed pet = observedAt(c, "POST http://site.test/api/pets");
         assertThat(pet.contentType(), is("application/json"));
         assertThat(pet.body(), is("{\"age\":1,\"name\":\"Rex\"}"));
@@ -276,10 +283,10 @@ class AdaptiveSpiderApiSurfaceUnitTest extends CrawlTestBase {
         FixtureSite site =
                 api(
                         "{\"openapi\":\"3.0.0\",\"paths\":{"
-                                + "\"/api/import\":{\"post\":{\"requestBody\":{\"content\":{\"application/xml\":{\"schema\":{\"type\":\"object\"}}}}}},"
+                                + "\"/api/import\":{\"post\":{\"requestBody\":{\"content\":{\"application/octet-stream\":{\"schema\":{\"type\":\"string\",\"format\":\"binary\"}}}}}},"
                                 + "\"/api/echo\":{\"post\":{\"requestBody\":{\"content\":{\"text/plain\":{\"example\":\"hello\"}}}}},"
                                 + "\"/api/check\":{\"head\":{}}}}");
-        Crawler c = crawl(site, HOST + "/", config());
+        Crawler c = crawl(site, HOST + "/", readOnly());
         List<String> observed =
                 c.getEvidence().getObserved().stream()
                         .map(
@@ -301,5 +308,199 @@ class AdaptiveSpiderApiSurfaceUnitTest extends CrawlTestBase {
         assertThat(notes, hasItem("POST http://site.test/api/import"));
         assertThat(notes, hasItem("HEAD http://site.test/api/check"));
         assertThat(nonGets(site), is(empty()));
+    }
+
+    @Test
+    void aCrawlThatSendsChangesSendsAnApiWriteWithTheBodyItsDefinitionDescribes() {
+        FixtureSite site = api(USERS);
+        Crawler c = crawl(site, HOST + "/", config());
+        List<FixtureSite.Request> sent = nonGets(site);
+        assertThat(
+                sent.stream()
+                        .map(FixtureSite.Request::toString)
+                        .sorted()
+                        .collect(Collectors.toList()),
+                contains(
+                        "PATCH site.test/api/users/7",
+                        "POST site.test/api/users?notify=true",
+                        "PUT site.test/api/users/7"));
+        FixtureSite.Request create = requestTo(sent, "POST site.test/api/users?notify=true");
+        assertThat(create.headers.get("content-type"), is("application/json"));
+        assertThat(
+                create.body,
+                is(
+                        "{\"address\":{\"city\":\"Aarhus\"},\"email\":\"wz1000@example.com\","
+                                + "\"name\":\"test\",\"role\":\"member\",\"tags\":[\"test\"]}"));
+        FixtureSite.Request update = requestTo(sent, "PUT site.test/api/users/7");
+        assertThat(update.headers.get("content-type"), is("application/x-www-form-urlencoded"));
+        assertThat(update.body, is("age=1&name=test"));
+        assertThat(requestTo(sent, "PATCH site.test/api/users/7").body, is("{\"name\":\"Ada\"}"));
+        // What was sent is crawled, not left for someone to authorise; the DELETE still is.
+        assertThat(
+                c.getEvidence().getObserved().stream()
+                        .map(o -> o.method() + " " + o.url() + " " + o.riskClass())
+                        .collect(Collectors.toList()),
+                contains("DELETE http://site.test/api/users/7 DESTRUCTIVE"));
+        assertThat(
+                nodes(c, "guest").stream()
+                        .filter(Evidence.Node::verified)
+                        .map(n -> n.method() + " " + n.url())
+                        .collect(Collectors.toList()),
+                hasItem("POST http://site.test/api/users?notify=true"));
+        assertThat(
+                nodes(c, "guest").stream()
+                        .filter(n -> !n.verified())
+                        .map(n -> n.method() + " " + n.url())
+                        .collect(Collectors.toList()),
+                not(hasItem("POST http://site.test/api/users?notify=true")));
+    }
+
+    @Test
+    void aCrawlThatSendsChangesNeverSendsAnOperationOfAClassItNeverSends() {
+        FixtureSite site =
+                api(
+                        "{\"openapi\":\"3.0.0\",\"paths\":{"
+                                + "\"/api/session/logout\":{\"post\":{\"operationId\":\"logout\"}},"
+                                + "\"/api/orders/pay\":{\"post\":{\"summary\":\"Pay now\","
+                                + "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"type\":\"object\","
+                                + "\"properties\":{\"card_number\":{\"type\":\"string\"}}}}}}}},"
+                                + "\"/api/notes\":{\"post\":{\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{"
+                                + "\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}}}}},"
+                                + "\"delete\":{\"operationId\":\"purgeNotes\"}},"
+                                + "\"/api/notes/clear\":{\"post\":{\"operationId\":\"removeAllNotes\"}}}}");
+        Crawler c = crawl(site, HOST + "/", config());
+        assertThat(
+                nonGets(site).stream()
+                        .map(FixtureSite.Request::toString)
+                        .collect(Collectors.toList()),
+                contains("POST site.test/api/notes"));
+        assertThat(
+                c.getEvidence().getObserved().stream()
+                        .map(o -> o.method() + " " + o.url() + " " + o.riskClass())
+                        .sorted()
+                        .collect(Collectors.toList()),
+                contains(
+                        "DELETE http://site.test/api/notes DESTRUCTIVE",
+                        "POST http://site.test/api/notes/clear DESTRUCTIVE",
+                        "POST http://site.test/api/orders/pay PAYMENT",
+                        "POST http://site.test/api/session/logout END_SESSION"));
+    }
+
+    @Test
+    void theChangeAllowlistLimitsTheApiWritesACrawlSends() {
+        FixtureSite site =
+                api(
+                        "{\"openapi\":\"3.0.0\",\"paths\":{"
+                                + "\"/api/notes\":{\"post\":{\"requestBody\":{\"content\":{\"application/json\":{"
+                                + "\"example\":{\"text\":\"hi\"}}}}}},"
+                                + "\"/api/tags\":{\"post\":{\"requestBody\":{\"content\":{\"application/json\":{"
+                                + "\"example\":{\"tag\":\"x\"}}}}}}}}");
+        Crawler c =
+                crawl(
+                        site,
+                        HOST + "/",
+                        config().actionPolicy(
+                                        ActionPolicy.of(
+                                                ActionPolicy.Mode.READ_AND_CHANGE,
+                                                List.of("https?://site\\.test/api/notes"))));
+        assertThat(
+                nonGets(site).stream()
+                        .map(FixtureSite.Request::toString)
+                        .collect(Collectors.toList()),
+                contains("POST site.test/api/notes"));
+        Evidence.Observed tags = observedAt(c, "POST http://site.test/api/tags");
+        assertThat(tags.riskClass(), is(RiskClass.CHANGE.name()));
+        assertThat(tags.body(), is("{\"tag\":\"x\"}"));
+        assertThat(
+                c.getEvidence().getSkippedActions().stream()
+                        .filter(a -> a.url().equals("http://site.test/api/tags"))
+                        .map(Evidence.SkippedAction::reason)
+                        .collect(Collectors.toList()),
+                contains(containsString("not on the change allowlist")));
+    }
+
+    @Test
+    void anXmlOrYamlBodyIsWrittenFromItsSchemaWhenTheDefinitionGivesNoExample() {
+        FixtureSite site =
+                api(
+                        "{\"openapi\":\"3.0.0\",\"paths\":{"
+                                + "\"/api/books\":{\"post\":{\"requestBody\":{\"content\":{\"application/xml\":{"
+                                + "\"schema\":{\"$ref\":\"#/components/schemas/Book\"}}}}}},"
+                                + "\"/api/shelves\":{\"post\":{\"requestBody\":{\"content\":{\"text/xml; charset=utf-8\":{"
+                                + "\"schema\":{\"$ref\":\"#/components/schemas/Shelf\"}}}}}},"
+                                + "\"/api/config\":{\"put\":{\"requestBody\":{\"content\":{\"application/yaml\":{"
+                                + "\"schema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},"
+                                + "\"retries\":{\"type\":\"integer\"},\"on\":{\"type\":\"string\",\"example\":\"yes\"}}}}}}}}},"
+                                + "\"components\":{\"schemas\":{"
+                                + "\"Book\":{\"type\":\"object\",\"xml\":{\"name\":\"book\"},\"properties\":{"
+                                + "\"id\":{\"type\":\"integer\",\"xml\":{\"attribute\":true}},"
+                                + "\"title\":{\"type\":\"string\",\"example\":\"Tom & <Jerry>\"},"
+                                + "\"authors\":{\"type\":\"array\",\"xml\":{\"wrapped\":true},"
+                                + "\"items\":{\"type\":\"string\",\"xml\":{\"name\":\"author\"}}},"
+                                + "\"note\":{\"type\":\"string\",\"xml\":{\"name\":\"x-note\"}}}},"
+                                + "\"Shelf\":{\"type\":\"object\",\"properties\":{"
+                                + "\"1st label\":{\"type\":\"string\"},"
+                                + "\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}}}}");
+        Crawler c = crawl(site, HOST + "/", readOnly());
+        Evidence.Observed book = observedAt(c, "POST http://site.test/api/books");
+        assertThat(book.contentType(), is("application/xml"));
+        // The element names OpenAPI's XML object gives: the schema's xml.name, an attribute,
+        // a wrapped array of named items, a renamed property; text is escaped.
+        assertThat(
+                book.body(),
+                is(
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><book id=\"1\"><authors><author>test"
+                                + "</author></authors><x-note>test</x-note>"
+                                + "<title>Tom &amp; &lt;Jerry&gt;</title></book>"));
+        // Without them, the schema's component name is the root, an array repeats its
+        // property's element, and a name XML does not allow is made one it does.
+        Evidence.Observed shelf = observedAt(c, "POST http://site.test/api/shelves");
+        assertThat(shelf.contentType(), is("text/xml; charset=utf-8"));
+        assertThat(
+                shelf.body(),
+                is(
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Shelf><_st_label>test</_st_label>"
+                                + "<tags>test</tags></Shelf>"));
+        // YAML as JSON, which YAML 1.2 reads: "yes" stays a string.
+        Evidence.Observed config = observedAt(c, "PUT http://site.test/api/config");
+        assertThat(config.contentType(), is("application/yaml"));
+        assertThat(config.body(), is("{\"name\":\"test\",\"on\":\"yes\",\"retries\":1}"));
+    }
+
+    @Test
+    void aSwagger2ApiThatTakesOnlyXmlIsSentXml() {
+        FixtureSite site =
+                api(
+                        "{\"swagger\":\"2.0\",\"consumes\":[\"application/xml\"],\"paths\":{"
+                                + "\"/api/orders\":{\"post\":{\"parameters\":[{\"in\":\"body\",\"name\":\"order\","
+                                + "\"schema\":{\"$ref\":\"#/definitions/Order\"}}]}},"
+                                + "\"/api/blobs\":{\"post\":{\"consumes\":[\"application/octet-stream\"],"
+                                + "\"parameters\":[{\"in\":\"body\",\"name\":\"blob\",\"schema\":{\"type\":\"string\"}}]}}},"
+                                + "\"definitions\":{\"Order\":{\"type\":\"object\",\"properties\":{"
+                                + "\"qty\":{\"type\":\"integer\"},\"sku\":{\"type\":\"string\",\"example\":\"A-1\"}}}}}");
+        Crawler c = crawl(site, HOST + "/", config());
+        FixtureSite.Request order = requestTo(nonGets(site), "POST site.test/api/orders");
+        assertThat(order.headers.get("content-type"), is("application/xml"));
+        assertThat(
+                order.body,
+                is(
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Order><qty>1</qty><sku>A-1</sku>"
+                                + "</Order>"));
+        // A body of a type it cannot write is still only listed.
+        assertThat(nonGets(site).size(), is(1));
+        assertThat(
+                nodes(c, "guest").stream()
+                        .filter(n -> !n.verified())
+                        .map(n -> n.method() + " " + n.url())
+                        .collect(Collectors.toList()),
+                hasItem("POST http://site.test/api/blobs"));
+    }
+
+    private static FixtureSite.Request requestTo(
+            List<FixtureSite.Request> requests, String methodAndUrl) {
+        return requests.stream()
+                .filter(r -> r.toString().equals(methodAndUrl))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("not sent: " + methodAndUrl));
     }
 }

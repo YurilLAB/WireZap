@@ -1,0 +1,97 @@
+# wirezap-js-calls
+
+Finds the requests a web page's scripts build, without running them. The Adaptive Spider uses it to reach
+addresses a crawler that reads scripts as text cannot see. Before this crate, only a browser could reach them.
+
+| What the script does | What the analysis gives |
+|---|---|
+| `fetch("/api" + "/users")`, `` fetch(`${API}/items/${id}`) `` with constants | `GET /api/users`, `GET /api/v3/items/42` |
+| calls a wrapper: `api.get("/search", {q: "lamp"})` where `api.get` wraps `fetch` | `GET /search?q=lamp`, through the wrapper's summary |
+| defines the wrapper in one script and calls it in another (a bundle and its chunks) | the summaries of the first script, given with the second |
+| loads chunks in a loop: `for (i = 1; i <= 3; i++) load(i)` with `s.src = "/js/chunk." + i + ".js"` | the three chunk addresses |
+| looks a chunk up in a map: `{"12": "a1b2"}[id]` | the address with the value filled in |
+| reads the element a handler acts on: `fetch(b.dataset.call, {method: b.dataset.method})` | a template the crawler fills in from each element with those attributes |
+| axios (and `axios.create({baseURL})`), jQuery, `XMLHttpRequest`, `sendBeacon`, `EventSource`, `import()`, workers, `location` | the request each sends, with its method, media type and body |
+
+What it cannot evaluate, it leaves out. This covers a value read from input or from an answer, a variable
+assigned twice, a loop whose bounds are not numbers, and more than 64 iterations. A write whose body it
+cannot build is reported with its body marked unknown, so the crawler lists it and never sends a body made up.
+
+A name the analysis knows as an API (`fetch`, `$`, `jQuery`, `axios`) means that API unless the script
+declares the name itself. That covers a function of its own, a variable holding something else (a minified
+`let $ = state.get("op")`), and a name taken out of a value by destructuring (`const {op: $} = props`).
+A parameter still counts, as in `(function ($) { ... })(jQuery)`. So does a variable that holds the API:
+`jQuery.noConflict()`, `window.fetch.bind(window)`, `require("axios")`. An `import()` of a bare specifier
+(`import("node:crypto")`, `import("lodash")`) names a package for a bundler or Node, not an address. It is
+left out, also when it reaches `import()` through a wrapper's parameter.
+
+## Using it
+
+```
+wirezap-js-calls analyze app.js        # one script, its analysis as JSON
+wirezap-js-calls serve                 # one JSON request per line on stdin, one answer per line on stdout
+```
+
+A request to `serve` is `{"id": 1, "source": "...", "known": [summaries]}`. The answer is
+`{"id": 1, "analysis": {"requests": [...], "datasets": [...], "summaries": [...], "truncated": false, "parseErrors": 0}}`,
+or `{"id": 1, "error": "..."}` for a line it cannot read. The program carries no state from one request to
+the next. To carry a site's wrappers from its bundle to its chunks, the caller gives back the summaries of
+earlier answers.
+
+In WireZap the Java adapter `JsCalls` (in the Adaptive Spider's `crawl` package) starts the program once and
+speaks this protocol. The crawl looks for the program at the path in the system property `wirezap.jsCalls`,
+then in the installation's `tools` folder. The option `adaptiveSpider.analyseScripts` (default on) turns it
+off. Without the program, or after three failures in a row, the crawl reads scripts as text as before.
+
+## Limits
+
+Each script is read within these limits. When a limit ends an analysis early, `truncated` is set.
+
+| Limit | Value |
+|---|---|
+| Script size | 8 MiB |
+| Bracket nesting | 1,000 levels (deeper scripts are not parsed) |
+| Evaluation steps | 4,000,000 per script |
+| Loop iterations followed | 64 per loop |
+| Nodes in one value | 2,048 |
+| Length of one value | 8,192 characters |
+| Requests or templates reported | 2,000 each |
+| Summaries a request may carry | 400 |
+
+The parser runs on a thread with a 64 MiB stack. The adapter gives each script 5 seconds.
+
+## Checked against published code
+
+On 20 December 2026 the release build read every JavaScript file over 1 KiB in 40 npm packages: 3,838 files,
+76 million characters. Among them were the swagger-ui, redoc, three.js, Angular, Vue and svelte bundles. Each
+package's summaries were carried from file to file. It took 4.8 s in all, with no crash and no error. The
+longest file was redoc's 2.5 MB standalone bundle, at 0.16 s. Two files reached a limit.
+
+Libraries rarely call a server of their own, so its answers were few:
+
+- four addresses, each written in the code (three.js examples load physics modules from a CDN);
+- four templates.
+
+Before the naming rules above, the same files also gave ten answers that were not addresses. They came from
+swagger-ui's Immutable maps named `$`, read as `$.get("responses")`, and from Node's `import("node:crypto")`.
+
+## Build and test
+
+```
+cd rust
+cargo build --release --locked
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo deny check
+```
+
+The fuzz target reads a script, optionally preceded by a line of summaries, and needs a nightly toolchain:
+
+```
+cd rust/js-calls/fuzz
+cargo +nightly fuzz run analyze -- -max_total_time=300
+```
+
+To put the program in a WireZap build, build it first, then run `./gradlew :zap:distLinux -PbundleRust=true`.
+The Linux archive then carries it in `tools/`.

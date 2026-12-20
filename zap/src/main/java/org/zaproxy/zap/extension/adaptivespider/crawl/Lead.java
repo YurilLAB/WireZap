@@ -56,6 +56,10 @@ final class Lead {
     final String submitName;
     final String bodySignature;
 
+    // Operations of an API definition only (POST, PUT, PATCH): the body it describes, sent as is.
+    final String contentType;
+    final String body;
+
     /** The number of query parameters (facet combinations are tried with fewer first). */
     final int queryParams;
 
@@ -99,6 +103,38 @@ final class Lead {
             String formSignature,
             String submitName,
             String bodySignature) {
+        this(
+                method,
+                url,
+                source,
+                parentId,
+                depth,
+                risk,
+                riskReason,
+                text,
+                holdingPage,
+                formSignature,
+                submitName,
+                bodySignature,
+                null,
+                null);
+    }
+
+    private Lead(
+            String method,
+            CanonicalUrl url,
+            String source,
+            long parentId,
+            int depth,
+            RiskClass risk,
+            String riskReason,
+            String text,
+            CanonicalUrl holdingPage,
+            String formSignature,
+            String submitName,
+            String bodySignature,
+            String contentType,
+            String body) {
         this.method = method;
         this.url = url;
         this.source = source;
@@ -111,6 +147,8 @@ final class Lead {
         this.formSignature = formSignature;
         this.submitName = submitName == null ? "" : submitName;
         this.bodySignature = bodySignature == null ? "" : bodySignature;
+        this.contentType = contentType == null ? "" : contentType;
+        this.body = body;
         this.queryParams =
                 url.getQuery() == null ? 0 : Canonicalizer.parseQuery(url.getQuery()).size();
     }
@@ -130,6 +168,46 @@ final class Lead {
                 null,
                 null,
                 null);
+    }
+
+    /**
+     * An operation an API definition describes, sent with the body the definition gives it (see
+     * {@link OpenApiSample}).
+     *
+     * @param contentType the body's media type, empty for none.
+     * @param body the body, empty for none.
+     */
+    static Lead operation(
+            String method,
+            CanonicalUrl url,
+            String source,
+            long parentId,
+            int depth,
+            RiskClass risk,
+            String reason,
+            String text,
+            String contentType,
+            String body) {
+        return new Lead(
+                method,
+                url,
+                source,
+                parentId,
+                depth,
+                risk,
+                reason,
+                text,
+                null,
+                null,
+                null,
+                null,
+                contentType,
+                body == null ? "" : body);
+    }
+
+    /** Whether the lead is sent with a body of its own (an API operation), not as a GET. */
+    boolean hasBody() {
+        return body != null;
     }
 
     boolean isForm() {
@@ -180,7 +258,9 @@ final class Lead {
                         holdingPage,
                         formSignature,
                         submitName,
-                        bodySignature);
+                        bodySignature,
+                        hasBody() ? contentType : null,
+                        body);
         l.attempt = attempt;
         l.sessionRetries = sessionRetries;
         l.sessionStrikes = sessionStrikes;

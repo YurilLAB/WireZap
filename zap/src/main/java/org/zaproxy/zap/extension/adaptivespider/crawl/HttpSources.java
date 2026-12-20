@@ -20,6 +20,8 @@
 package org.zaproxy.zap.extension.adaptivespider.crawl;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -73,10 +75,19 @@ public final class HttpSources {
 
     /** All version 1 sources, in the order they run. */
     public static List<DiscoverySource> defaults() {
+        return defaults(JsCalls.shared());
+    }
+
+    /**
+     * All version 1 sources, with {@code wirezap-js-calls} for the requests scripts build, or
+     * without it ({@code null}).
+     */
+    static List<DiscoverySource> defaults(JsCalls analyser) {
+        ScriptCalls calls = analyser == null ? null : new ScriptCalls(analyser);
         List<DiscoverySource> sources = new ArrayList<>();
-        sources.add(new Html());
+        sources.add(new Html(calls));
         sources.add(new Headers());
-        sources.add(new Js());
+        sources.add(new Js(calls));
         sources.add(new Robots());
         sources.add(new Sitemap());
         sources.add(new Feed());
@@ -189,6 +200,16 @@ public final class HttpSources {
 
     /** Links, forms, frames, scripts, meta refresh, comments and inline scripts of HTML pages. */
     static final class Html implements DiscoverySource {
+        private final ScriptCalls calls;
+
+        Html() {
+            this(null);
+        }
+
+        Html(ScriptCalls calls) {
+            this.calls = calls;
+        }
+
         @Override
         public String getName() {
             return "html";
@@ -279,6 +300,9 @@ public final class HttpSources {
                 longLiterals += JsExtractor.extract(base, handler, sink);
             }
             longLiterals(sink, page, longLiterals);
+            if (calls != null) {
+                calls.page(page, base, html, sink);
+            }
         }
     }
 
@@ -460,6 +484,16 @@ public final class HttpSources {
 
     /** JavaScript files: endpoints where they are used, path literals, source maps (listed). */
     static final class Js implements DiscoverySource {
+        private final ScriptCalls calls;
+
+        Js() {
+            this(null);
+        }
+
+        Js(ScriptCalls calls) {
+            this.calls = calls;
+        }
+
         @Override
         public String getName() {
             return "js";
@@ -476,6 +510,216 @@ public final class HttpSources {
         @Override
         public void discover(Page page, Sink sink) {
             longLiterals(sink, page, JsExtractor.extract(page.getUrl(), page.getBody(), sink));
+            if (calls != null) {
+                calls.script(page.getUrl(), page.getBody(), sink);
+            }
+        }
+    }
+
+    /**
+     * The requests scripts build, as {@code wirezap-js-calls} finds them, for one crawl: what it
+     * learns of a site's wrappers from one script (their summaries) it uses on the site's next
+     * scripts, and the templates of handlers that read data attributes are filled in from the
+     * elements of the pages that follow.
+     */
+    static final class ScriptCalls {
+        static final int MAX_TEMPLATES_PER_ORIGIN = 100;
+        static final int MAX_ELEMENTS_PER_ORIGIN = 2000;
+        static final int MAX_FILLED_PER_ORIGIN = 5000;
+
+        private final JsCalls analyser;
+        private final JsCalls.Known known = new JsCalls.Known();
+        private final Map<String, Site> sites = new LinkedHashMap<>();
+
+        /** What one site's scripts and pages gave: templates, elements and what was filled in. */
+        private static final class Site {
+            final List<JsCalls.Template> templates = new ArrayList<>();
+            final List<Placed> elements = new ArrayList<>();
+            final Set<String> elementKeys = new HashSet<>();
+            final Set<String> filled = new HashSet<>();
+        }
+
+        /** An element with data attributes, with the address its page resolves against. */
+        private record Placed(CanonicalUrl base, HtmlPage.DataElement element) {}
+
+        ScriptCalls(JsCalls analyser) {
+            this.analyser = analyser;
+        }
+
+        private Site site(String origin) {
+            synchronized (sites) {
+                Site s = sites.get(origin);
+                if (s == null) {
+                    if (sites.size() >= JsCalls.Known.MAX_ORIGINS) {
+                        return new Site();
+                    }
+                    s = new Site();
+                    sites.put(origin, s);
+                }
+                return s;
+            }
+        }
+
+        /**
+         * A script file: its calls, and its templates filled in from the elements of the site's
+         * pages, those seen so far and those that follow.
+         */
+        void script(CanonicalUrl url, String source, DiscoverySource.Sink sink) {
+            List<JsCalls.Template> found = analyse(url, url, source, sink);
+            if (!found.isEmpty()) {
+                learn(url.getOrigin(), found, List.of(), sink);
+            }
+        }
+
+        /**
+         * A page: the calls of its scripts and handlers, read together as the browser runs them in
+         * one global scope; then its elements filled in with those templates and the site's.
+         */
+        void page(
+                DiscoverySource.Page page,
+                CanonicalUrl base,
+                HtmlPage html,
+                DiscoverySource.Sink sink) {
+            StringBuilder source = new StringBuilder();
+            for (String script : html.getInlineScripts()) {
+                source.append(script).append("\n;\n");
+            }
+            for (String handler : html.getEventHandlers()) {
+                // A handler's this is its element: el.dataset.call is this.dataset.call there.
+                source.append("(function (event) {\n").append(handler).append("\n});\n");
+            }
+            List<JsCalls.Template> found = List.of();
+            if (source.length() > 0) {
+                found = analyse(page.getUrl(), base, source.toString(), sink);
+            }
+            List<Placed> placed = new ArrayList<>();
+            for (HtmlPage.DataElement e : html.getDataElements()) {
+                placed.add(new Placed(base, e));
+            }
+            if (!found.isEmpty() || !placed.isEmpty()) {
+                learn(page.getUrl().getOrigin(), found, placed, sink);
+            }
+        }
+
+        /** Keeps new templates and elements, and fills in every pair that is new. */
+        private void learn(
+                String origin,
+                List<JsCalls.Template> templates,
+                List<Placed> elements,
+                DiscoverySource.Sink sink) {
+            Site site = site(origin);
+            List<JsCalls.Template> allTemplates;
+            List<Placed> allElements;
+            synchronized (site) {
+                for (JsCalls.Template t : templates) {
+                    if (site.templates.size() < MAX_TEMPLATES_PER_ORIGIN
+                            && !site.templates.contains(t)) {
+                        site.templates.add(t);
+                    }
+                }
+                for (Placed p : elements) {
+                    String key = p.base().getDedupKey() + " " + p.element().attributes();
+                    if (site.elements.size() < MAX_ELEMENTS_PER_ORIGIN
+                            && site.elementKeys.add(key)) {
+                        site.elements.add(p);
+                    }
+                }
+                allTemplates = new ArrayList<>(site.templates);
+                allElements = new ArrayList<>(site.elements);
+            }
+            for (JsCalls.Template t : allTemplates) {
+                for (Placed p : allElements) {
+                    fill(site, t, p, sink);
+                }
+            }
+        }
+
+        private List<JsCalls.Template> analyse(
+                CanonicalUrl at, CanonicalUrl base, String source, DiscoverySource.Sink sink) {
+            String origin = at.getOrigin();
+            JsCalls.Result r = analyser.analyse(source, known.get(origin));
+            if (r == null) {
+                return List.of();
+            }
+            known.add(origin, r.summaries());
+            for (JsCalls.Call c : r.calls()) {
+                report(base, c.kind(), c.method(), c.url(), c.contentType(), c.body(), "", sink);
+            }
+            if (r.truncated()) {
+                sink.gap("cap", at.getRequestUrl(), "script analysis ended at its limits");
+            }
+            return r.templates();
+        }
+
+        private static void fill(
+                Site site, JsCalls.Template t, Placed p, DiscoverySource.Sink sink) {
+            Map<String, String> attributes = p.element().attributes();
+            String url = JsCalls.fill(t.url(), attributes);
+            if (url == null || url.isBlank()) {
+                return;
+            }
+            String method = t.method().isEmpty() ? "GET" : JsCalls.fill(t.method(), attributes);
+            if (method == null || !method.matches("(?i)GET|POST|PUT|PATCH|DELETE|HEAD")) {
+                return;
+            }
+            String ct = JsCalls.fill(t.contentType(), attributes);
+            String body = JsCalls.fill(t.body(), attributes);
+            String key =
+                    p.base().getDedupKey() + " " + t.kind() + " " + method + " " + url + " " + body;
+            synchronized (site) {
+                if (site.filled.size() >= MAX_FILLED_PER_ORIGIN) {
+                    return;
+                }
+                if (!site.filled.add(key)) {
+                    return;
+                }
+            }
+            report(
+                    p.base(),
+                    t.kind(),
+                    method.toUpperCase(Locale.ROOT),
+                    url.trim(),
+                    ct == null ? "" : ct,
+                    body == null ? "" : body,
+                    p.element().text(),
+                    sink);
+        }
+
+        /**
+         * One request a script builds: a read is followed like a link; a write whose body is known
+         * is an operation (recorded, or sent by a crawl that sends changes); one whose body is not
+         * known is listed.
+         */
+        private static void report(
+                CanonicalUrl base,
+                String kind,
+                String method,
+                String url,
+                String contentType,
+                String body,
+                String text,
+                DiscoverySource.Sink sink) {
+            if (!"fetch".equals(kind) || "GET".equals(method) || "HEAD".equals(method)) {
+                String reason =
+                        switch (kind) {
+                            case "script" -> "script a script loads";
+                            case "navigate" -> "page a script goes to";
+                            default -> "call a script builds";
+                        };
+                sink.link(base, url, Lead.SOURCE_JS, text, reason);
+            } else if (body != null) {
+                sink.operation(
+                        base,
+                        url,
+                        method,
+                        Lead.SOURCE_JS,
+                        "api call a script builds (" + method + ")",
+                        text,
+                        contentType,
+                        body);
+            } else {
+                sink.note(base, url, method, Lead.SOURCE_JS, "api call not made (" + method + ")");
+            }
         }
     }
 
@@ -492,7 +736,7 @@ public final class HttpSources {
         }
 
         @Override
-        public void discover(Page page, Sink sink) {
+        public void discover(Page page, DiscoverySource.Sink sink) {
             String body = page.getBody();
             int from = 0;
             int lines = 0;
@@ -567,7 +811,7 @@ public final class HttpSources {
         }
 
         @Override
-        public void discover(Page page, Sink sink) {
+        public void discover(Page page, DiscoverySource.Sink sink) {
             String body = page.getBody();
             int from = 0;
             int n = 0;
@@ -711,7 +955,7 @@ public final class HttpSources {
         }
 
         @Override
-        public void discover(Page page, Sink sink) {
+        public void discover(Page page, DiscoverySource.Sink sink) {
             String body;
             byte[] bytes = page.getResponseBytes();
             if (isGzip(bytes)) {
@@ -859,7 +1103,8 @@ public final class HttpSources {
          *
          * @return the number of links reported.
          */
-        private static int linksOf(Page page, Sink sink, String key, Object value, int room) {
+        private static int linksOf(
+                Page page, DiscoverySource.Sink sink, String key, Object value, int room) {
             if (!isLinkKey(key)) {
                 return 0;
             }
@@ -904,7 +1149,7 @@ public final class HttpSources {
         }
 
         @Override
-        public void discover(Page page, Sink sink) {
+        public void discover(Page page, DiscoverySource.Sink sink) {
             if (page.getBody().length() > MAX_JSON_CHARS) {
                 sink.gap("cap", page.getUrl().getRequestUrl(), "json: over 2 MB, not parsed");
                 return;
@@ -997,7 +1242,7 @@ public final class HttpSources {
         }
 
         @Override
-        public void discover(Page page, Sink sink) {
+        public void discover(Page page, DiscoverySource.Sink sink) {
             JSON json;
             try {
                 // A description served with a byte order mark, or after a blank line, was not
@@ -1066,7 +1311,11 @@ public final class HttpSources {
         }
 
         private static void operations(
-                Page page, Sink sink, String base, JSONObject paths, OpenApiSample sample) {
+                Page page,
+                DiscoverySource.Sink sink,
+                String base,
+                JSONObject paths,
+                OpenApiSample sample) {
             int n = 0;
             for (String keyObj : sortedKeys(paths)) {
                 String path = keyObj.toString();

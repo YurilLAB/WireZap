@@ -51,14 +51,29 @@ Old entries are kept; remove those no longer used when a dependency is dropped.
 ## Rust components
 
 New code and components are written in Rust ([New code in Rust](docs/rust.md)). They live in a Cargo workspace in
-`rust/`, with the toolchain pinned in `rust-toolchain.toml`. The first component adds the workspace and its CI job;
-until then the repository holds no Rust code. From the repository root:
+`rust/`, with the toolchain pinned in `rust-toolchain.toml`; `rustup toolchain install` in `rust/` installs it. From
+the repository root:
 
 ```bash
 cargo fmt --manifest-path rust/Cargo.toml --all --check
 cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path rust/Cargo.toml
 cargo deny --manifest-path rust/Cargo.toml check
+cargo build --manifest-path rust/Cargo.toml --release --locked
+```
+
+The Java tests that run a component for real (`JsCallsUnitTest`'s live tests) find it in `rust/target/release` or
+`rust/target/debug`, or at `-Pwirezap.jsCalls=PATH`, and skip without it. To put the components in the Linux
+archive, build them in release first:
+
+```bash
+./gradlew :zap:distLinux -PbundleRust=true
+```
+
+The fuzz targets need a nightly toolchain and `cargo-fuzz`:
+
+```bash
+cd rust/js-calls/fuzz && cargo +nightly fuzz run analyze -- -max_total_time=300
 ```
 
 ## Standalone Docker wrapper image

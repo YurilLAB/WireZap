@@ -64,6 +64,16 @@ The adapter holds no logic of its own beyond translating calls, so the Rust side
 
 ## Layout, build and CI
 
-Rust code lives in a Cargo workspace in `rust/`, one crate per component, each with a README. The first component
-to land adds the workspace, `rust-toolchain.toml`, `deny.toml` and a `rust` job in Java CI that runs the checks
-above on Linux and Windows. Until then the repository holds no Rust code. [Build and test](../BUILDING.md#rust-components)
+Rust code lives in a Cargo workspace in `rust/`, one crate per component, each with a README. The workspace has
+`rust-toolchain.toml` (Rust 1.97.0), `deny.toml`, and the `rust` job in Java CI, which runs the checks above on Linux
+and Windows. A component's fuzz targets run every night in the Deep testing workflow, beside the Jazzer and Atheris
+targets. [Build and test](../BUILDING.md#rust-components)
+
+| Component | What it does | Java side |
+|---|---|---|
+| [`js-calls`](../rust/js-calls/README.md) (20 December 2026) | Finds the requests a page's scripts build without running them: calls through wrappers, chunks loaded in loops, handlers that read data attributes. The Adaptive Spider uses it. | `JsCalls`, which starts `wirezap-js-calls serve` and speaks its line protocol |
+
+A component that ships with WireZap is built with `cargo build --release --locked` and put in the Linux archive's
+`tools` folder with `./gradlew :zap:distLinux -PbundleRust=true`. A build without it behaves as before. Java
+CI builds that way for the application benchmark, the museum editions and the crawler-pitfalls site, so the
+Adaptive Spider is gated as it ships. The `build` job's tests use a debug build of the same programs.

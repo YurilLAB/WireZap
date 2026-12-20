@@ -1567,8 +1567,10 @@ class AdaptiveSpiderCrawlUnitTest extends CrawlTestBase {
         for (Evidence.Node n : verified(c, "guest")) {
             assertThat(n.url(), n.historyId(), greaterThan(0));
         }
-        // Listed, never requested.
-        assertThat(site.count("POST "), is(0L));
+        // Listed, never requested; with changes allowed the definition's write is sent as a
+        // posted form is (the script's is not).
+        assertThat(site.count("POST "), is(1L));
+        assertThat(site.count("POST http://site.test/api/users"), is(1L));
         assertThat(site.count("GET http://site.test/graphql"), is(0L));
         assertThat(site.count("GET http://site.test/app.js.map"), is(0L));
         // The source map is fetched (in scope) and recorded as found by the js source.
@@ -1584,7 +1586,8 @@ class AdaptiveSpiderCrawlUnitTest extends CrawlTestBase {
                         .collect(Collectors.toList());
         assertThat(notes, hasItem("POST http://site.test/api/save api call not made (POST)"));
         assertThat(
-                notes, hasItem("POST http://site.test/api/users api operation not called (POST)"));
+                notes,
+                not(hasItem("POST http://site.test/api/users api operation not called (POST)")));
         assertThat(
                 notes,
                 hasItem("POST http://site.test/graphql graphql endpoint (not introspected)"));

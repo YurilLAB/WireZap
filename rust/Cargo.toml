@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["js-calls"]
+# cargo fuzz builds the fuzz targets with a nightly toolchain, apart from the workspace.
+exclude = ["js-calls/fuzz"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "unwind"

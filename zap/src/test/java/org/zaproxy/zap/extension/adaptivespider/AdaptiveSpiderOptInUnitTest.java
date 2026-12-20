@@ -79,10 +79,10 @@ class AdaptiveSpiderOptInUnitTest {
                     lower.contains("enable") || lower.contains("auto") || lower.contains("run"),
                     is(false));
         }
-        // Budgets, limits, probes, the action mode and change allowlist (round 6), and the
-        // browser source's program, limits, per-scan default (off) and whether it may run without
-        // its sandbox (off).
-        assertThat(keys.size(), is(22));
+        // Budgets, limits, probes, the action mode and change allowlist (round 6), the browser
+        // source's program, limits, per-scan default (off) and whether it may run without its
+        // sandbox (off), and whether scripts are analysed by wirezap-js-calls when it is installed.
+        assertThat(keys.size(), is(23));
     }
 
     @Test

@@ -759,7 +759,11 @@ public final class Crawler {
         this.seed = seed;
         this.stats = stats == null ? s -> {} : stats;
         this.fingerprinter = new ShapeFingerprinter(canonicalizer);
-        this.sources = HttpSources.defaults();
+        JsCalls analyser = config.getJsCalls();
+        if (analyser == null && config.isAnalyseScripts()) {
+            analyser = JsCalls.shared();
+        }
+        this.sources = HttpSources.defaults(analyser);
         if (config.getBrowser() != null) {
             // Last: what the page shows without scripts is queued first, under its own source.
             this.browserSource = new BrowserSource(config.getBrowser(), canonicalizer);
@@ -1814,7 +1818,11 @@ public final class Crawler {
             }
             prefetched.add(f);
             if (f == null) {
-                msgs.add(getMessage(lead.url, null));
+                msgs.add(
+                        lead.hasBody()
+                                ? requestWithBody(
+                                        lead.method, lead.url, "", lead.contentType, lead.body)
+                                : getMessage(lead.url, null));
             }
         }
         List<Fetch> sent = msgs.isEmpty() ? List.of() : sendAll(ic, msgs);
@@ -4718,20 +4726,52 @@ public final class Crawler {
                 graphql(u, source);
                 return;
             }
+            boolean recorded =
+                    RECORDED_METHODS.contains(method) && body.length() <= MAX_OBSERVED_BODY;
+            // The body's field names count for the class as a script's body does
+            // ({"op":"delete"}), and an operation that names no risk is a CHANGE: it writes.
+            CanonicalUrl target = u.withoutRoute();
+            RiskClassifier.Verdict v =
+                    recorded
+                            ? classifier.classifyLink(
+                                    method,
+                                    target,
+                                    text,
+                                    body.length() > 2048 ? body.substring(0, 2048) : body)
+                            : null;
+            RiskClass rc =
+                    v == null || v.riskClass() == RiskClass.READ ? RiskClass.CHANGE : v.riskClass();
+            if (recorded
+                    && (Lead.SOURCE_OPENAPI.equals(source) || Lead.SOURCE_JS.equals(source))
+                    && classifier.sendRefusal(rc, target) == null) {
+                // A crawl that sends changes sends a write it knows whole (an API definition's
+                // operation, a script's call wirezap-js-calls built) as it submits a posted form:
+                // with that body, under the same classes and allowlist. DELETE, sign-out, payment
+                // and credential operations are never sent.
+                addLead(
+                        ic,
+                        Lead.operation(
+                                method,
+                                target,
+                                source,
+                                parentId,
+                                parentDepth + 1,
+                                rc,
+                                reason + ": " + v.reason(),
+                                text,
+                                contentType,
+                                body),
+                        foundOn);
+                return;
+            }
             if (firstNote(ic, "NOTE " + method + " " + u.getDedupKey())) {
                 noteNode(ic, method, u, source, reason);
             }
-            if (!RECORDED_METHODS.contains(method) || body.length() > MAX_OBSERVED_BODY) {
+            if (!recorded) {
                 return;
             }
-            // Never sent by the crawl, whatever the policy allows: recorded with the body the
-            // definition describes, for someone to authorise (sendObserved). The body's field
-            // names count for the class as a script's body does ({"op":"delete"}).
-            u = u.withoutRoute();
-            RiskClassifier.Verdict v =
-                    classifier.classifyLink(
-                            method, u, text, body.length() > 2048 ? body.substring(0, 2048) : body);
-            RiskClass rc = v.riskClass() == RiskClass.READ ? RiskClass.CHANGE : v.riskClass();
+            u = target;
+            // Otherwise recorded with that body, for someone to authorise (sendObserved).
             skip(
                     ic,
                     u,
@@ -5633,20 +5673,30 @@ public final class Crawler {
      * and media type, or no body if it has none.
      */
     private static HttpMessage recordedRequest(CanonicalUrl url, Evidence.Observed o, String text) {
+        return requestWithBody(o.method(), url, o.foundOn(), o.contentType(), text);
+    }
+
+    /**
+     * A request with a method other than GET, its body and media type, or no body if it has none.
+     *
+     * @param referer the page it was found on, empty for none.
+     */
+    private static HttpMessage requestWithBody(
+            String method, CanonicalUrl url, String referer, String contentType, String text) {
         try {
             HttpRequestHeader header =
                     new HttpRequestHeader(
-                            o.method(), new URI(url.getRequestUrl(), true), HttpHeader.HTTP11);
-            if (!o.foundOn().isEmpty()) {
-                header.setHeader(HttpHeader.REFERER, o.foundOn());
+                            method, new URI(url.getRequestUrl(), true), HttpHeader.HTTP11);
+            if (!referer.isEmpty()) {
+                header.setHeader(HttpHeader.REFERER, referer);
             }
-            if (!o.contentType().isEmpty()) {
-                header.setHeader(HttpHeader.CONTENT_TYPE, o.contentType());
+            if (!contentType.isEmpty()) {
+                header.setHeader(HttpHeader.CONTENT_TYPE, contentType);
             }
             HttpMessage msg = new HttpMessage(header);
             byte[] body = text.getBytes(StandardCharsets.UTF_8);
             msg.getRequestBody().setBody(body);
-            if (body.length > 0 || !"DELETE".equals(o.method())) {
+            if (body.length > 0 || !"DELETE".equals(method)) {
                 header.setContentLength(body.length);
             }
             return msg;

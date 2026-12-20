@@ -74,6 +74,18 @@ public final class RiskClassifier {
     }
 
     /** The verdict, refused when the policy refuses what its class allows. */
+    /**
+     * Why the crawl does not send an action of the class {@code riskClass} to {@code target}, or
+     * {@code null} if it sends it: the classes the crawl never sends, then the action policy (a
+     * read-only crawl, the change allowlist).
+     */
+    String sendRefusal(RiskClass riskClass, CanonicalUrl target) {
+        if (!riskClass.isAllowed()) {
+            return riskClass + " is never sent by the crawl";
+        }
+        return policy.refusal(riskClass, target);
+    }
+
     private Verdict withPolicy(Verdict v, CanonicalUrl target) {
         String refusal = policy.refusal(v.riskClass(), target);
         return refusal == null

@@ -51,6 +51,8 @@ public final class CrawlConfig {
     private final int maxParseBytes;
     private final boolean probeWellKnown;
     private final boolean graphqlIntrospection;
+    private final boolean analyseScripts;
+    private final JsCalls jsCalls;
     private final ActionPolicy actionPolicy;
     private final BrowserOptions browser;
     private final List<String> sessionSeeds;
@@ -82,6 +84,8 @@ public final class CrawlConfig {
         this.maxParseBytes = (int) clamp(b.maxParseBytes, 1024, 64 * 1024 * 1024);
         this.probeWellKnown = b.probeWellKnown;
         this.graphqlIntrospection = b.graphqlIntrospection;
+        this.analyseScripts = b.analyseScripts;
+        this.jsCalls = b.jsCalls;
         this.actionPolicy = b.actionPolicy;
         this.browser = b.browser;
         this.sessionSeeds = List.copyOf(b.sessionSeeds);
@@ -152,6 +156,20 @@ public final class CrawlConfig {
         return graphqlIntrospection;
     }
 
+    /**
+     * Whether the requests scripts build are found with {@code wirezap-js-calls} (rust/js-calls),
+     * when it is installed: calls through wrappers, chunks loaded in loops, handlers that read data
+     * attributes. Scripts are read as text either way.
+     */
+    public boolean isAnalyseScripts() {
+        return analyseScripts;
+    }
+
+    /** The analyser to use in place of the installed one (tests), or {@code null}. */
+    JsCalls getJsCalls() {
+        return jsCalls;
+    }
+
     /** Whether and where changes are sent (the risk classes decide what is never sent). */
     public ActionPolicy getActionPolicy() {
         return actionPolicy;
@@ -204,6 +222,8 @@ public final class CrawlConfig {
                 + probeWellKnown
                 + " graphqlIntrospection="
                 + graphqlIntrospection
+                + " analyseScripts="
+                + analyseScripts
                 + " actionPolicy="
                 + actionPolicy
                 + " browser="
@@ -228,6 +248,8 @@ public final class CrawlConfig {
         private int maxParseBytes = DEFAULT_MAX_PARSE_BYTES;
         private boolean probeWellKnown = true;
         private boolean graphqlIntrospection;
+        private boolean analyseScripts;
+        private JsCalls jsCalls;
         private ActionPolicy actionPolicy = ActionPolicy.DEFAULT;
         private BrowserOptions browser;
         private List<String> sessionSeeds = List.of();
@@ -302,6 +324,18 @@ public final class CrawlConfig {
 
         public Builder graphqlIntrospection(boolean value) {
             this.graphqlIntrospection = value;
+            return this;
+        }
+
+        public Builder analyseScripts(boolean value) {
+            this.analyseScripts = value;
+            return this;
+        }
+
+        /** Analyses scripts with this analyser, not the installed program (tests). */
+        Builder jsCalls(JsCalls value) {
+            this.jsCalls = value;
+            this.analyseScripts = value != null;
             return this;
         }
 

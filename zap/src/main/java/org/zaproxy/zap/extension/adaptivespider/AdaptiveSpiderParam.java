@@ -50,6 +50,7 @@ public class AdaptiveSpiderParam extends AbstractParam {
     static final String SIMHASH_THRESHOLD_KEY = PREFIX + "simhashThreshold";
     static final String PROBE_WELL_KNOWN_KEY = PREFIX + "probeWellKnown";
     static final String GRAPHQL_INTROSPECTION_KEY = PREFIX + "graphqlIntrospection";
+    static final String ANALYSE_SCRIPTS_KEY = PREFIX + "analyseScripts";
     static final String ACTION_MODE_KEY = PREFIX + "actionMode";
     static final String CHANGE_ALLOWLIST_KEY = PREFIX + "changeAllowlist.pattern";
     static final String BROWSER_BY_DEFAULT_KEY = PREFIX + "browser.byDefault";
@@ -73,6 +74,7 @@ public class AdaptiveSpiderParam extends AbstractParam {
     private int simhashThreshold = CrawlConfig.DEFAULT_SIMHASH_THRESHOLD;
     private boolean probeWellKnown = true;
     private boolean graphqlIntrospection;
+    private boolean analyseScripts = true;
     private ActionPolicy.Mode actionMode = ActionPolicy.Mode.READ_ONLY;
     private List<String> changeAllowlist = List.of();
     private boolean browserByDefault;
@@ -100,6 +102,7 @@ public class AdaptiveSpiderParam extends AbstractParam {
         simhashThreshold = getInt(SIMHASH_THRESHOLD_KEY, CrawlConfig.DEFAULT_SIMHASH_THRESHOLD);
         probeWellKnown = getBoolean(PROBE_WELL_KNOWN_KEY, true);
         graphqlIntrospection = getBoolean(GRAPHQL_INTROSPECTION_KEY, false);
+        analyseScripts = getBoolean(ANALYSE_SCRIPTS_KEY, true);
         String mode = getString(ACTION_MODE_KEY, ActionPolicy.Mode.READ_ONLY.getId());
         try {
             actionMode = ActionPolicy.Mode.of(mode);
@@ -203,6 +206,7 @@ public class AdaptiveSpiderParam extends AbstractParam {
                 .simhashThreshold(simhashThreshold)
                 .probeWellKnown(probeWellKnown)
                 .graphqlIntrospection(graphqlIntrospection)
+                .analyseScripts(analyseScripts)
                 .actionPolicy(policy != null ? policy : getActionPolicy())
                 .browser((browser != null ? browser : browserByDefault) ? browserOptions() : null)
                 .sessionSeeds(sessionUrls)

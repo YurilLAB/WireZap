@@ -1,0 +1,7 @@
+corpus/*
+!corpus/analyze/
+corpus/analyze/*
+!corpus/analyze/*.js
+artifacts/
+target/
+coverage/

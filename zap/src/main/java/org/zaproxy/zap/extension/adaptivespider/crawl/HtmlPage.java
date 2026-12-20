@@ -50,6 +50,20 @@ public final class HtmlPage {
     public record PageForm(FormModel form, String tagPath) {}
 
     /**
+     * An element with {@code data-*} attributes: a handler may build a request from them ({@code
+     * fetch(button.dataset.call)}). Its attributes are by lower-case name.
+     */
+    public record DataElement(String tag, Map<String, String> attributes, String text) {}
+
+    /** The most elements with data attributes kept from one page, and attributes from one. */
+    static final int MAX_DATA_ELEMENTS = 500;
+
+    static final int MAX_DATA_ATTRIBUTES = 24;
+
+    /** The longest attribute value kept from an element with data attributes. */
+    static final int MAX_DATA_VALUE = 8192;
+
+    /**
      * The most embedded resources read from one page, and from one {@code srcset}: a gallery of
      * thousands of images would otherwise fill the frontier with files that are mostly dropped.
      */
@@ -64,6 +78,7 @@ public final class HtmlPage {
     private final List<String> frameSrcs = new ArrayList<>();
     private final List<String> embedSrcs = new ArrayList<>();
     private final List<String> eventHandlers = new ArrayList<>();
+    private final List<DataElement> dataElements = new ArrayList<>();
     private String metaRefresh;
     private String baseHref;
     private String text = "";
@@ -218,11 +233,25 @@ public final class HtmlPage {
                     break;
             }
             if (e.getAttributes() != null) {
+                boolean data = false;
                 for (Attribute a : e.getAttributes()) {
-                    if (a.getName().toLowerCase(Locale.ROOT).startsWith("on")
-                            && a.getValue() != null) {
+                    String attributeName = a.getName().toLowerCase(Locale.ROOT);
+                    if (attributeName.startsWith("on") && a.getValue() != null) {
                         page.eventHandlers.add(a.getValue());
                     }
+                    data |= attributeName.startsWith("data-") && a.getValue() != null;
+                }
+                if (data && page.dataElements.size() < MAX_DATA_ELEMENTS) {
+                    Map<String, String> attributes = new LinkedHashMap<>();
+                    for (Attribute a : e.getAttributes()) {
+                        String v = a.getValue();
+                        if (v != null
+                                && v.length() <= MAX_DATA_VALUE
+                                && attributes.size() < MAX_DATA_ATTRIBUTES) {
+                            attributes.putIfAbsent(a.getName().toLowerCase(Locale.ROOT), v);
+                        }
+                    }
+                    page.dataElements.add(new DataElement(name, attributes, text(e)));
                 }
             }
         }
@@ -586,6 +615,11 @@ public final class HtmlPage {
 
     public List<String> getFrameSrcs() {
         return frameSrcs;
+    }
+
+    /** The elements with {@code data-*} attributes, up to {@link #MAX_DATA_ELEMENTS}. */
+    public List<DataElement> getDataElements() {
+        return dataElements;
     }
 
     public List<String> getEventHandlers() {

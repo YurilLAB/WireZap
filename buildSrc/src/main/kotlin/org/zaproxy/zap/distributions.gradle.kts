@@ -259,6 +259,13 @@ fun isOtherPlatformAddOn(name: String) =
     name.endsWith(".zap") && (name.contains("macos") || name.contains("windows"))
 
 val linuxDistributionRoot = "ZAP_${project.version}"
+
+// The Rust components (rust/), built beforehand with cargo build --release --locked: with
+// -PbundleRust=true the Linux archive carries them in its tools folder, where the Adaptive Spider
+// finds wirezap-js-calls. Without it the archive is as before and scripts are read as text.
+val bundleRust = providers.gradleProperty("bundleRust").map { it.toBoolean() }.orElse(false)
+val rustTool = rootProject.file("rust/target/release/wirezap-js-calls")
+
 val distLinux by tasks.registering(Tar::class) {
     group = "Distribution"
     description = "Bundles the Linux distribution."
@@ -288,6 +295,20 @@ val distLinux by tasks.registering(Tar::class) {
         into("$linuxDistributionRoot/plugin")
         exclude("Readme.txt")
         exclude { isOtherPlatformAddOn(it.name) }
+    }
+    if (bundleRust.get()) {
+        inputs.file(rustTool)
+        doFirst {
+            if (!rustTool.canExecute()) {
+                throw GradleException("-PbundleRust=true needs $rustTool: run cargo build --release --locked in rust/.")
+            }
+        }
+        from(rustTool) {
+            into("$linuxDistributionRoot/tools")
+            filePermissions {
+                unix("0755")
+            }
+        }
     }
 }
 
