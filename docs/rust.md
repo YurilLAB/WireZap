@@ -1,0 +1,69 @@
+# New code in Rust
+
+From 20 December 2026, all new code and components in WireZap are written in Rust: tools, command-line programs,
+services, parsers, analysers, benchmark harnesses and test fixtures alike. This page says what that covers, what
+stays as it is, and the rules a Rust component follows.
+
+- [What the rule covers](#what-the-rule-covers)
+- [What stays in its current language](#what-stays-in-its-current-language)
+- [Working with ZAP's Java](#working-with-zaps-java)
+- [Rules for Rust code](#rules-for-rust-code)
+- [Layout, build and CI](#layout-build-and-ci)
+
+## What the rule covers
+
+A change is new code when it adds a component, a program, a module or a test harness that did not exist before.
+Write it in Rust. For example:
+
+- a new tool beside those in `tools/wirezap/`, such as a HAR reader, an evidence exporter or a report checker;
+- a new parser, analyser or crawler component;
+- a new benchmark, fixture site or gate;
+- a replacement for an existing component, when one is rewritten anyway.
+
+A reviewer asks for the Rust version of a new component written in another language, unless it falls under the
+next section.
+
+## What stays in its current language
+
+- **Fixes and small changes to existing code** stay in the language of that code: a bug fix in the Java core, a new
+  case in a Python benchmark, a check added to an existing test.
+- **Existing components** stay as they are until they are replaced. That includes the Java core and its tests, the
+  Python tools and benchmarks, and the application benchmark added on 20 December 2026, which was written before
+  this rule. A component that is rewritten is rewritten in Rust.
+- **Upstream add-ons** WireZap bundles are pinned upstream releases and are not rewritten here.
+- **Build and CI glue**, the Gradle build, workflow files and short shell scripts, stays in its own language.
+
+## Working with ZAP's Java
+
+WireZap runs inside ZAP, a Java application, and an extension, a scan rule or an API endpoint that ZAP loads has to
+be a JVM class. A new component that needs ZAP keeps its Java side to a thin adapter and puts its logic in Rust:
+
+- **A separate process** is preferred: a Rust program that the Java side starts, or that talks to ZAP through its
+  API, with a documented JSON or command-line interface. It is the simplest to test, to fuzz and to ship.
+- **A native library** is used only when a process would be too slow. WireZap supports Java 17 and 21, so it is
+  called through JNI until the minimum Java version has the Foreign Function and Memory API (final in Java 22).
+  It needs a build for each supported platform (Linux and Windows) and a review of every value that crosses the
+  boundary.
+
+The adapter holds no logic of its own beyond translating calls, so the Rust side carries the tests.
+
+## Rules for Rust code
+
+- **Toolchain:** the stable Rust release, pinned in `rust-toolchain.toml`, with the 2024 edition.
+- **Safety:** `#![forbid(unsafe_code)]` in every crate. A native library's boundary is the only place `unsafe` is
+  allowed, in one module, with a comment on each block that says why it is sound.
+- **Checks:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` pass on every change.
+- **Dependencies:** `Cargo.lock` is committed; `cargo deny check` refuses unknown licences, yanked crates and
+  advisories. Prefer few, widely used crates.
+- **Errors:** no `unwrap` or `expect` on input from outside the program; a library returns typed errors and a
+  program reports them with a non-zero exit.
+- **Fuzzing:** a parser of outside input has a `cargo fuzz` target, as the Java and Python parsers have Jazzer and
+  Atheris targets.
+- **Tests and evidence:** the same standard as the rest of WireZap: regression tests for bugs, measured results
+  for performance claims, and a CI gate for any benchmark.
+
+## Layout, build and CI
+
+Rust code lives in a Cargo workspace in `rust/`, one crate per component, each with a README. The first component
+to land adds the workspace, `rust-toolchain.toml`, `deny.toml` and a `rust` job in Java CI that runs the checks
+above on Linux and Windows. Until then the repository holds no Rust code. [Build and test](../BUILDING.md#rust-components)

@@ -34,6 +34,7 @@ Its scanner also finds more vulnerabilities than ZAP 2.17.1 with fewer false pos
   - [Find a guide](#find-a-guide)
   - [Report a problem](#report-a-problem)
 - [Development](#development)
+  - [Languages](#languages)
   - [Where the changes live](#where-the-changes-live)
   - [Roadmap and validation](#roadmap-and-validation)
 
@@ -186,6 +187,10 @@ Open **Report > Review and Redact Report...** to read a plain-language findings 
 For a bug, include your WireZap commit or package version, OS, Java version, and the smallest steps that show the problem. Remove private assessment data from examples. Use the private reporting instructions for a suspected vulnerability. [Bug reporting](CONTRIBUTING.md#report-an-issue) · [Security reporting](SECURITY.md)
 
 ## Development
+
+### Languages
+
+New code and components are written in Rust, from tools and parsers to benchmark harnesses. The Java core, the bundled ZAP add-ons and the existing Python tools stay in their languages, and fixes to them stay there too; a component that needs ZAP keeps a thin Java adapter and puts its logic in Rust. [New code in Rust](docs/rust.md)
 
 ### Where the changes live
 

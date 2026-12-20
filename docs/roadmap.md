@@ -1,6 +1,6 @@
 # WireZap roadmap
 
-Updated on 8 December 2026 for packaged Client Spider run health, categorised packaged scan errors and the end of macOS support. Historical measurements below identify their own revisions and fixtures.
+Updated on 20 December 2026: new code and components are written in Rust. Earlier, on 8 December 2026, for packaged Client Spider run health, categorised packaged scan errors and the end of macOS support. Historical measurements below identify their own revisions and fixtures.
 
 WireZap is YurilLAB's ZAP-based web application security testing proxy. The fork builds from the ZAP 2.18.0-SNAPSHOT source line and pins its default add-ons. Earlier loopback experiments used upstream ZAP 2.17.1 as a stable comparison.
 
@@ -65,6 +65,10 @@ Two fixtures put the coverage problem in concrete terms. The pinned ZAP Client M
 [Fork commit](https://github.com/YurilLAB/WireZap/commit/3a1fd80cfc255a67007a902e9ef9fb3ed97d5b6c), [Java CI](https://github.com/YurilLAB/WireZap/actions/runs/47452309097), [CodeQL](https://github.com/YurilLAB/WireZap/actions/runs/47452309124), [Upstream stable release](https://github.com/zaproxy/zaproxy/releases/tag/v2.17.1), [Fork add-on manifest](https://github.com/YurilLAB/WireZap/blob/3a1fd80cfc255a67007a902e9ef9fb3ed97d5b6c/zap/src/main/main-add-ons.yml), [Initial fork validation](https://github.com/YurilLAB/WireZap/blob/3a1fd80cfc255a67007a902e9ef9fb3ed97d5b6c/docs/validation.md)
 
 ## Architecture and engineering priorities
+
+From 20 December 2026 all new code and components are written in Rust, and a component that is rewritten is
+rewritten in Rust. The Java core, the bundled add-ons and the existing Python tools stay as they are until
+replaced; a component that needs ZAP keeps a thin Java adapter around Rust logic. [New code in Rust](rust.md)
 
 This review followed the stable core and the release tags for Network, Client Side Integration, Authentication Helper, Passive Scanner, Database, Reports, OpenAPI, GraphQL, and Postman. It also checked the fork's current development head where behavior differs from stable.
 

@@ -48,6 +48,19 @@ runner then fails), and review the change to the file like any other:
 The checksums are taken from what was downloaded: compare a new artifact's with its publisher's where they publish one.
 Old entries are kept; remove those no longer used when a dependency is dropped.
 
+## Rust components
+
+New code and components are written in Rust ([New code in Rust](docs/rust.md)). They live in a Cargo workspace in
+`rust/`, with the toolchain pinned in `rust-toolchain.toml`. The first component adds the workspace and its CI job;
+until then the repository holds no Rust code. From the repository root:
+
+```bash
+cargo fmt --manifest-path rust/Cargo.toml --all --check
+cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path rust/Cargo.toml
+cargo deny --manifest-path rust/Cargo.toml check
+```
+
 ## Standalone Docker wrapper image
 
 When the baseline, full or API wrapper launches Docker itself, it pulls the upstream ZAP weekly image by its immutable multi-platform index digest. The pinned edition is `20261203-weekly` for Linux amd64 and arm64. Docker chooses the matching platform manifest. The wrappers' existing add-on update options still apply. [Upstream image and dated release](https://github.com/zaproxy/zaproxy/pkgs/container/zaproxy/1691553707?tag=20261203-weekly)
