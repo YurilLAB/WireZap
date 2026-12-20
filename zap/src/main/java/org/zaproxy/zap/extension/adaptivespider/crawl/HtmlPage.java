@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 import net.htmlparser.jericho.Attribute;
 import net.htmlparser.jericho.Element;
 import net.htmlparser.jericho.HTMLElementName;
@@ -68,68 +70,46 @@ public final class HtmlPage {
 
     private HtmlPage() {}
 
-    /**
-     * The stack of the thread a page is read on again when it did not fit the caller's. The parser
-     * looks for an element's end with a method that calls itself once for each element of the same
-     * name inside it: a {@code <div>} around a list of ten thousand entries with a {@code <div>}
-     * each needs more than a megabyte. The memory is only used as far as the page needs it.
-     */
-    private static final long DEEP_STACK_BYTES = 512L << 20;
+    /** Never asks a read to stop: a page read on the caller's own thread is read to the end. */
+    private static final BooleanSupplier NEVER = () -> false;
 
+    /**
+     * Reads a page. The HTML parser finds an element's end with a method that calls itself once for
+     * each element of the same name inside it, so a {@code <div>} around a list of ten thousand
+     * entries with a {@code <div>} each needs more stack than a crawl thread has: such a page is
+     * read again by {@link DeepPages}, on a thread with a stack the size the page needs, when its
+     * cost is bounded.
+     *
+     * @throws StackOverflowError if the page cannot be read: it needs more stack than the caller's
+     *     thread has and {@link DeepPages} leaves it (the message says why).
+     */
     public static HtmlPage parse(String html) {
         try {
-            return parseOnThisStack(html);
+            return read(source(html), NEVER);
         } catch (StackOverflowError e) {
             // Before, the page was lost here and none of its links was crawled.
-            return parseOnADeepStack(html, e);
+            return DeepPages.read(html, e);
         }
     }
 
-    private static HtmlPage parseOnADeepStack(String html, StackOverflowError first) {
-        HtmlPage[] parsed = new HtmlPage[1];
-        Throwable[] failure = new Throwable[1];
-        Thread thread;
-        try {
-            thread =
-                    new Thread(
-                            null,
-                            () -> {
-                                try {
-                                    parsed[0] = parseOnThisStack(html);
-                                } catch (Throwable e) {
-                                    failure[0] = e;
-                                }
-                            },
-                            "ZAP-AdaptiveSpider-deep-page",
-                            DEEP_STACK_BYTES);
-            thread.setDaemon(true);
-            thread.start();
-        } catch (OutOfMemoryError e) {
-            // No thread to be had: the page is lost, as it was before.
-            throw first;
-        }
-        try {
-            thread.join();
-        } catch (InterruptedException e) {
-            // The crawl was stopped: the page is given up, and the thread ends by itself.
-            Thread.currentThread().interrupt();
-            throw first;
-        }
-        if (failure[0] instanceof RuntimeException e) {
-            throw e;
-        }
-        if (failure[0] instanceof Error e) {
-            throw e;
-        }
-        return parsed[0];
-    }
-
-    private static HtmlPage parseOnThisStack(String html) {
-        HtmlPage page = new HtmlPage();
+    static Source source(String html) {
         Source source = new Source(html);
         source.setLogger(null);
+        return source;
+    }
+
+    /**
+     * Reads a page from its source, on this thread's stack.
+     *
+     * @param stopped asked before each element and before each long step: once it answers {@code
+     *     true} the read ends with a {@link CancellationException}.
+     */
+    static HtmlPage read(Source source, BooleanSupplier stopped) {
+        HtmlPage page = new HtmlPage();
         source.fullSequentialParse();
+        checkStopped(stopped);
         List<Element> elements = source.getAllElements();
+        checkStopped(stopped);
         // A control names the form it belongs to with form="id", wherever it sits (HTML's form
         // owner): a cart's "Check out" or "Delete" button outside the <form> element.
         Map<String, Element> formsById = new HashMap<>();
@@ -140,6 +120,7 @@ public final class HtmlPage {
         Set<Element> inUnclosed = new HashSet<>();
         Element open = null;
         for (Element e : elements) {
+            checkStopped(stopped);
             String name = e.getName().toLowerCase(Locale.ROOT);
             if (HTMLElementName.FORM.equals(name)) {
                 String id = attr(e, "id");
@@ -161,6 +142,7 @@ public final class HtmlPage {
             }
         }
         for (Element e : elements) {
+            checkStopped(stopped);
             String name = e.getName().toLowerCase(Locale.ROOT);
             switch (name) {
                 case HTMLElementName.A:
@@ -254,8 +236,15 @@ public final class HtmlPage {
             }
             page.comments.add(c);
         }
+        checkStopped(stopped);
         page.text = source.getTextExtractor().toString();
         return page;
+    }
+
+    private static void checkStopped(BooleanSupplier stopped) {
+        if (stopped.getAsBoolean()) {
+            throw new CancellationException("the page's read was stopped");
+        }
     }
 
     private static void addLink(HtmlPage page, Element e, String href, String text) {

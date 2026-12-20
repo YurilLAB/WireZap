@@ -44,7 +44,13 @@ jobs:
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
-      - uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+          # Java is built here, through the retry script, rather than by CodeQL's autobuild: Maven
+          # Central answers 429 when the hosted runners ask too often, and autobuild does not try
+          # again. JavaScript and Python need no build.
+          build-mode: ${{ matrix.language == 'java' && 'manual' || 'none' }}
+      - name: Build the Java code for analysis, as autobuild would (clean, then testClasses)
+        if: matrix.language == 'java'
+        run: .github/scripts/gradle-retry.sh --no-daemon -S clean testClasses
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:${{matrix.language}}"

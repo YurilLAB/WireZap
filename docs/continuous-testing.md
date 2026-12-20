@@ -115,7 +115,7 @@ Only the fork's own code is mutated, one area at a time:
 | Area | Classes | Tests |
 | --- | --- | --- |
 | `spider-policy` | `RiskClassifier`, `RiskClass`, `ActionPolicy`, `Redactor` | Adaptive Spider tests |
-| `spider-parsers` | `Canonicalizer`, `HtmlPage`, `JsExtractor`, `FormFiller`, `FormModel`, `PatternGenerator`, `Json`, `ValueClass` | Adaptive Spider tests |
+| `spider-parsers` | `Canonicalizer`, `HtmlPage`, `DeepPages`, `JsExtractor`, `FormFiller`, `FormModel`, `PatternGenerator`, `Json`, `ValueClass` | Adaptive Spider tests |
 | `spider-sources` | `HttpSources`, `OpenApiSample`, `ShapeFingerprinter`, `TemplateLearner`, `Evidence` | Adaptive Spider tests |
 | `spider-crawler-a-m`, `spider-crawler-n-z` | `Crawler`, in two halves by the first letter of the method's name | Adaptive Spider tests |
 | `scanner` | `ThrottleBackOff`, `VariantParameterNames`, `ParameterNameProbes`, `StateDestroyingRequests`, `VariantCutTails`, `CutTailProbes`, `FileExistenceScanRule` | Their unit tests |

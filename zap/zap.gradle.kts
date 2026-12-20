@@ -234,6 +234,12 @@ tasks.register<JavaExec>("jcstress") {
     }
 }
 
+// -Ptest.jvmArgs="..." gives the unit tests' JVM more options: CI runs the HTML parser's large-page
+// tests with -Xint, where each of the parser's calls takes the most stack.
+providers.gradleProperty("test.jvmArgs").orNull?.let { extra ->
+    tasks.named<Test>("test") { jvmArgs(extra.split(' ').filter { it.isNotBlank() }) }
+}
+
 // PIT mutation testing of the fork's own code, one area at a time (-Ppit.area=...): each area's
 // classes are mutated and only the tests named for it run against the mutants. The mutation
 // workflow runs every area on a schedule; ./gradlew :zap:pitest -Ppit.area=scanner runs one here.
@@ -253,6 +259,7 @@ val pitAreas =
                 listOf(
                     "org.zaproxy.zap.extension.adaptivespider.crawl.Canonicali*",
                     "org.zaproxy.zap.extension.adaptivespider.crawl.HtmlPage*",
+                    "org.zaproxy.zap.extension.adaptivespider.crawl.DeepPages*",
                     "org.zaproxy.zap.extension.adaptivespider.crawl.JsExtractor*",
                     "org.zaproxy.zap.extension.adaptivespider.crawl.FormFiller*",
                     "org.zaproxy.zap.extension.adaptivespider.crawl.FormModel*",

@@ -714,6 +714,44 @@ jobs:
             zap/build/reports/tests/stress
           if-no-files-found: warn
 
+  large-page-parser:
+    # A page the HTML parser cannot read on a crawl thread's stack is read again on a thread with a
+    # stack sized for it (DeepPages): its tests run where thread stacks and frames differ.
+    name: Large-page parser on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            jvm-args: ''
+          - name: macOS
+            os: macos-latest
+            jvm-args: ''
+          - name: Linux without the JIT
+            os: ubuntu-latest
+            jvm-args: '-Xint'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Run the large-page parser tests
+        shell: bash
+        env:
+          JVM_ARGS: ${{ matrix.jvm-args }}
+        run: |
+          args=()
+          if [[ -n "$JVM_ARGS" ]]; then args+=("-Ptest.jvmArgs=$JVM_ARGS"); fi
+          .github/scripts/gradle-retry.sh :zap:test --tests '*.DeepPagesUnitTest' \
+            --tests '*.AdaptiveSpiderLargePageUnitTest' "${args[@]}"
+
   frameworks:
     name: Flask and Django test sites
     runs-on: ubuntu-latest
