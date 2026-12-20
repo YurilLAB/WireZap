@@ -11,7 +11,7 @@ WireZap is YurilLAB’s fork of ZAP (Zed Attack Proxy). When you browse an appli
 
 The fork ships a pinned set of add-ons, tools for checking recorded crawl evidence, and a desktop report editor where you can redact text before exporting a copy. You can try the editor on a fictional report in the built-in walkthrough.
 
-Its scanner also finds more vulnerabilities than ZAP 2.17.1 with fewer false positives: on the OWASP Benchmark it found 711 of 777 vulnerable cases against ZAP's 548, and on its seeded corpus it reported 4 false positives against ZAP's 28. The [comparison](#wirezap-compared-with-zap) shows how that was measured, on three targets, with charts.
+Its scanner also finds more vulnerabilities than ZAP 2.17.1 with fewer false positives: on the OWASP Benchmark it found 711 of 777 vulnerable cases against ZAP's 548, and on its seeded corpus it reported 4 false positives against ZAP's 28. On the larger, harder [application benchmark](#the-application-benchmark) it found 194 of 265 bugs against ZAP's 164 but reported more false positives, 48 against 30, all the extra ones from beta rules ZAP does not ship. The [comparison](#wirezap-compared-with-zap) shows how that was measured, with charts.
 
 ## Table of contents
 
@@ -22,6 +22,7 @@ Its scanner also finds more vulnerabilities than ZAP 2.17.1 with fewer false pos
   - [Speed, CPU and memory](#speed-cpu-and-memory)
   - [Reliability](#reliability)
   - [How it was measured](#how-it-was-measured)
+  - [The application benchmark](#the-application-benchmark)
 - [Getting started](#getting-started)
   - [Run the desktop](#run-the-desktop)
   - [Basic commands](#basic-commands)
@@ -89,6 +90,28 @@ Every scan of both products completed, and each gave the same findings in both r
 - Part of WireZap's lead on the corpus and DVWA comes from rules it bundles that ZAP's archive does not ship; the Benchmark scans ran the same rules in both.
 
 The full method, every result by round, what each difference comes from and what the comparison does not show are in [WireZap compared with ZAP 2.17.1](docs/zap-comparison.md). The charts are drawn from the [recorded rows](docs/benchmarks/zap-comparison-2026-12-20.jsonl) by [a script](tests/benchmark_wirezap_zap_comparison.py) you can run again.
+
+### The application benchmark
+
+WireZap now finds almost every case in the OWASP Benchmark sections above, and the seeded corpus was written alongside WireZap's own changes, so neither can show much more. The [application benchmark](docs/app-benchmark.md) is larger, harder and written to be fair to both products: a generated business application with 584 cases in 44 classes of bug, from JSON, GraphQL, XML and YAML APIs to a single-page console, a signed-in dashboard and legacy apps on hosts of their own. It holds current bugs and their modern lookalikes: injection in ORDER BY clauses, cookies and MongoDB operators, SSRF in webhooks and link previews, CORS and open-redirect bypasses, left-behind `.env`, `.git` and Actuator files, scripts from the polyfill.io domains, and more. Every bug has a fixed twin that takes the same request, 54 decoys look like bugs and are not, and every label is proven by an exploit no scanner wrote, in Chrome for cross-site scripting.
+
+<p align="center"><img src="docs/images/appbench/appbench-detection.svg" width="900" alt="Bar charts of the share of bugs each product found by category, and of false positives by kind."></p>
+
+| Measure | ZAP 2.17.1 | WireZap |
+| --- | ---: | ---: |
+| Bugs found, of 265 | 164 | **194** |
+| Bugs found where both ran the same rules, of 169 | 134 | **137** |
+| False positives | **30** | 48 |
+| False positives where both ran the same rules | 28 | **14** |
+| Precision, every class | **0.845** | 0.802 |
+| Entries the best spider reached within 5 minutes, of 496 | 273 | **391 to 392** |
+| Scan time in seconds | 212 to 214 | **152 to 158** |
+
+WireZap found 30 more bugs, mostly through rules it bundles that ZAP's archive does not ship. Where both ran the same rules it found about as many, 137 against 134, with half the false positives. Two of the bundled beta rules also caused all 30 of its false positives on pages with no bug, so its precision over every class was lower than ZAP's. Both products missed the same modern variants: SQL injection in an ORDER BY clause, MongoDB operators in JSON, XPath and LDAP injection, XSS through Markdown links and `iframe srcdoc`, CORS and open-redirect bypasses. Those, the two rules' false positives and out-of-band callbacks the OAST add-on loses under a concurrent scan are the next work this benchmark points to. [Results, method and every case](docs/app-benchmark.md)
+
+Crawling the same site, WireZap's Adaptive Spider, sending changes with its own Chrome, reached 391 to 392 of 496 entries in about 90 seconds, against 273 for the HTTP spider both products ship and 207 to 208 for ZAP's AJAX spider in five minutes. Read-only, its default, it reached 261, since it does not submit POST forms. The HTTP spider still reaches more of the entries only an OpenAPI description lists, and the Client and AJAX spiders more of the calls a single-page console makes from script.
+
+<p align="center"><img src="docs/images/appbench/appbench-crawl.svg" width="900" alt="Bar charts of the share of entries each spider reached, overall and by the way an entry is found."></p>
 
 ## Getting started
 
@@ -171,6 +194,7 @@ For a bug, include your WireZap commit or package version, OS, Java version, and
 | Default add-ons and version pins | [Bundle manifest](zap/src/main/main-add-ons.yml) |
 | Active scan changes and WireZap's own rule | [Scanner core](zap/src/main/java/org/parosproxy/paros/core/scanner/) · [Rule 300001](zap/src/main/java/org/zaproxy/zap/extension/ascan/FileExistenceScanRule.java) |
 | Comparison with ZAP and its charts | [Results and method](docs/zap-comparison.md) · [Chart script](tests/benchmark_wirezap_zap_comparison.py) · [OWASP Benchmark harness](tests/benchmark_wirezap_owasp_benchmark.py) |
+| Application benchmark and its CI gate | [Results, method and cases](docs/app-benchmark.md) · [Site](tests/fixture_wirezap_appbench.py) · [Cases](tests/fixture_wirezap_appbench_cases.py) · [Runner](tests/benchmark_wirezap_appbench.py) · [Summary and charts](tests/summarize_wirezap_appbench.py) · [Gate](tests/check_wirezap_appbench_gate.py) |
 | Packaged spider sequence and shared-session benchmark | [Baseline wrapper](docker/zap-baseline.py) · [Museum benchmark](tests/benchmark_wirezap_museum_session.py) |
 | Offline HTTP coverage and browser-state checks | [HAR reader](tools/wirezap/har.py) · [Browser map](tools/wirezap/browser_map.py) |
 | Manual ticket handoff and reviewer study | [Handoff command](tools/wirezap/handoff.py) · [Reviewer study instructions](docs/burp-professional-comparison.md#run-the-reviewer-study) |
