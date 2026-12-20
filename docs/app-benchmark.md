@@ -13,6 +13,7 @@ label is proven by an exploit that no scanner wrote.
 - [Run it](#run-it)
 - [How it is scored](#how-it-is-scored)
 - [What it does not show](#what-it-does-not-show)
+- [Request volume](request-volume.md), on its own page
 - [The cases](#the-cases)
 
 ## What it is

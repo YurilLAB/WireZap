@@ -79,6 +79,8 @@ Neither product reported a safe Benchmark case outside SQL injection. There both
 
 WireZap finished the Benchmark in 184 seconds against 286, and the corpus in 70 against 104, while sending more requests: its active scan starts the next request as soon as a thread is free, where ZAP's waited for 200 ms. On DVWA it took 520 seconds against 448, because it ran more rules and sent 52% more requests. Its peak memory was no higher than ZAP's on any target, and varied about as much between rounds as between the products. Its CPU time was lower on the Benchmark and higher on the corpus and DVWA, where it did more work.
 
+On the application benchmark WireZap sent 61% more requests than ZAP, about twice as fast. Of the extra requests, 58% come from rules ZAP's archive does not ship. The rest come from more injection points: parameter names, which WireZap attacks after a probe, and multipart forms whose boundary has capital letters, as browsers' do, which ZAP 2.17.1 cannot split. [Request volume](docs/request-volume.md) breaks the load down, lists the settings that lower it, and says what to weigh before scanning a production site.
+
 <p align="center"><img src="docs/images/comparison/comparison-performance.svg" width="900" alt="Bar charts of scan time, CPU time, peak memory and requests sent for each product on each target."></p>
 
 ### Reliability
@@ -202,7 +204,7 @@ New code and components are written in Rust, from tools and parsers to benchmark
 | --- | --- |
 | Default add-ons and version pins | [Bundle manifest](zap/src/main/main-add-ons.yml) |
 | Active scan changes and WireZap's own rule | [Scanner core](zap/src/main/java/org/parosproxy/paros/core/scanner/) · [Rule 300001](zap/src/main/java/org/zaproxy/zap/extension/ascan/FileExistenceScanRule.java) |
-| Comparison with ZAP and its charts | [Results and method](docs/zap-comparison.md) · [Chart script](tests/benchmark_wirezap_zap_comparison.py) · [OWASP Benchmark harness](tests/benchmark_wirezap_owasp_benchmark.py) |
+| Comparison with ZAP and its charts | [Results and method](docs/zap-comparison.md) · [Request volume](docs/request-volume.md) · [Chart script](tests/benchmark_wirezap_zap_comparison.py) · [OWASP Benchmark harness](tests/benchmark_wirezap_owasp_benchmark.py) |
 | Application benchmark and its CI gate | [Results, method and cases](docs/app-benchmark.md) · [Site](tests/fixture_wirezap_appbench.py) · [Cases](tests/fixture_wirezap_appbench_cases.py) · [Runner](tests/benchmark_wirezap_appbench.py) · [Summary and charts](tests/summarize_wirezap_appbench.py) · [Gate](tests/check_wirezap_appbench_gate.py) |
 | Packaged spider sequence and shared-session benchmark | [Baseline wrapper](docker/zap-baseline.py) · [Museum benchmark](tests/benchmark_wirezap_museum_session.py) |
 | Offline HTTP coverage and browser-state checks | [HAR reader](tools/wirezap/har.py) · [Browser map](tools/wirezap/browser_map.py) |
