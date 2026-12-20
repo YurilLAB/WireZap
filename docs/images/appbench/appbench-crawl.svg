@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="752" viewBox="0 0 1120 752" font-family='system-ui, -apple-system, "Segoe UI", Roboto, sans-serif' role="img" aria-labelledby="t d">
 <title id="t">Application benchmark: what each spider reached</title>
-<desc id="d">Share of entries reached. HTTP spider: WireZap 55.0%, ZAP 2.17.1 55.0%; Client spider: WireZap 33.7%, ZAP 2.17.1 33.7%; AJAX spider: ZAP 2.17.1 41.8%; Adaptive spider, read-only: WireZap 52.6%; Adaptive spider, sending changes: WireZap 70.6%; Adaptive spider, sending changes, Chrome: WireZap 78.9%; link (53): WireZap 96.2%, ZAP 2.17.1 100.0%; form (49): WireZap 98.0%, ZAP 2.17.1 100.0%; bundle (51): WireZap 41.2%, ZAP 2.17.1 0.0%; route (64): WireZap 75.8%, ZAP 2.17.1 0.0%; openapi (40): WireZap 40.0%, ZAP 2.17.1 75.0%; sitemap (30): WireZap 100.0%, ZAP 2.17.1 100.0%; robots (17): WireZap 100.0%, ZAP 2.17.1 100.0%; pagination (32): WireZap 65.6%, ZAP 2.17.1 18.8%; wizard (32): WireZap 100.0%, ZAP 2.17.1 100.0%; api-links (34): WireZap 100.0%, ZAP 2.17.1 0.0%; embed (44): WireZap 93.2%, ZAP 2.17.1 100.0%; script-link (34): WireZap 58.8%, ZAP 2.17.1 0.0%; member (16): WireZap 75.0%, ZAP 2.17.1 75.0%</desc>
+<desc id="d">Share of entries reached. HTTP spider: WireZap 55.0%, ZAP 2.17.1 55.0%; Client spider: WireZap 33.7%, ZAP 2.17.1 33.7%; AJAX spider: ZAP 2.17.1 41.8%; Adaptive spider, read-only: WireZap 63.3%; Adaptive spider, sending changes: WireZap 93.3%; Adaptive spider, sending changes, Chrome: WireZap 93.4%; link (53): WireZap 96.2%, ZAP 2.17.1 100.0%; form (49): WireZap 98.0%, ZAP 2.17.1 100.0%; bundle (51): WireZap 100.0%, ZAP 2.17.1 0.0%; route (64): WireZap 75.8%, ZAP 2.17.1 0.0%; openapi (40): WireZap 100.0%, ZAP 2.17.1 75.0%; sitemap (30): WireZap 100.0%, ZAP 2.17.1 100.0%; robots (17): WireZap 100.0%, ZAP 2.17.1 100.0%; pagination (32): WireZap 65.6%, ZAP 2.17.1 18.8%; wizard (32): WireZap 100.0%, ZAP 2.17.1 100.0%; api-links (34): WireZap 100.0%, ZAP 2.17.1 0.0%; embed (44): WireZap 93.2%, ZAP 2.17.1 100.0%; script-link (34): WireZap 100.0%, ZAP 2.17.1 0.0%; member (16): WireZap 100.0%, ZAP 2.17.1 75.0%</desc>
 <rect width="100%" height="100%" rx="8" fill="#ffffff"/>
 <text x="24" y="40" font-size="17" font-weight="600" fill="#191919">Application benchmark: what each spider reached</text>
 <text x="24" y="60" font-size="12" fill="#666666">Entries reached in 5 minutes, signed in; mean of 2 rounds. Higher is better.</text>
@@ -34,14 +34,14 @@
 <path d="M328.0,246.0h62.9a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-62.9z" fill="#8a8a8a"><title>ZAP 2.17.1, AJAX spider: 42%</title></path>
 <text x="400.9" y="257" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">42%</text>
 <text x="24" y="293.0" font-size="12" fill="#191919">Adaptive spider, read-only</text>
-<path d="M328.0,274.0h80.2a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-80.2z" fill="#257de0"><title>WireZap, Adaptive spider, read-only: 53%</title></path>
-<text x="418.2" y="285" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">53%</text>
+<path d="M328.0,274.0h97.3a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-97.3z" fill="#257de0"><title>WireZap, Adaptive spider, read-only: 63%</title></path>
+<text x="435.3" y="285" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">63%</text>
 <text x="24" y="337.0" font-size="12" fill="#191919">Adaptive spider, sending changes</text>
-<path d="M328.0,318.0h108.9a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-108.9z" fill="#257de0"><title>WireZap, Adaptive spider, sending changes: 71%</title></path>
-<text x="446.9" y="329" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">71%</text>
+<path d="M328.0,318.0h145.4a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-145.4z" fill="#257de0"><title>WireZap, Adaptive spider, sending changes: 93%</title></path>
+<text x="483.4" y="329" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">93%</text>
 <text x="24" y="381.0" font-size="12" fill="#191919">Adaptive spider, sending changes, Chrome</text>
-<path d="M328.0,362.0h122.3a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-122.3z" fill="#257de0"><title>WireZap, Adaptive spider, sending changes, Chrome: 79%</title></path>
-<text x="460.3" y="373" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">79%</text>
+<path d="M328.0,362.0h145.5a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-145.5z" fill="#257de0"><title>WireZap, Adaptive spider, sending changes, Chrome: 93%</title></path>
+<text x="483.5" y="373" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">93%</text>
 <text x="576" y="108" font-size="14" font-weight="600" fill="#191919">By the way an entry is found, each product's best spider</text>
 <text x="576" y="126" font-size="12" fill="#666666">WireZap: Adaptive spider, sending changes, Chrome. ZAP 2.17.1: HTTP spider.</text>
 <line x1="707.2" y1="138" x2="707.2" y2="704" stroke="#c2c2c2" stroke-width="1"/>
@@ -65,16 +65,16 @@
 <path d="M707.2,202.0h328.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-328.8z" fill="#8a8a8a"><title>ZAP 2.17.1, form (49): 100%</title></path>
 <text x="1046.0" y="213" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
 <text x="576" y="249.0" font-size="12" fill="#191919">bundle (51)</text>
-<path d="M707.2,230.0h133.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-133.0z" fill="#257de0"><title>WireZap, bundle (51): 41%</title></path>
-<text x="850.2" y="241" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">41%</text>
+<path d="M707.2,230.0h328.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-328.8z" fill="#257de0"><title>WireZap, bundle (51): 100%</title></path>
+<text x="1046.0" y="241" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
 <text x="713.2" y="257" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">0%</text>
 <text x="576" y="293.0" font-size="12" fill="#191919">route (64)</text>
 <path d="M707.2,274.0h248.2a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-248.2z" fill="#257de0"><title>WireZap, route (64): 76%</title></path>
 <text x="965.4" y="285" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">76%</text>
 <text x="713.2" y="301" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">0%</text>
 <text x="576" y="337.0" font-size="12" fill="#191919">openapi (40)</text>
-<path d="M707.2,318.0h129.1a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-129.1z" fill="#257de0"><title>WireZap, openapi (40): 40%</title></path>
-<text x="846.3" y="329" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">40%</text>
+<path d="M707.2,318.0h328.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-328.8z" fill="#257de0"><title>WireZap, openapi (40): 100%</title></path>
+<text x="1046.0" y="329" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
 <path d="M707.2,334.0h245.6a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-245.6z" fill="#8a8a8a"><title>ZAP 2.17.1, openapi (40): 75%</title></path>
 <text x="962.8" y="345" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">75%</text>
 <text x="576" y="381.0" font-size="12" fill="#191919">sitemap (30)</text>
@@ -107,12 +107,12 @@
 <path d="M707.2,598.0h328.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-328.8z" fill="#8a8a8a"><title>ZAP 2.17.1, embed (44): 100%</title></path>
 <text x="1046.0" y="609" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
 <text x="576" y="645.0" font-size="12" fill="#191919">script-link (34)</text>
-<path d="M707.2,626.0h191.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-191.8z" fill="#257de0"><title>WireZap, script-link (34): 59%</title></path>
-<text x="909.0" y="637" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">59%</text>
+<path d="M707.2,626.0h328.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-328.8z" fill="#257de0"><title>WireZap, script-link (34): 100%</title></path>
+<text x="1046.0" y="637" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
 <text x="713.2" y="653" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">0%</text>
 <text x="576" y="689.0" font-size="12" fill="#191919">member (16)</text>
-<path d="M707.2,670.0h245.6a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-245.6z" fill="#257de0"><title>WireZap, member (16): 75%</title></path>
-<text x="962.8" y="681" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">75%</text>
+<path d="M707.2,670.0h328.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-328.8z" fill="#257de0"><title>WireZap, member (16): 100%</title></path>
+<text x="1046.0" y="681" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">100%</text>
 <path d="M707.2,686.0h245.6a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-245.6z" fill="#8a8a8a"><title>ZAP 2.17.1, member (16): 75%</title></path>
 <text x="962.8" y="697" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">75%</text>
 </svg>

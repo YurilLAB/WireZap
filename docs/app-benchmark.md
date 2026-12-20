@@ -148,8 +148,12 @@ the path, the host, and the parameter the bug reads in the query or body.
 
 ## Results
 
-On 20 December 2026 WireZap (`cc64afa`) and the official ZAP 2.17.1 release ran on the default site twice each,
-alternately, on one Linux machine with 4 processors and 15 GiB:
+On 20 December 2026 WireZap and the official ZAP 2.17.1 release ran on the default site twice each, on one Linux
+machine with 4 processors and 15 GiB. Every WireZap row comes from one build. It carries the guard for rules whose
+shared state is unsafe under concurrency, the control checks of rules 43 and 40033, and the Adaptive Spider's
+analyser of scripts, built with `-PbundleRust=true`. ZAP 2.17.1 did not change. Its detection rows come from
+rounds run alternately with an earlier WireZap build the same day, and its crawl rows from the first recording
+([the recording before these changes](benchmarks/appbench-2026-12-20.jsonl)).
 
 - **Detection:** each product's daemon with 6 threads; every entry seeded, then the passive scan and an active
   scan with every scored rule the product has, at medium strength and threshold. Out-of-band callbacks went to
@@ -165,35 +169,35 @@ each product has, and also give the 27 classes where both ran the same rules.
 
 <p align="center"><img src="images/appbench/appbench-detection.svg" width="900" alt="Bar charts of the share of bugs each product found by category, and of false positives by kind."></p>
 
-<!-- results: written by python3 tests/summarize_wirezap_appbench.py docs/benchmarks/appbench-2026-12-20.jsonl --markdown FILE -->
+<!-- results: written by python3 tests/summarize_wirezap_appbench.py docs/benchmarks/appbench-2026-12-20-r2.jsonl --markdown FILE -->
 
 | Measure | ZAP 2.17.1 | WireZap |
 | --- | ---: | ---: |
-| Bugs found, of 265 | 164 | 194 |
-| Bugs found in the classes a rule covers, of 257 | 164 | 194 |
-| Recall, every class | 0.619 | 0.732 |
-| Recall, the classes a rule covers | 0.638 | 0.755 |
-| False positives (distinct class, page and parameter) | 30 | 48 |
+| Bugs found, of 265 | 163 to 164 | 197 to 198 |
+| Bugs found in the classes a rule covers, of 257 | 163 to 164 | 197 to 198 |
+| Recall, every class | 0.615 to 0.619 | 0.743 to 0.747 |
+| Recall, the classes a rule covers | 0.634 to 0.638 | 0.767 to 0.770 |
+| False positives (distinct class, page and parameter) | 30 | 18 |
 | &nbsp;&nbsp;on a fixed twin | 10 | 4 |
 | &nbsp;&nbsp;on a decoy | 14 | 14 |
 | &nbsp;&nbsp;on another parameter of a bug's page | 0 | 0 |
-| &nbsp;&nbsp;on a page with no bug | 6 | 30 |
-| Precision | 0.845 | 0.802 |
+| &nbsp;&nbsp;on a page with no bug | 6 | 0 |
+| Precision | 0.845 | 0.916 to 0.917 |
 | Scored rules only this product has | none | 41, 42, 43, 10095, 20012, 40033, 40038, 40040, 40046, 90025, 90028, 90039 |
-| Bugs found in the 27 classes where both ran the same rules, of 169 | 134 | 137 |
+| Bugs found in the 27 classes where both ran the same rules, of 169 | 133 to 134 | 137 to 138 |
 | False positives in those classes | 28 | 14 |
-| Scan time, seconds | 212 to 214 | 152 to 158 |
-| Scan requests | 122,875 to 122,886 | 198,114 to 198,116 |
-| Entries reached by the best spider in 5 minutes, of 496 | 273 (HTTP spider) | 391 to 392 (Adaptive spider, sending changes, Chrome) |
+| Scan time, seconds | 204 to 208 | 152 to 158 |
+| Scan requests | 122,872 to 122,876 | 198,227 to 198,236 |
+| Entries reached by the best spider in 5 minutes, of 496 | 273 (HTTP spider) | 463 to 464 (Adaptive spider, sending changes, Chrome) |
 
 ### By category
 
 | Category | Bugs | Found by ZAP | Found by WireZap | ZAP false positives | WireZap false positives |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Injection | 81 | 52 | 55 | 2 | 32 |
-| Cross-site scripting | 26 | 18 | 20 | 0 | 0 |
+| Injection | 81 | 51 to 52 | 56 | 2 | 2 |
+| Cross-site scripting | 26 | 18 | 19 to 20 | 0 | 0 |
 | DOM, in the browser | 8 | 0 | 0 | 0 | 0 |
-| Access and routing | 44 | 10 | 23 | 0 | 2 |
+| Access and routing | 44 | 10 | 26 | 0 | 2 |
 | Exposure | 58 | 36 | 48 | 20 | 6 |
 | Configuration | 30 | 30 | 30 | 8 | 8 |
 | Supply chain | 18 | 18 | 18 | 0 | 0 |
@@ -203,21 +207,21 @@ each product has, and also give the 27 classes where both ran the same rules.
 | Class | Rules | Bugs | Found by ZAP | Found by WireZap | ZAP false positives | WireZap false positives |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | SQL injection | 40018, 40019, 40020, 40021, 40022, 40024, 40027, PTK | 15 | 12 | 12 | 2 | 2 |
-| NoSQL injection | 40033, 90039 | 6 | 0 | 2 | 0 | 8 |
+| NoSQL injection | 40033, 90039 | 6 | 0 | 2 | 0 | 0 |
 | OS command injection | 90020, 90037, PTK | 10 | 6 | 8 | 0 | 0 |
 | Server-side template and expression injection | 90025, 90035, 90036 | 10 | 8 | 8 | 0 | 0 |
 | XPath injection | 90021 | 4 | 0 | 0 | 0 | 0 |
 | LDAP injection | 40015 | 2 | 0 | 0 | 0 | 0 |
-| XML external entities | 90023 | 8 | 6 | 5 | 0 | 0 |
+| XML external entities | 90023 | 8 | 5 to 6 | 6 | 0 | 0 |
 | Entity and alias expansion (billion laughs) | 40044 | 4 | 4 | 4 | 0 | 0 |
-| Path traversal and local file inclusion | 6, 43, 300001 | 14 | 10 | 10 | 0 | 22 |
+| Path traversal and local file inclusion | 6, 43, 300001 | 14 | 10 | 10 | 0 | 0 |
 | Header injection (CRLF) | 40003 | 6 | 6 | 6 | 0 | 0 |
 | Server-side prototype pollution | none | 2 | 0 | 0 | 0 | 0 |
-| Reflected XSS | 40012, PTK | 20 | 14 | 14 | 0 | 0 |
+| Reflected XSS | 40012, PTK | 20 | 14 | 13 to 14 | 0 | 0 |
 | Stored XSS | 40014 | 6 | 4 | 6 | 0 | 0 |
 | DOM-based XSS | 40026, 230000, PTK | 8 | 0 | 0 | 0 | 0 |
 | Open redirect | 10028, 20019, PTK | 14 | 6 | 6 | 0 | 0 |
-| Server-side request forgery | 40046 | 8 | 0 | 5 | 0 | 0 |
+| Server-side request forgery | 40046 | 8 | 0 | 8 | 0 | 0 |
 | CORS that trusts any origin with credentials | 40040-3 | 8 | 0 | 4 | 0 | 0 |
 | Cross-site request forgery | 10202, 20012 | 4 | 4 | 4 | 0 | 0 |
 | Access check bypassed by path or header | 40038 | 2 | 0 | 2 | 0 | 2 |
@@ -253,12 +257,13 @@ each product has, and also give the 27 classes where both ran the same rules.
 | --- | --- | ---: | ---: | ---: |
 | NoSQL injection | query-operator-login | 2 | 0 | 2 |
 | OS command injection | image-resize | 2 | 0 | 2 |
-| XML external entities | blind-event | 2 | 2 | 1 |
+| XML external entities | blind-event | 2 | 1 to 2 | 2 |
+| Reflected XSS | href-scheme | 2 | 2 | 1 to 2 |
 | Stored XSS | ticket-title | 2 | 0 | 2 |
-| Server-side request forgery | avatar-import | 2 | 0 | 1 |
-| Server-side request forgery | blind-callback | 2 | 0 | 0 to 2 |
-| Server-side request forgery | link-preview | 2 | 0 | 1 to 2 |
-| Server-side request forgery | webhook-test | 2 | 0 | 1 to 2 |
+| Server-side request forgery | avatar-import | 2 | 0 | 2 |
+| Server-side request forgery | blind-callback | 2 | 0 | 2 |
+| Server-side request forgery | link-preview | 2 | 0 | 2 |
+| Server-side request forgery | webhook-test | 2 | 0 | 2 |
 | CORS that trusts any origin with credentials | null-origin | 2 | 0 | 2 |
 | CORS that trusts any origin with credentials | reflect-any | 2 | 0 | 2 |
 | Access check bypassed by path or header | admin-path | 2 | 0 | 2 |
@@ -313,26 +318,26 @@ Variants of the classes a rule covers that neither product found in any round:
 | Client spider, Chrome | ZAP 2.17.1 | 167 of 496 | 5,813 to 5,821 |
 | AJAX spider, Chrome | ZAP 2.17.1 | 207 to 208 of 496 | 8,187 to 8,245 |
 | HTTP spider | WireZap | 273 of 496 | 565 |
-| Client spider, Chrome | WireZap | 167 of 496 | 7,705 to 7,718 |
-| Adaptive spider, read-only | WireZap | 261 of 496 | 623 |
-| Adaptive spider, sending changes | WireZap | 350 of 496 | 909 |
-| Adaptive spider, sending changes, Chrome | WireZap | 391 to 392 of 496 | 1,043 to 1,125 |
+| Client spider, Chrome | WireZap | 167 of 496 | 7,717 to 7,732 |
+| Adaptive spider, read-only | WireZap | 314 of 496 | 758 |
+| Adaptive spider, sending changes | WireZap | 463 of 496 | 1,129 |
+| Adaptive spider, sending changes, Chrome | WireZap | 463 to 464 of 496 | 1,151 to 1,261 |
 
 | Found through | Entries | ZAP, HTTP spider | ZAP, Client spider, Chrome | ZAP, AJAX spider, Chrome | WireZap, HTTP spider | WireZap, Client spider, Chrome | WireZap, Adaptive spider, read-only | WireZap, Adaptive spider, sending changes | WireZap, Adaptive spider, sending changes, Chrome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `link` | 53 | 53 | 14 | 53 | 53 | 14 | 49 | 51 | 51 |
 | `form` | 49 | 49 | 0 | 20 | 49 | 0 | 17 | 48 | 48 |
-| `bundle` | 51 | 0 | 51 | 51 | 0 | 51 | 0 | 0 | 21 |
+| `bundle` | 51 | 0 | 51 | 51 | 0 | 51 | 19 | 51 | 51 |
 | `route` | 64 | 0 | 34 | 20 | 0 | 34 | 32 | 48 | 48 to 49 |
-| `openapi` | 40 | 30 | 0 | 0 | 30 | 0 | 15 | 16 | 16 |
+| `openapi` | 40 | 30 | 0 | 0 | 30 | 0 | 15 | 40 | 40 |
 | `sitemap` | 30 | 30 | 0 | 0 | 30 | 0 | 27 | 30 | 30 |
 | `robots` | 17 | 17 | 0 | 0 | 17 | 0 | 17 | 17 | 17 |
 | `pagination` | 32 | 6 | 0 | 0 | 6 | 0 | 19 | 21 | 21 |
 | `wizard` | 32 | 32 | 0 | 0 to 1 | 32 | 0 | 0 | 32 | 32 |
 | `api-links` | 34 | 0 | 0 | 0 | 0 | 0 | 33 | 34 | 34 |
 | `embed` | 44 | 44 | 34 | 34 | 44 | 34 | 41 | 41 | 41 |
-| `script-link` | 34 | 0 | 34 | 13 | 0 | 34 | 0 | 0 | 20 |
-| `member` | 16 | 12 | 0 | 16 | 12 | 0 | 11 | 12 | 12 |
+| `script-link` | 34 | 0 | 34 | 13 | 0 | 34 | 34 | 34 | 34 |
+| `member` | 16 | 12 | 0 | 16 | 12 | 0 | 11 | 16 | 16 |
 
 <!-- end of the results -->
 
@@ -346,45 +351,57 @@ Variants of the classes a rule covers that neither product found in any round:
   through a Markdown link, JSON in a `<script>` or an `iframe srcdoc`, CORS that trusts an origin suffix or an
   unescaped regex, or any of the four open-redirect bypasses. These are where scanners have most to gain.
 - **With the same rules, WireZap found slightly more with half the false positives.** In the 27 classes where both
-  ran the same rule IDs WireZap found 137 of 169 bugs and ZAP 134. WireZap alone found command injection in an
-  image-resize argument (rule 90037) and stored XSS through a ticket title (40014); its scanner changes and its
-  newer `ascanrules` release both differ from ZAP's. It lost one blind XXE (below). WireZap reported 14 false
-  positives there and ZAP 28. Most of the difference is ZAP's Application Error Disclosure rule (90022), 16 times
-  on fixed error pages, XML endpoints and a folder that answer an error status without any internals. WireZap
-  drops an alert its own response disproves, and reported 2.
-- **WireZap's lead overall comes from the rules it bundles, and so do its extra false positives.** It found 194
-  bugs against 164: SSRF, backups, `.git`, `.DS_Store` and Actuator files, CORS, the access check bypass, WebDAV
-  methods and NoSQL injection are found only by rules ZAP's archive does not ship. Two of those beta rules also
-  reported all 30 of WireZap's false positives on pages with no bug: Source Code Disclosure - File Inclusion (43),
-  22 times on JSON and XML API endpoints and pages that echo their input, and NoSQL Injection - MongoDB (40033),
-  8 times on XML endpoints. Over every class, WireZap's precision was 0.802 and ZAP's 0.845.
+  ran the same rule IDs WireZap found 137 to 138 of 169 bugs and ZAP 133 to 134. WireZap alone found command
+  injection in an image-resize argument (rule 90037) and stored XSS through a ticket title (40014); its scanner
+  changes and its newer `ascanrules` release both differ from ZAP's. In one round it missed a reflected XSS
+  through an `href` scheme (40012) that it found in the other, and in every earlier round, and that ZAP found in
+  both. WireZap reported 14 false positives there and ZAP 28. Most of the difference is ZAP's Application Error
+  Disclosure rule (90022), 16 times on fixed error pages, XML endpoints and a folder that answer an error status
+  without any internals. WireZap drops an alert its own response disproves, and reported 2.
+- **WireZap's lead overall comes from the rules it bundles.** It found 197 to 198 bugs against 163 to 164: SSRF,
+  backups, `.git`, `.DS_Store` and Actuator files, CORS, the access check bypass, WebDAV methods and NoSQL
+  injection are found only by rules ZAP's archive does not ship. In the first recording two of those beta rules
+  also reported 30 false positives on pages with no bug: Source Code Disclosure - File Inclusion (43), 22 times on
+  JSON and XML API endpoints and pages that echo their input, and NoSQL Injection - MongoDB (40033), 8 times on
+  XML endpoints. Each now sends a control request with a value of the same shape that cannot work, and drops
+  its alert when the two answers match. They reported none, and 40033 still found both NoSQL injection bugs it
+  found before. WireZap's 18 false positives are the 14 decoys both products report and 4 on fixed twins. Over
+  every class its precision was 0.916 to 0.917, and ZAP's 0.845.
 - **The decoys fooled both alike.** Both reported the same 14, two of each: a theme cookie that scripts read on
   purpose, a theme cookie set from an allowlisted choice, CORS on a public price list, a strict-dynamic CSP,
   Stripe's test card numbers, network documentation with private addresses, and a token search mistaken for SQL
   injection.
-- **Detections through out-of-band callbacks come and go.** SSRF and blind XXE are found when the site calls the
+- **WireZap no longer loses out-of-band detections.** SSRF and blind XXE are found when the site calls the
   scanner's OAST callback service. Under a concurrent scan the OAST add-on's database fails some of its
   transactions (HSQLDB reports a serialization failure), so a payload is never stored or a callback is not
-  matched, and the daemon logs `Not raising alert ... was not found`. In each WireZap round 3 of the 8 SSRF bugs
-  and 1 of the 2 blind XXE bugs were lost this way, a different few each time. ZAP 2.17.1, which has no SSRF
-  rule, made fewer callbacks and lost one, which did not cost it a bug. The fault is in the OAST add-on both
-  products use; until it is fixed the CI gate counts these bugs as a group rather than one by one.
-- **Speed:** WireZap's scan took 152 to 158 seconds and sent 198,000 requests; ZAP's took 212 to 214 seconds and
-  sent 123,000.
+  matched, and the daemon logs `Not raising alert ... was not found`. In the first recording each WireZap round
+  lost 3 of the 8 SSRF bugs and 1 of the 2 blind XXE bugs this way. WireZap now runs the rules that store such
+  payloads one at a time ([rules whose shared state is unsafe under
+  concurrency](browser-evidence-plan.md#rules-whose-shared-state-is-not-safe-for-concurrent-use)). Both rounds
+  found all 8 SSRF bugs and both blind XXE bugs, and logged no serialization failure. ZAP 2.17.1, whose add-on is
+  the same, logged 5 in each round, and in one round lost a blind XXE bug.
+- **Speed:** WireZap's scan took 152 to 158 seconds and sent 198,000 requests; ZAP's took 204 to 208 seconds and
+  sent 123,000. The guard did not slow WireZap's scan, which took 152 to 158 seconds before it as well.
 
-- **WireZap's Adaptive Spider reached the most once it may send changes.** Sending changes with its own Chrome it
-  reached 391 to 392 of the 496 entries in about 90 seconds, against 273 for the HTTP spider both products ship
-  and 207 to 208 for ZAP's AJAX spider, which ran for its full five minutes. Without the browser it reached 350 in
-  3 seconds. It was the only spider to follow the HAL API's links (34 of 34), and reached the most pages of the
-  paginated directory (21 of 32, against 6) and of the console's client-side routes (48 to 49 of 64, against 34
-  for the Client Spider).
-- **Read-only, its default, it reached 261, fewer than the HTTP spider.** It does not send POST forms, the
-  set-up wizard or POST operations; it lists them as observed attack surface instead.
-- **Where it still loses.** The HTTP spider reached more of the entries only the OpenAPI description lists (30 of
-  40, against 16), and every embed and link (44 and 53, against 41 and 51). The Client and AJAX spiders reached
-  every `fetch()` in the console's lazily loaded chunks (51, against 21), the Client Spider every button whose
-  script navigates (34, against 20), and the AJAX spider every dashboard page (16, against 12). These are the
-  crawler's next work.
+- **WireZap's Adaptive Spider reached the most once it may send changes, now without a browser too.** Sending
+  changes it reached 463 of the 496 entries in 5 to 6 seconds, and 463 to 464 with its own Chrome in about 90
+  seconds. The HTTP spider both products ship reached 273. ZAP's AJAX spider reached 207 to 208 and ran for its
+  full five minutes. The Adaptive Spider was the only spider to follow the HAL API's links (34 of 34). It reached
+  the most pages of the paginated directory (21 of 32, against 6) and of the console's client-side routes (48 to
+  49 of 64, against 34 for the Client Spider).
+- **The gaps the first recording showed are closed.** Then it reached 16 of the 40 entries only the OpenAPI
+  description lists, 21 of the 51 `fetch()` calls in the console's lazily loaded chunks, 20 of the 34 buttons
+  whose script navigates and 12 of the 16 dashboard pages. Now it reaches all of them without a browser. It
+  sends the definition's writes when changes are allowed, and `wirezap-js-calls` evaluates the calls the
+  scripts build ([scripts read with
+  wirezap-js-calls](adaptive-spider.md#scripts-read-with-wirezap-js-calls)). The Client and AJAX spiders reach
+  the chunks and buttons only by running the pages.
+- **Read-only, its default, it reached 314, more than the HTTP spider's 273.** It reaches every script-built link
+  and the reads among the chunks' calls and the definition's operations. It does not send POST forms, the set-up
+  wizard or other writes; it lists them as observed attack surface instead.
+- **Where it still loses.** The HTTP spider reached every embed, link and form (44, 53 and 49, against 41, 51
+  and 48). The Adaptive Spider missed 15 to 16 of the console's 64 client-side routes: the Client or AJAX spider
+  reached 3 or 4 of them, and no spider reached the other 12. No spider reached 11 of the 32 directory pages.
 - **The Client Spider**, the same add-on in both products, reached 167 in its five minutes: script-built
   entries, but no forms, sitemap or OpenAPI entries. The rows recorded for the Client and AJAX spiders, which
   the runner stopped at the limit, say `finished`; their `crawl_seconds` of about 300 show the stop, and the
@@ -448,8 +465,9 @@ page, parameter). Both are given over every class and over the classes some rule
   size and mix, and timing-based rules can vary on a loaded machine.
 - The published detection runs started no browser, so neither product ran its DOM rules and both found none of
   the 8 DOM XSS bugs. `--browser` runs them; the bugs themselves are proven in Chrome by the tests.
-- SSRF and blind XXE results vary between runs because the OAST add-on loses some callbacks under a concurrent
-  scan, as the results describe.
+- ZAP 2.17.1's blind XXE results vary between runs because its OAST add-on loses some callbacks under a
+  concurrent scan, as the results describe. WireZap's guard removed the losses in the rounds published here, and
+  the CI gate now expects each SSRF and blind XXE bug on its own.
 
 ## The cases
 

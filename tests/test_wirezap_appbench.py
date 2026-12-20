@@ -536,11 +536,14 @@ class DocumentTest(unittest.TestCase):
         self.assertEqual(match.group(1).strip(), app.describe().strip())
 
     def test_the_results_and_charts_are_the_recorded_runs(self):
-        rows = report.read_rows(os.path.join(ROOT, "..", "docs", "benchmarks", "appbench-2026-12-20.jsonl"))
-        summary = report.summarize(rows)
-        match = re.search(r"<!-- results: .*? -->\n\n(.*?)\n<!-- end of the results -->", self.text, re.S)
+        # The recording is the one the results block names, so the two cannot drift apart.
+        match = re.search(r"<!-- results: written by python3 tests/summarize_wirezap_appbench.py "
+                          r"(docs/benchmarks/[\w.-]+\.jsonl) --markdown FILE -->\n\n(.*?)\n<!-- end of the results -->",
+                          self.text, re.S)
         self.assertIsNotNone(match)
-        self.assertEqual(match.group(1).strip(), report.markdown(summary).strip())
+        rows = report.read_rows(os.path.join(ROOT, "..", match.group(1)))
+        summary = report.summarize(rows)
+        self.assertEqual(match.group(2).strip(), report.markdown(summary).strip())
         for name, svg in report.charts(summary).items():
             with open(os.path.join(ROOT, "..", "docs", "images", "appbench", name), encoding="utf-8") as stream:
                 self.assertEqual(stream.read(), svg, name)

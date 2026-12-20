@@ -11,7 +11,7 @@ WireZap is YurilLAB’s fork of ZAP (Zed Attack Proxy). When you browse an appli
 
 The fork ships a pinned set of add-ons, tools for checking recorded crawl evidence, and a desktop report editor where you can redact text before exporting a copy. You can try the editor on a fictional report in the built-in walkthrough.
 
-Its scanner also finds more vulnerabilities than ZAP 2.17.1 with fewer false positives: on the OWASP Benchmark it found 711 of 777 vulnerable cases against ZAP's 548, and on its seeded corpus it reported 4 false positives against ZAP's 28. On the larger, harder [application benchmark](#the-application-benchmark) it found 194 of 265 bugs against ZAP's 164 but reported more false positives, 48 against 30, all the extra ones from beta rules ZAP does not ship. The [comparison](#wirezap-compared-with-zap) shows how that was measured, with charts.
+Its scanner also finds more vulnerabilities than ZAP 2.17.1 with fewer false positives: on the OWASP Benchmark it found 711 of 777 vulnerable cases against ZAP's 548, and on its seeded corpus it reported 4 false positives against ZAP's 28. On the larger, harder [application benchmark](#the-application-benchmark) it found 197 to 198 of 265 bugs against ZAP's 163 to 164, with fewer false positives: 18 against 30. The [comparison](#wirezap-compared-with-zap) shows how that was measured, with charts.
 
 ## Table of contents
 
@@ -100,17 +100,17 @@ WireZap now finds almost every case in the OWASP Benchmark sections above, and t
 
 | Measure | ZAP 2.17.1 | WireZap |
 | --- | ---: | ---: |
-| Bugs found, of 265 | 164 | **194** |
-| Bugs found where both ran the same rules, of 169 | 134 | **137** |
-| False positives | **30** | 48 |
+| Bugs found, of 265 | 163 to 164 | **197 to 198** |
+| Bugs found where both ran the same rules, of 169 | 133 to 134 | **137 to 138** |
+| False positives | 30 | **18** |
 | False positives where both ran the same rules | 28 | **14** |
-| Precision, every class | **0.845** | 0.802 |
-| Entries the best spider reached within 5 minutes, of 496 | 273 | **391 to 392** |
-| Scan time in seconds | 212 to 214 | **152 to 158** |
+| Precision, every class | 0.845 | **0.916 to 0.917** |
+| Entries the best spider reached in 5 minutes, of 496 | 273 | **463 to 464** |
+| Scan time in seconds | 204 to 208 | **152 to 158** |
 
-WireZap found 30 more bugs, mostly through rules it bundles that ZAP's archive does not ship. Where both ran the same rules it found about as many, 137 against 134, with half the false positives. Two of the bundled beta rules also caused all 30 of its false positives on pages with no bug, so its precision over every class was lower than ZAP's. Both products missed the same modern variants: SQL injection in an ORDER BY clause, MongoDB operators in JSON, XPath and LDAP injection, XSS through Markdown links and `iframe srcdoc`, CORS and open-redirect bypasses. Those, the two rules' false positives and out-of-band callbacks the OAST add-on loses under a concurrent scan are the next work this benchmark points to. [Results, method and every case](docs/app-benchmark.md)
+WireZap found 34 more bugs, mostly through rules it bundles that ZAP's archive does not ship. Where both ran the same rules it found about as many, 137 to 138 against 133 to 134, with half the false positives. Its 18 false positives are the 14 decoys both products report and 4 on fixed twins. Two bundled beta rules had reported 30 more on pages with no bug; they now check each alert against a control request. The out-of-band detections the OAST add-on lost under a concurrent scan are no longer lost. Both products missed the same modern variants: SQL injection in an ORDER BY clause, MongoDB operators in JSON, XPath and LDAP injection, XSS through Markdown links and `iframe srcdoc`, CORS and open-redirect bypasses. Those are the next work this benchmark points to. [Results, method and every case](docs/app-benchmark.md)
 
-Crawling the same site, WireZap's Adaptive Spider, sending changes with its own Chrome, reached 391 to 392 of 496 entries in about 90 seconds, against 273 for the HTTP spider both products ship and 207 to 208 for ZAP's AJAX spider in five minutes. Read-only, its default, it reached 261, since it does not submit POST forms. The HTTP spider still reaches more of the entries only an OpenAPI description lists, and the Client and AJAX spiders more of the calls a single-page console makes from script.
+Crawling the same site, WireZap's Adaptive Spider, sending changes, reached 463 of 496 entries in 5 to 6 seconds without a browser, and 463 to 464 with its own Chrome. The HTTP spider both products ship reached 273, and ZAP's AJAX spider 207 to 208 in five minutes. The Adaptive Spider now reaches every entry that only an OpenAPI description lists. It also reaches every call the single-page console's scripts build, without running them: `wirezap-js-calls`, WireZap's first component in Rust, evaluates them. Read-only, its default, it reached 314, since it does not submit POST forms or other writes.
 
 <p align="center"><img src="docs/images/appbench/appbench-crawl.svg" width="900" alt="Bar charts of the share of entries each spider reached, overall and by the way an entry is found."></p>
 
