@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use or evaluate WireZap, please cite this repository and record the exact commit or release you tested. Please also credit the upstream ZAP project where appropriate."
+title: "WireZap"
+type: software
+authors:
+  - name: "The WireZap Development Team"
+repository-code: "https://github.com/YurilLAB/WireZap"
+url: "https://github.com/YurilLAB/WireZap"
+license: Apache-2.0
+abstract: "WireZap is an open-source web application security scanner and intercepting proxy, forked from ZAP (Zed Attack Proxy) for authorized dynamic application security testing. It includes crawl-coverage and assessment-evidence tools, report redaction and export, and publicly documented benchmark results."
+keywords:
+  - dynamic application security testing
+  - web application security
+  - DAST
+  - Zed Attack Proxy
+  - security assessment
+  - crawl coverage
+  - software benchmarking
+  - report redaction

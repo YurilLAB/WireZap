@@ -1,4 +1,4 @@
-# WireZap
+# WireZap — Open-source web application security scanner (DAST)
 
 <p align="center"><img src="docs/images/wirezap-logo.png" width="600" alt="WireZap logo"></p>
 
@@ -7,11 +7,15 @@
 [![CodeQL](https://github.com/YurilLAB/WireZap/actions/workflows/codeql.yml/badge.svg?branch=main&event=push)](https://github.com/YurilLAB/WireZap/actions/workflows/codeql.yml?query=branch%3Amain+event%3Apush)
 [![Report platform compatibility](https://github.com/YurilLAB/WireZap/actions/workflows/report-platforms.yml/badge.svg?branch=main&event=push)](https://github.com/YurilLAB/WireZap/actions/workflows/report-platforms.yml?query=branch%3Amain+event%3Apush)
 
-WireZap is YurilLAB’s fork of ZAP (Zed Attack Proxy). When you browse an application through the desktop proxy, the **History** tab shows the requests and responses, and the **Sites** tree shows the addresses encountered in the session. WireZap uses those records to help you check which parts of the application you actually reached and decide which evidence to share with a teammate.
+**WireZap** is an open-source web application security scanner and intercepting HTTP/HTTPS proxy for authorized security assessments. It is a fork of [ZAP (Zed Attack Proxy)](https://www.zaproxy.org/), maintained by the WireZap Development Team under [YurilLAB](https://github.com/YurilLAB). It supports dynamic application security testing (DAST) on Windows and Linux and is licensed under [Apache-2.0](LICENSE).
 
-The fork ships a pinned set of add-ons, tools for checking recorded crawl evidence, and a desktop report editor where you can redact text before exporting a copy. You can try the editor on a fictional report in the built-in walkthrough.
+WireZap extends ZAP with its own Adaptive Spider, crawl-coverage and assessment-evidence tools, selected bundled add-ons, a desktop walkthrough, and a report editor for redaction and PDF export. The Java core retains ZAP compatibility; new standalone components are written in Rust where appropriate. Use WireZap only on applications you own or are authorized to assess.
 
-Its scanner also finds more vulnerabilities than ZAP 2.17.1 with fewer false positives: on the OWASP Benchmark it found 711 of 777 vulnerable cases against ZAP's 548, and on its seeded corpus it reported 4 false positives against ZAP's 28. On the larger, harder [application benchmark](#the-application-benchmark) it found 197 to 198 of 265 bugs against ZAP's 163 to 164, with fewer false positives: 18 against 30. The [comparison](#wirezap-compared-with-zap) shows how that was measured, with charts.
+**Project status:** Early active development. Build and run from source using the [getting-started guide](#getting-started). Check the [roadmap and validation status](docs/roadmap-status.md) before relying on a feature in production.
+
+**Published benchmarks:** On 20 December 2026, WireZap found 711 of 777 vulnerable cases in four selected OWASP Benchmark Java categories, versus 547–548 for ZAP 2.17.1. In a separate 584-case simulated application benchmark, it detected 197–198 of 265 vulnerabilities and reported 18 false positives, compared with 163–164 and 30 for stock ZAP. These are project-run tests of specific revisions and configurations, not independent certification or results for the entire OWASP Benchmark. The methods, limitations and recorded results are available for review.
+
+[Getting started](#getting-started) · [WireZap vs ZAP benchmark](docs/zap-comparison.md) · [Application benchmark](docs/app-benchmark.md) · [Project roadmap](docs/roadmap.md) · [Security reporting](SECURITY.md) · [Cite this software](CITATION.cff)
 
 ## Table of contents
 
@@ -88,7 +92,7 @@ Every scan of both products completed, and each gave the same findings in both r
 - Both products scanned each target twice, alternating which went first, on one Linux machine with 4 processors and 15 GiB, each with its launcher's default heap.
 - The Benchmark's four sections each ran in a fresh container with no network but ZAP's, with only that section's rules at medium strength and threshold. Stock ZAP has no rule 300001, WireZap's own, so its path traversal scans ran rule 6 alone.
 - Peak memory and CPU time were read from `/proc` for the ZAP process four times a second, from its start to its stop.
-- Part of WireZap's lead on the corpus and DVWA comes from rules it bundles that ZAP's archive does not ship; the Benchmark scans ran the same rules in both.
+- Part of WireZap's lead on the corpus and DVWA comes from rules it bundles that ZAP's archive does not ship. The OWASP Benchmark comparison also includes WireZap's own path-traversal rule, which stock ZAP does not have.
 
 The full method, every result by round, what each difference comes from and what the comparison does not show are in [WireZap compared with ZAP 2.17.1](docs/zap-comparison.md). The charts are drawn from the [recorded rows](docs/benchmarks/zap-comparison-2026-12-20.jsonl) by [a script](tests/benchmark_wirezap_zap_comparison.py) you can run again.
 
