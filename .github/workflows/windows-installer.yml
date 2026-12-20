@@ -1,0 +1,150 @@
+name: Windows installer
+
+# Builds the Windows installers as a release does (on Linux, with the Rust components cross-compiled and
+# bundled), installs each on Windows without a user, and checks that the installed WireZap's Adaptive Spider uses
+# the analyser of scripts it carries. install4j runs in evaluation mode here: the repository has no licence.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 1'
+  push:
+    branches:
+      - main
+    paths:
+      - 'rust/**'
+      - 'buildSrc/src/main/kotlin/org/zaproxy/zap/installers.gradle.kts'
+      - 'zap/src/main/installer/**'
+      - 'zap/src/main/java/org/zaproxy/zap/extension/adaptivespider/**'
+      - 'tests/check_wirezap_installed_js_calls.py'
+      - '.github/workflows/windows-installer.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the installers with the Rust components
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Cross-compile the Rust components for 64-bit and 32-bit Windows
+        working-directory: rust
+        run: |
+          sudo -n apt-get update
+          sudo -n apt-get install --yes --no-install-recommends gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
+          rustup toolchain install
+          rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu
+          cargo build --release --locked --target x86_64-pc-windows-gnu
+          cargo build --release --locked --target i686-pc-windows-gnu
+      - name: Build the installers
+        # The installers task downloads install4j and checks its SHA-256 (installers.gradle.kts).
+        run: .github/scripts/gradle-retry.sh :zap:installers -PbundleRust=true
+      - name: List what was built
+        run: ls -la zap/build/install4j/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installers
+          path: |
+            zap/build/install4j/*_windows.exe
+            zap/build/install4j/*_windows-x32.exe
+            rust/target/x86_64-pc-windows-gnu/release/wirezap-js-calls.exe
+            rust/target/i686-pc-windows-gnu/release/wirezap-js-calls.exe
+          retention-days: 7
+          if-no-files-found: error
+
+  install:
+    name: Install on Windows (${{ matrix.bits }}-bit) and crawl with the installed WireZap
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - bits: 64
+            installer: '*_windows.exe'
+            java-arch: x64
+            triple: x86_64-pc-windows-gnu
+          - bits: 32
+            installer: '*_windows-x32.exe'
+            java-arch: x86
+            triple: i686-pc-windows-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        id: java
+        with:
+          distribution: temurin
+          java-version: '17'
+          architecture: ${{ matrix.java-arch }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-installers
+          path: ${{ runner.temp }}/built
+      - name: Install without a user
+        shell: pwsh
+        env:
+          # The installer runs on this Java: a 32-bit installer needs a 32-bit one.
+          INSTALL4J_JAVA_HOME: ${{ steps.java.outputs.path }}
+        run: |
+          $installer = Get-ChildItem -Recurse "$env:RUNNER_TEMP\built" -Filter '${{ matrix.installer }}' | Select-Object -First 1
+          if (-not $installer) { throw 'No ${{ matrix.installer }} was built.' }
+          $dir = Join-Path $env:RUNNER_TEMP 'WireZap'
+          $p = Start-Process -FilePath $installer.FullName -ArgumentList '-q', '-console', '-dir', "`"$dir`"" -Wait -PassThru -NoNewWindow
+          # install4j keeps its log in the installation.
+          $log = Join-Path $dir '.install4j\installation.log'
+          if (Test-Path $log) {
+            Copy-Item $log (Join-Path $env:RUNNER_TEMP 'install.log')
+            Get-Content $log -Tail 40
+          }
+          if ($p.ExitCode -ne 0) { throw "The installer ended with $($p.ExitCode)." }
+          Get-ChildItem $dir | Format-Table Mode, Length, Name
+          "WIREZAP_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Check that the installed program is the one built for this Windows
+        shell: pwsh
+        run: |
+          $installed = Join-Path $env:WIREZAP_DIR 'tools\wirezap-js-calls.exe'
+          $built = Get-ChildItem -Recurse "$env:RUNNER_TEMP\built" -Filter 'wirezap-js-calls.exe' |
+            Where-Object { $_.FullName -like '*${{ matrix.triple }}*' } | Select-Object -First 1
+          if (-not (Test-Path $installed)) { throw 'The installation has no tools\wirezap-js-calls.exe.' }
+          $a = (Get-FileHash $installed -Algorithm SHA256).Hash
+          $b = (Get-FileHash $built.FullName -Algorithm SHA256).Hash
+          "installed $a"
+          "built     $b"
+          if ($a -ne $b) { throw 'The installed program is not the ${{ matrix.triple }} build.' }
+          & $installed --version
+          if ($LASTEXITCODE -ne 0) { throw 'The installed program does not run.' }
+      - name: Crawl with the installed WireZap, with its tools folder and without
+        shell: pwsh
+        env:
+          JAVA_HOME: ${{ steps.java.outputs.path }}
+        run: |
+          python tests/check_wirezap_installed_js_calls.py --install $env:WIREZAP_DIR --work "$env:RUNNER_TEMP\check" |
+            Tee-Object -FilePath "$env:RUNNER_TEMP\check.json"
+          if ($LASTEXITCODE -ne 0) { throw 'The installed WireZap did not pass its checks.' }
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-install-${{ matrix.bits }}
+          path: |
+            ${{ runner.temp }}/install.log
+            ${{ runner.temp }}/check.json
+            ${{ runner.temp }}/check/*.log
+          retention-days: 7
+          if-no-files-found: warn
