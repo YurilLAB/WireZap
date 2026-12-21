@@ -60,9 +60,12 @@ import org.apache.logging.log4j.Logger;
  * {@code tools} folder of the installation. Up to {@link #MAX_READERS} copies run, one for each
  * crawl thread that reads at the same time. A copy that does not answer within its time limit is
  * killed; copies that ended while they waited are passed over, and none of them counts as a
- * failure. Without the program, or after it failed {@value #MAX_FAILURES} times in a row, scripts
- * are not read, and each page whose scripts were not read records a gap that says why. Copies that
- * still run when ZAP exits are stopped.
+ * failure. After {@value #MAX_FAILURES} failures in a row the reader rests for {@link
+ * #PAUSE_MILLIS} ms and is then tried again; each further failure in a row doubles the rest, up to
+ * {@link #MAX_PAUSE_MILLIS} ms, and a page read starts the count again. A missing program is looked
+ * for again every {@link #LOOK_AGAIN_MILLIS} ms, so installing it needs no restart. While the
+ * program is missing or the reader rests, scripts are not read, and each page whose scripts were
+ * not read records a gap that says why. Copies that still run when ZAP exits are stopped.
  */
 final class JsExtractor {
 
@@ -72,7 +75,23 @@ final class JsExtractor {
     /** The system property that names the program. */
     static final String PROPERTY = "wirezap.jsExtract";
 
+    /** The failures in a row after which the reader rests. */
     static final int MAX_FAILURES = 3;
+
+    /** The first rest after {@value #MAX_FAILURES} failures in a row. */
+    static final long PAUSE_MILLIS = 60_000;
+
+    /** The longest rest: each failure after a rest doubles the rest, up to this. */
+    static final long MAX_PAUSE_MILLIS = 15 * 60_000;
+
+    /** How often a missing program is looked for again. */
+    static final long LOOK_AGAIN_MILLIS = 60_000;
+
+    /** The first rest in use: {@link #PAUSE_MILLIS}, shorter in tests. */
+    static volatile long pauseMillis = PAUSE_MILLIS;
+
+    /** How often a missing program is looked for: {@link #LOOK_AGAIN_MILLIS}, shorter in tests. */
+    static volatile long lookAgainMillis = LOOK_AGAIN_MILLIS;
 
     /** The time limit of a request: this much, and {@link #MILLIS_PER_MIB} for each MiB sent. */
     static final long TIMEOUT_MILLIS = 10_000;
@@ -103,11 +122,22 @@ final class JsExtractor {
     private static final Set<Reader> RUNNING = ConcurrentHashMap.newKeySet();
     private static final AtomicInteger FAILURES = new AtomicInteger();
 
-    /** Why scripts are not read, or {@code null} while they are. */
-    private static volatile String off;
+    private static final String MISSING =
+            "wirezap-js-calls, the reader of scripts, is not installed";
+
+    /** Why the reader rests, or {@code null} while it reads. */
+    private static volatile String resting;
+
+    /** When the rest ends, in {@link System#nanoTime()}: guarded by the class. */
+    private static long restEnds;
 
     private static volatile File program;
-    private static volatile boolean located;
+
+    /** Whether, and when, the program was looked for: guarded by the class. */
+    private static boolean looked;
+
+    private static long lookedAt;
+
     private static boolean hooked;
 
     /**
@@ -178,7 +208,7 @@ final class JsExtractor {
         File exe = program();
         boolean replace = true;
         while (true) {
-            String why = off;
+            String why = resting();
             if (why != null) {
                 throw new Unread(why);
             }
@@ -235,25 +265,63 @@ final class JsExtractor {
         return JsCalls.locate(PROPERTY) != null;
     }
 
+    /**
+     * The program, looked for at the first page and, while it is missing, again every {@link
+     * #lookAgainMillis} ms.
+     */
     private static File program() throws Unread {
-        if (!located) {
-            synchronized (JsExtractor.class) {
-                if (!located) {
-                    program = JsCalls.locate(PROPERTY);
-                    if (program == null) {
-                        off = "wirezap-js-calls, the reader of scripts, is not installed";
-                        LOGGER.warn(
-                                "Adaptive Spider: wirezap-js-calls not found, scripts are not read");
-                    }
-                    located = true;
-                }
-            }
-        }
         File p = program;
-        if (p == null) {
-            throw new Unread(off);
+        if (p != null) {
+            return p;
         }
-        return p;
+        synchronized (JsExtractor.class) {
+            long now = System.nanoTime();
+            if (program == null
+                    && (!looked
+                            || now - lookedAt >= TimeUnit.MILLISECONDS.toNanos(lookAgainMillis))) {
+                program = JsCalls.locate(PROPERTY);
+                if (program == null && !looked) {
+                    LOGGER.warn(
+                            "Adaptive Spider: wirezap-js-calls not found, scripts are not read until"
+                                    + " it is installed (looked for again every {} s)",
+                            lookAgainMillis / 1000);
+                } else if (program != null && looked) {
+                    LOGGER.info(
+                            "Adaptive Spider: wirezap-js-calls found at {}, scripts are read",
+                            program);
+                }
+                looked = true;
+                lookedAt = now;
+            }
+            if (program == null) {
+                throw new Unread(MISSING);
+            }
+            return program;
+        }
+    }
+
+    /**
+     * How long the reader rests after {@code failures} failures in a row: {@link #pauseMillis}
+     * after {@value #MAX_FAILURES}, doubled for each one more, up to {@link #MAX_PAUSE_MILLIS}.
+     */
+    static long rest(int failures) {
+        int doublings = Math.min(Math.max(0, failures - MAX_FAILURES), 30);
+        return Math.min(MAX_PAUSE_MILLIS, pauseMillis << doublings);
+    }
+
+    /** Why the reader rests, or {@code null} when it reads: a rest that is over ends here. */
+    private static String resting() {
+        if (resting == null) {
+            return null;
+        }
+        synchronized (JsExtractor.class) {
+            if (resting != null && System.nanoTime() - restEnds >= 0) {
+                // One more failure in a row rests it again, for longer.
+                resting = null;
+                LOGGER.info("Adaptive Spider: the reader of scripts is tried again");
+            }
+            return resting;
+        }
     }
 
     private static Unread failed(IOException e) {
@@ -262,17 +330,23 @@ final class JsExtractor {
                 "Adaptive Spider: the reader of scripts failed ({} in a row): {}",
                 failures,
                 e.getMessage());
-        String why = "the reader of scripts failed (" + e.getMessage() + ")";
-        if (failures >= MAX_FAILURES) {
-            off =
-                    "the reader of scripts failed "
-                            + MAX_FAILURES
-                            + " times in a row and is off (last: "
-                            + e.getMessage()
-                            + ")";
-            stopIdle();
-            return new Unread(off);
+        if (failures < MAX_FAILURES) {
+            return new Unread("the reader of scripts failed (" + e.getMessage() + ")");
         }
+        long rest = rest(failures);
+        String why =
+                "the reader of scripts failed "
+                        + failures
+                        + " times in a row and rests for "
+                        + (rest < 1000 ? rest + " ms" : rest / 1000 + " s")
+                        + " (last: "
+                        + e.getMessage()
+                        + ")";
+        synchronized (JsExtractor.class) {
+            restEnds = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(rest);
+            resting = why;
+        }
+        stopIdle();
         return new Unread(why);
     }
 
@@ -299,9 +373,11 @@ final class JsExtractor {
                 hooked = false;
             }
             FAILURES.set(0);
-            off = null;
+            resting = null;
+            restEnds = 0;
             program = null;
-            located = false;
+            looked = false;
+            lookedAt = 0;
         }
     }
 

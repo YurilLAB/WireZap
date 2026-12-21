@@ -1419,7 +1419,7 @@ class CrawlPartsUnitTest {
     }
 
     @Test
-    void aProgramThatIsNotTheReaderFailsAndIsTurnedOffAfterThreeFailures() {
+    void aProgramThatIsNotTheReaderFailsAndRestsAfterThreeFailures() {
         String java = ProcessHandle.current().info().command().orElseThrow();
         withProgram(
                 java,
@@ -1430,12 +1430,156 @@ class CrawlPartsUnitTest {
                         assertThat(gap, gap.contains("the reader of scripts failed ("), is(true));
                     }
                     String last = calls(List.of("fetch('/a')"), true).get(0);
-                    assertThat(last, last.contains("failed 3 times in a row and is off"), is(true));
-                    // Off: no copy is started for the next page.
+                    assertThat(
+                            last,
+                            last.contains("failed 3 times in a row and rests for 60 s (last: "),
+                            is(true));
+                    // Resting: no copy is started for the next page.
                     assertThat(calls(List.of("fetch('/b')"), true).get(0), is(equalTo(last)));
                     // None of the copies that failed is kept.
                     assertThat(JsExtractor.copies(), is(0));
                 });
+    }
+
+    /** Runs {@code test} with the first rest and the time between looks cut to {@code millis}. */
+    private static void withShortRests(long millis, Runnable test) {
+        long pause = JsExtractor.pauseMillis;
+        long look = JsExtractor.lookAgainMillis;
+        JsExtractor.pauseMillis = millis;
+        JsExtractor.lookAgainMillis = millis;
+        try {
+            test.run();
+        } finally {
+            JsExtractor.pauseMillis = pause;
+            JsExtractor.lookAgainMillis = look;
+        }
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    void aReaderThatKeepsFailingRestsLongerEachTimeAndIsTriedAgainAfterEachRest() {
+        String java = ProcessHandle.current().info().command().orElseThrow();
+        withShortRests(
+                500,
+                () ->
+                        withProgram(
+                                java,
+                                () -> {
+                                    for (int i = 1; i < JsExtractor.MAX_FAILURES; i++) {
+                                        calls(List.of("fetch('/a')"), true);
+                                    }
+                                    long rest = 500;
+                                    for (int failures = JsExtractor.MAX_FAILURES;
+                                            failures < JsExtractor.MAX_FAILURES + 3;
+                                            failures++) {
+                                        String gap = calls(List.of("fetch('/a')"), true).get(0);
+                                        assertThat(
+                                                gap,
+                                                gap.contains(
+                                                        "failed "
+                                                                + failures
+                                                                + " times in a row and rests for "
+                                                                + (rest < 1000
+                                                                        ? rest + " ms"
+                                                                        : rest / 1000 + " s")),
+                                                is(true));
+                                        // While it rests, a page is not given to the program.
+                                        assertThat(
+                                                calls(List.of("fetch('/a')"), true).get(0),
+                                                is(equalTo(gap)));
+                                        sleep(rest + 100);
+                                        rest *= 2;
+                                    }
+                                }));
+        // The rest doubles with each failure, up to its longest.
+        assertThat(JsExtractor.rest(1), is(JsExtractor.PAUSE_MILLIS));
+        assertThat(JsExtractor.rest(JsExtractor.MAX_FAILURES), is(JsExtractor.PAUSE_MILLIS));
+        assertThat(
+                JsExtractor.rest(JsExtractor.MAX_FAILURES + 2), is(4 * JsExtractor.PAUSE_MILLIS));
+        assertThat(
+                JsExtractor.rest(JsExtractor.MAX_FAILURES + 4), is(JsExtractor.MAX_PAUSE_MILLIS));
+        assertThat(JsExtractor.rest(Integer.MAX_VALUE), is(JsExtractor.MAX_PAUSE_MILLIS));
+    }
+
+    @Test
+    void aReaderThatRestedReadsAgainOnceItWorks() {
+        withShortRests(
+                500,
+                () ->
+                        withReader(
+                                () -> {
+                                    long before = JsExtractor.timeoutMillis;
+                                    try {
+                                        JsExtractor.timeoutMillis = 1;
+                                        for (int i = 0; i < JsExtractor.MAX_FAILURES; i++) {
+                                            calls(List.of(SLOW_SCRIPT), true);
+                                        }
+                                    } finally {
+                                        JsExtractor.timeoutMillis = before;
+                                    }
+                                    String gap = calls(List.of("fetch('/a')"), true).get(0);
+                                    assertThat(gap, gap.contains("rests for 500 ms"), is(true));
+                                    sleep(600);
+                                    assertThat(
+                                            calls(List.of("fetch('/a')"), true),
+                                            contains("link|/a|js||", "long 0"));
+                                    // A page read starts the count again: one failure is one.
+                                    JsExtractor.timeoutMillis = 1;
+                                    try {
+                                        String failed = calls(List.of(SLOW_SCRIPT), true).get(0);
+                                        assertThat(
+                                                failed,
+                                                failed.contains("the reader of scripts failed (no"),
+                                                is(true));
+                                    } finally {
+                                        JsExtractor.timeoutMillis = before;
+                                    }
+                                }));
+    }
+
+    @Test
+    void aProgramInstalledWhileWireZapRunsIsFoundWithoutARestart(@TempDir Path dir)
+            throws Exception {
+        Path reader = Path.of(System.getProperty(JsExtractor.PROPERTY));
+        Path later = dir.resolve(reader.getFileName());
+        try {
+            withShortRests(
+                    500,
+                    () ->
+                            withProgram(
+                                    later.toString(),
+                                    checked(
+                                            () -> {
+                                                String gap =
+                                                        calls(List.of("fetch('/a')"), true).get(0);
+                                                assertThat(
+                                                        gap,
+                                                        gap.endsWith("is not installed"),
+                                                        is(true));
+                                                Files.copy(reader, later);
+                                                assertThat(
+                                                        later.toFile().setExecutable(true),
+                                                        is(true));
+                                                // Looked for again once the time is up.
+                                                assertThat(
+                                                        calls(List.of("fetch('/a')"), true).get(0),
+                                                        is(equalTo(gap)));
+                                                sleep(600);
+                                                assertThat(
+                                                        calls(List.of("fetch('/a')"), true),
+                                                        contains("link|/a|js||", "long 0"));
+                                            })));
+        } finally {
+            endCopiesIn(dir);
+        }
     }
 
     @Test
@@ -1463,7 +1607,7 @@ class CrawlPartsUnitTest {
     private static final String SLOW_SCRIPT = "fetch('/a');".repeat(40_000);
 
     @Test
-    void aReaderTurnedOffStopsTheCopiesThatWait() {
+    void aReaderThatRestsStopsTheCopiesThatWait() {
         withReader(
                 checked(
                         () -> {
@@ -1482,18 +1626,18 @@ class CrawlPartsUnitTest {
                                 }
                                 assertThat(
                                         last.get(0),
-                                        last.get(0).contains("failed 3 times in a row and is off"),
+                                        last.get(0).contains("failed 3 times in a row and rests"),
                                         is(true));
                             } finally {
                                 JsExtractor.timeoutMillis = before;
                             }
-                            // Off: the copies still waiting are stopped too.
+                            // Resting: the copies still waiting are stopped too.
                             assertThat(JsExtractor.copies(), is(0));
                         }));
     }
 
     @Test
-    void failuresTurnTheReaderOffOnlyInARow() {
+    void failuresRestTheReaderOnlyInARow() {
         withReader(
                 () -> {
                     long before = JsExtractor.timeoutMillis;
@@ -1504,7 +1648,7 @@ class CrawlPartsUnitTest {
                             for (int i = 1; i < JsExtractor.MAX_FAILURES; i++) {
                                 String gap = calls(List.of(SLOW_SCRIPT), true).get(0);
                                 assertThat(gap, gap.contains("no answer within 1 ms"), is(true));
-                                assertThat(gap, gap.contains("is off"), is(false));
+                                assertThat(gap, gap.contains("rests"), is(false));
                             }
                             JsExtractor.timeoutMillis = before;
                             assertThat(
@@ -1605,7 +1749,7 @@ class CrawlPartsUnitTest {
                                             failed,
                                             failed.contains("no answer within 200 ms"),
                                             is(true));
-                                    assertThat(failed, failed.contains("is off"), is(false));
+                                    assertThat(failed, failed.contains("rests"), is(false));
                                 }
                             }));
         } finally {

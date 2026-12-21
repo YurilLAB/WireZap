@@ -163,6 +163,18 @@ WireZap supports Linux and Windows. macOS is not supported. From the root of thi
 
 On Windows, run `gradlew.bat :zap:run` in Command Prompt or `.\gradlew.bat :zap:run` in PowerShell. The first build downloads dependencies, verifies the pinned add-on hashes and stages the desktop in `zap/build/run/`.
 
+**Rust is needed too.** The Adaptive Spider reads scripts with `wirezap-js-calls`, a program written in Rust that runs beside the Java desktop. Install [rustup](https://rustup.rs) before the first build; it installs the pinned toolchain (Rust 1.97.0, set in `rust/rust-toolchain.toml`) the first time Cargo runs. Then `:zap:run` and the tests build the program and tell WireZap where it is:
+
+| Situation | What happens |
+| --- | --- |
+| Cargo is installed | `:zap:run` builds `rust/target/debug/wirezap-js-calls` and starts the desktop with it. |
+| Cargo is missing | The build warns and still succeeds. The desktop runs without the reader of scripts: the Adaptive Spider's scan dialog says so before you start, and every page with scripts records the gap `scripts not read: wirezap-js-calls, the reader of scripts, is not installed`. The other spiders and the scanners do not use it. |
+| Started from an IDE | Build it with `cargo build -p wirezap-js-calls` in `rust/` and add `-Dwirezap.jsExtract=rust/target/debug/wirezap-js-calls` (`.exe` on Windows) to the JVM options. |
+| A package you build | `./gradlew :zap:distLinux -PbundleRust=true` puts the program in the archive's `tools` folder. Without the option the archive is named `Linux-no-rust` and has no reader. The release packages always carry it. |
+| The program fails | After three failures in a row it rests for a minute and is tried again; if it fails again, the rest doubles, up to 15 minutes. A program installed while WireZap runs is found within a minute. Each page it could not read records why. |
+
+[Building the Rust components](BUILDING.md#rust-components) · [The reader of scripts](docs/adaptive-spider.md#the-reader-of-scripts)
+
 Once the window opens, choose **Help > WireZap Walkthrough...** to practice on a sample session. To inspect your own traffic, open **Quick Start > Manual Explore**, enter your application’s URL, choose a browser and select **Launch Browser**. Select a request in **History** to see what the browser sent and what the server returned. [Desktop walkthrough](docs/desktop-walkthrough.md) · [ZAP getting started](https://www.zaproxy.org/getting-started/)
 
 ### Basic commands
@@ -172,6 +184,7 @@ Run these from the repository root. The offline tools use Python 3.12. To try th
 | What you want to do | Command |
 | --- | --- |
 | Prepare the desktop without opening a window | `./gradlew :zap:prepareRun` |
+| Build the reader of scripts on its own | `cd rust && cargo build -p wirezap-js-calls` |
 | List assessment inputs and output options | `python3 -m tools.wirezap --help` |
 | Write a team summary from the example record | `python3 -m tools.wirezap assessment.json > team-summary.json` |
 | Run the desktop build checks | `./gradlew check` |

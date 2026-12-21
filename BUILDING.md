@@ -72,7 +72,9 @@ cd ..
 ```
 
 The Java tests that crawl read scripts with `wirezap-js-calls extract`: every Gradle test task builds it first with
-`cargo build`, and without cargo those tests record that scripts were not read, and fail. To check the reader against
+`cargo build`, and without cargo those tests record that scripts were not read, and fail. `:zap:run` builds it the same
+way and starts the desktop with it; without cargo the desktop starts without the reader of scripts, and the Adaptive
+Spider's scan dialog says so. To check the reader against
 the Java reader it replaced, and time both, run the following from the repository root
 ([what it compares](rust/js-extract-check/README.md)).
 
