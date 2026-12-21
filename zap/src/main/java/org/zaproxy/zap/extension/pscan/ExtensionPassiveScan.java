@@ -4,6 +4,7 @@
  * ZAP is an HTTP/HTTPS proxy for assessing web application security.
  *
  * Copyright 2010 The ZAP Development Team
+ * Changes made for WireZap are copyright The WireZap Development Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,10 +20,13 @@
  */
 package org.zaproxy.zap.extension.pscan;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import org.apache.commons.configuration.Configuration;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.parosproxy.paros.Constant;
 import org.parosproxy.paros.control.Control.Mode;
 import org.parosproxy.paros.core.scanner.Plugin;
@@ -87,6 +91,11 @@ public class ExtensionPassiveScan extends ExtensionAdaptor implements SessionCha
                     return false;
                 }
             };
+
+    private static final Logger LOGGER = LogManager.getLogger(ExtensionPassiveScan.class);
+
+    /** How often {@link #stopAndWait(Duration)} looks whether rules are still running. */
+    static final long STOP_POLL_MILLIS = 20;
 
     private static final PassiveController NOOP_PASSIVE_CONTROLLER =
             new PassiveController() {
@@ -365,6 +374,41 @@ public class ExtensionPassiveScan extends ExtensionAdaptor implements SessionCha
     @Deprecated(forRemoval = true, since = "2.16.0")
     public void clearQueue() {
         controller.clearQueue();
+    }
+
+    /**
+     * Stops the passive scan before the extensions are destroyed: empties its queue, as {@link
+     * #clearQueue()} does, and waits at most {@code mostTime} for the rules still running to end,
+     * emptying the queue again for messages that arrive meanwhile. An extension's {@code destroy()}
+     * may close what a running rule still uses: the Params add-on closed its database while its
+     * rule wrote parameters to it, and the two threads deadlocked, so the shutdown never ended.
+     *
+     * <p><strong>Note:</strong> Not part of the public API.
+     *
+     * @param mostTime the longest to wait.
+     * @return {@code true} if no rule is running, {@code false} if rules were still running after
+     *     {@code mostTime}, the wait was interrupted or the passive scan could not be asked.
+     * @since 1.0.1
+     */
+    public boolean stopAndWait(Duration mostTime) {
+        long deadline = System.nanoTime() + mostTime.toNanos();
+        try {
+            controller.clearQueue();
+            while (controller.getRecordsToScan() > 0) {
+                if (System.nanoTime() - deadline >= 0) {
+                    return false;
+                }
+                Thread.sleep(STOP_POLL_MILLIS);
+                controller.clearQueue();
+            }
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (RuntimeException e) {
+            LOGGER.warn("Could not stop the passive scan: {}", e.getMessage(), e);
+            return false;
+        }
     }
 
     PassiveScanParam getPassiveScanParam() {

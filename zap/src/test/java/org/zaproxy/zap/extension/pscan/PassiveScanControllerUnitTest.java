@@ -4,6 +4,7 @@
  * ZAP is an HTTP/HTTPS proxy for assessing web application security.
  *
  * Copyright 2022 The ZAP Development Team
+ * Changes made for WireZap are copyright The WireZap Development Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -388,6 +389,92 @@ class PassiveScanControllerUnitTest extends TestUtils {
                 Thread.currentThread().interrupt();
                 throw new RuntimeException(e);
             }
+        }
+    }
+
+    @Test
+    void stopAndWaitEmptiesTheQueueAndWaitsForTheRulesStillRunning() {
+        // Given
+        Rule rule = new Rule(200);
+        ExtensionPassiveScan passiveScan = new ExtensionPassiveScan();
+        passiveScan.setPassiveController(rule);
+        long t0 = System.nanoTime();
+        // When
+        boolean stopped = passiveScan.stopAndWait(java.time.Duration.ofSeconds(10));
+        // Then
+        assertThat(stopped, is(equalTo(true)));
+        assertThat(rule.queued, is(equalTo(0)));
+        assertThat((System.nanoTime() - t0) / 1_000_000, is(greaterThanOrEqualTo(150L)));
+    }
+
+    @Test
+    void stopAndWaitGivesUpAfterTheLongestWait() {
+        // Given: a rule that never ends.
+        Rule rule = new Rule(Long.MAX_VALUE / 2_000_000);
+        ExtensionPassiveScan passiveScan = new ExtensionPassiveScan();
+        passiveScan.setPassiveController(rule);
+        long t0 = System.nanoTime();
+        // When
+        boolean stopped = passiveScan.stopAndWait(java.time.Duration.ofMillis(200));
+        // Then
+        long took = (System.nanoTime() - t0) / 1_000_000;
+        assertThat(stopped, is(equalTo(false)));
+        assertThat(took, is(greaterThanOrEqualTo(200L)));
+        assertThat(took < 5_000, is(equalTo(true)));
+    }
+
+    @Test
+    void stopAndWaitReturnsAtOnceWithoutAPassiveScanAddOn() {
+        // Given: no controller set, as when the pscan add-on is not installed.
+        ExtensionPassiveScan passiveScan = new ExtensionPassiveScan();
+        // When / Then
+        assertThat(passiveScan.stopAndWait(java.time.Duration.ofSeconds(10)), is(equalTo(true)));
+    }
+
+    @Test
+    void stopAndWaitIsFalseWhenThePassiveScanCannotBeAskedOrTheWaitIsInterrupted() {
+        // Given
+        ExtensionPassiveScan broken = new ExtensionPassiveScan();
+        broken.setPassiveController(
+                new PassiveController() {
+                    @Override
+                    public int getRecordsToScan() {
+                        throw new IllegalStateException("closed");
+                    }
+
+                    @Override
+                    public void clearQueue() {}
+                });
+        ExtensionPassiveScan running = new ExtensionPassiveScan();
+        running.setPassiveController(new Rule(10_000));
+        // When / Then
+        assertThat(broken.stopAndWait(java.time.Duration.ofSeconds(10)), is(equalTo(false)));
+        Thread.currentThread().interrupt();
+        try {
+            assertThat(running.stopAndWait(java.time.Duration.ofSeconds(10)), is(equalTo(false)));
+            assertThat(Thread.currentThread().isInterrupted(), is(equalTo(true)));
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    /** A passive scan with records queued and one rule running until a time. */
+    private static final class Rule implements PassiveController {
+        private final long endsAt;
+        volatile int queued = 5;
+
+        Rule(long millis) {
+            endsAt = System.nanoTime() + millis * 1_000_000;
+        }
+
+        @Override
+        public int getRecordsToScan() {
+            return queued + (System.nanoTime() - endsAt < 0 ? 1 : 0);
+        }
+
+        @Override
+        public void clearQueue() {
+            queued = 0;
         }
     }
 }

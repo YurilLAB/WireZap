@@ -108,6 +108,7 @@ package org.parosproxy.paros.extension;
 import java.awt.Component;
 import java.awt.EventQueue;
 import java.lang.reflect.InvocationTargetException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -153,6 +154,7 @@ import org.zaproxy.zap.extension.AddonFilesChangedListener;
 import org.zaproxy.zap.extension.api.API;
 import org.zaproxy.zap.extension.api.ApiImplementor;
 import org.zaproxy.zap.extension.httppanel.DisplayedMessageChangedListener;
+import org.zaproxy.zap.extension.pscan.ExtensionPassiveScan;
 import org.zaproxy.zap.model.ContextDataFactory;
 import org.zaproxy.zap.network.HttpSenderListener;
 import org.zaproxy.zap.view.ContextPanelFactory;
@@ -186,7 +188,20 @@ public class ExtensionLoader {
         extensionsMap.put(extension.getClass(), extension);
     }
 
+    /** The longest {@link #destroyAllExtension()} waits for passive scan rules still running. */
+    static final Duration PASSIVE_SCAN_STOP_TIME = Duration.ofSeconds(10);
+
+    /**
+     * Destroys all extensions, once the passive scan has stopped: a rule still running may use what
+     * an extension's {@code destroy()} closes (see {@link ExtensionPassiveScan#stopAndWait}).
+     */
     public void destroyAllExtension() {
+        ExtensionPassiveScan passiveScan = getExtension(ExtensionPassiveScan.class);
+        if (passiveScan != null && !passiveScan.stopAndWait(PASSIVE_SCAN_STOP_TIME)) {
+            LOGGER.warn(
+                    "Passive scan rules were still running after {} seconds; destroying the extensions anyway.",
+                    PASSIVE_SCAN_STOP_TIME.toSeconds());
+        }
         for (int i = 0; i < getExtensionCount(); i++) {
             try {
                 getExtension(i).destroy();

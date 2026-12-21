@@ -269,6 +269,54 @@ class ExtensionLoaderUnitTest {
         assertThat(new ExtensionHookMenu().getWireZapMenus(), org.hamcrest.Matchers.empty());
     }
 
+    @Test
+    void destroysNoExtensionWhilePassiveScanRulesAreStillRunning() {
+        // Given: a passive scan rule that runs on for 300 ms, and an extension listed before the
+        // passive scan whose destroy closes what such a rule uses, as the Params add-on closed its
+        // database while its rule wrote to it (the two threads deadlocked).
+        RunningRule rule = new RunningRule(300);
+        org.zaproxy.zap.extension.pscan.ExtensionPassiveScan passiveScan =
+                new org.zaproxy.zap.extension.pscan.ExtensionPassiveScan();
+        passiveScan.setPassiveController(rule);
+        List<Integer> runningAtDestroy = new java.util.ArrayList<>();
+        ExtensionAdaptor closing =
+                new ExtensionAdaptor("closing") {
+                    @Override
+                    public void destroy() {
+                        runningAtDestroy.add(rule.getRecordsToScan());
+                    }
+                };
+        extensionLoader.addExtension(closing);
+        extensionLoader.addExtension(passiveScan);
+        // When
+        extensionLoader.destroyAllExtension();
+        // Then: the queue was emptied and the rule had ended before any destroy.
+        assertThat(runningAtDestroy, contains(0));
+        assertThat(rule.cleared > 0, org.hamcrest.Matchers.is(true));
+    }
+
+    /** A passive scan with records queued and one rule running until a time. */
+    static final class RunningRule implements org.zaproxy.zap.extension.pscan.PassiveController {
+        private final long endsAt;
+        volatile int queued = 5;
+        volatile int cleared;
+
+        RunningRule(long millis) {
+            endsAt = System.nanoTime() + millis * 1_000_000;
+        }
+
+        @Override
+        public int getRecordsToScan() {
+            return queued + (System.nanoTime() - endsAt < 0 ? 1 : 0);
+        }
+
+        @Override
+        public void clearQueue() {
+            queued = 0;
+            cleared++;
+        }
+    }
+
     private static List<String> menuText(javax.swing.JMenu menu) {
         List<String> text = new java.util.ArrayList<>();
         for (java.awt.Component c : menu.getMenuComponents()) {

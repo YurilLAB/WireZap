@@ -206,6 +206,7 @@ changed: src/main/java/org/zaproxy/zap/extension/autoupdate/ManageAddOnsDialog.j
 changed: src/main/java/org/zaproxy/zap/extension/forceduser/ExtensionForcedUser.java
 changed: src/main/java/org/zaproxy/zap/extension/help/ExtensionHelp.java
 changed: src/main/java/org/zaproxy/zap/extension/history/HistoryFilterPlusDialog.java
+changed: src/main/java/org/zaproxy/zap/extension/pscan/ExtensionPassiveScan.java
 changed: src/main/java/org/zaproxy/zap/extension/uiutils/ExtensionUiUtils.java
 changed: src/main/java/org/zaproxy/zap/extension/users/ExtensionUserManagement.java
 changed: src/main/java/org/zaproxy/zap/model/SessionStructure.java
@@ -245,6 +246,7 @@ changed: src/test/java/org/zaproxy/zap/extension/api/CoreAPIUnitTest.java
 changed: src/test/java/org/zaproxy/zap/extension/ascan/PolicyManagerUnitTest.java
 changed: src/test/java/org/zaproxy/zap/extension/ascan/VariantFactoryUnitTest.java
 changed: src/test/java/org/zaproxy/zap/extension/forceduser/ExtensionForcedUserUnitTest.java
+changed: src/test/java/org/zaproxy/zap/extension/pscan/PassiveScanControllerUnitTest.java
 changed: src/test/java/org/zaproxy/zap/extension/users/ExtensionUserManagementUnitTest.java
 changed: src/test/java/org/zaproxy/zap/model/SessionStructureUnitTest.java
 changed: src/test/java/org/zaproxy/zap/users/UserUnitTest.java
