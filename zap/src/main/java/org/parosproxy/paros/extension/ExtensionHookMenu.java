@@ -555,6 +555,7 @@ public class ExtensionHookMenu {
      * an item in its usual menu; the WireZap menu item must then be a separate instance.
      *
      * @param menuItem the WireZap menu item
+     * @since 1.0.1
      */
     public void addWireZapMenuItem(ZapMenuItem menuItem) {
         if (wireZapMenuList == null) {
@@ -567,6 +568,7 @@ public class ExtensionHookMenu {
      * Adds a sub-menu to the WireZap menu, after the items the extension added before it.
      *
      * @param menu the sub-menu
+     * @since 1.0.1
      */
     public void addWireZapSubMenu(JMenu menu) {
         if (wireZapMenuList == null) {

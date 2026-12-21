@@ -209,6 +209,7 @@ public class MainMenuBar extends JMenuBar {
      * review, the walkthrough) in one place.
      *
      * @return the WireZap menu
+     * @since 1.0.1
      */
     public JMenu getMenuWireZap() {
         if (menuWireZap == null) {
