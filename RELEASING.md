@@ -99,3 +99,5 @@ Set `wirezapVersion` in [gradle.properties](gradle.properties) to the three-part
     ```
 
     GitHub attestations bind the artifacts to the repository, workflow and revision. The MSI does not include a Windows Authenticode certificate. If verification fails, keep the release in draft. Preserve published tags and assets and use a new patch version for corrections.
+
+11. After verifying the public files, update [Download WireZap](README.md#download-wirezap) and [Check your download](README.md#check-your-download) together on `main`. Copy the three SHA-256 values from the verified release's `SHA256SUMS`. Use versioned download links so each hash stays paired with the same file. Update the version, installation filenames and the attestation command's source commit. Run the README checks on each download and confirm they reject a different file with the same name. Keep the published tag on the tested build.

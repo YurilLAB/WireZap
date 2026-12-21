@@ -11,7 +11,17 @@
 
 WireZap extends ZAP with its own Adaptive Spider, crawl-coverage and assessment-evidence tools, selected bundled add-ons, a desktop walkthrough, and a report editor for redaction and PDF export. The Java core retains ZAP compatibility. The [Rust policy](docs/rust.md) requires Rust for new components, including test fixtures. Use WireZap only on applications you own or are authorized to assess.
 
-**[Download WireZap for Windows and Linux](https://github.com/YurilLAB/WireZap/releases/latest)** · [Installation and verification](#getting-started) · [Roadmap and validation](docs/roadmap-status.md)
+## Download WireZap
+
+**[Latest release · 1.0.0](https://github.com/YurilLAB/WireZap/releases/latest)** · [Check your download](#check-your-download) · [Installation](#install-wirezap) · [SHA256SUMS](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v1.0.0/SHA256SUMS)
+
+| Download for 1.0.0 | SHA-256 |
+| --- | --- |
+| [Windows x64 · MSI](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v1.0.0/WireZap_1.0.0_Windows_x64.msi) | `f5abf4be3d5a520546cac41948ea70f306a8dc401a5b1a8eec8fb2cf1d8bec8f` |
+| [Debian / Ubuntu · DEB](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v1.0.0/WireZap_1.0.0_Linux_amd64.deb) | `fc4734e396563e9f5a9c7684dd9c497d734f86f28b82641349895a8e3f968309` |
+| [Linux x86-64 · tar.gz](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v1.0.0/WireZap_1.0.0_Linux_x86_64.tar.gz) | `b52a2ef32b729055d461be8e781bd75017820ca28cf81abe3c81c7e616cec280` |
+
+The MSI and DEB include Java. The Linux archive requires Java 17 or 21. [Release notes](https://github.com/YurilLAB/WireZap/releases/tag/wirezap-v1.0.0) · [GitHub build attestations](https://github.com/YurilLAB/WireZap/attestations) · [Roadmap and validation](docs/roadmap-status.md)
 
 **Published benchmarks:** On 20 December 2026, WireZap found 711 of 777 vulnerable cases in four selected OWASP Benchmark Java categories, versus 547–548 for ZAP 2.17.1. In a separate 584-case simulated application benchmark, it detected 197–198 of 265 vulnerabilities and reported 18 false positives, compared with 163–164 and 30 for stock ZAP. These are project-run tests of specific revisions and configurations, not independent certification or results for the entire OWASP Benchmark. The methods, limitations and recorded results are available for review.
 
@@ -28,6 +38,8 @@ WireZap extends ZAP with its own Adaptive Spider, crawl-coverage and assessment-
   - [How it was measured](#how-it-was-measured)
   - [The application benchmark](#the-application-benchmark)
 - [Getting started](#getting-started)
+  - [Check your download](#check-your-download)
+  - [Install WireZap](#install-wirezap)
   - [Run the desktop](#run-the-desktop)
   - [Basic commands](#basic-commands)
 - [What WireZap changes](#what-wirezap-changes)
@@ -120,9 +132,45 @@ Crawling the same site, WireZap's Adaptive Spider, sending changes, reached 463 
 
 ## Getting started
 
+### Check your download
+
+Open a terminal in the folder where you saved the [1.0.0 download](#download-wirezap). Copy the command for your file and keep the original filename. It reads the file locally and compares its SHA-256 with the published value. **Only install if you see `OK`.** If the check fails, verify the filename and version, then download a fresh copy from the release page.
+
+**Windows x64 installer · PowerShell**
+
+```powershell
+& {
+    $file = 'WireZap_1.0.0_Windows_x64.msi'
+    $expected = 'f5abf4be3d5a520546cac41948ea70f306a8dc401a5b1a8eec8fb2cf1d8bec8f'
+    $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
+    if ($actual -ne $expected) { throw 'SHA-256 mismatch. Do not install this file.' }
+    "$file OK"
+}
+```
+
+**Debian or Ubuntu installer · Terminal**
+
+```sh
+printf '%s\n' 'fc4734e396563e9f5a9c7684dd9c497d734f86f28b82641349895a8e3f968309  WireZap_1.0.0_Linux_amd64.deb' | sha256sum --check --strict -
+```
+
+**Linux archive · Terminal**
+
+```sh
+printf '%s\n' 'b52a2ef32b729055d461be8e781bd75017820ca28cf81abe3c81c7e616cec280  WireZap_1.0.0_Linux_x86_64.tar.gz' | sha256sum --check --strict -
+```
+
+**Verify the build origin** (optional). A matching checksum confirms the file matches the bytes listed here. To check GitHub's signed record of which workflow and source commit produced the download, install the [GitHub CLI](https://cli.github.com/) and replace `FILE` below with the name of the MSI, DEB or archive.
+
+```sh
+gh attestation verify FILE --repo YurilLAB/WireZap --source-digest a407a94b66e3799bdea55080714cfe9da048596c --signer-workflow YurilLAB/WireZap/.github/workflows/ci.yml --deny-self-hosted-runners
+```
+
+The Windows MSI has no Authenticode signature. Windows may still show an unknown publisher warning.
+
 ### Install WireZap
 
-Choose a file from the [latest release](https://github.com/YurilLAB/WireZap/releases/latest). Both installers include a private Java runtime.
+After [checking the file](#check-your-download), install it for your platform.
 
 | Platform | Download | Launch |
 | --- | --- | --- |
@@ -131,8 +179,6 @@ Choose a file from the [latest release](https://github.com/YurilLAB/WireZap/rele
 | Other Linux x86-64 | Extract `_Linux_x86_64.tar.gz` and install Java 17 or 21. | Run `./zap.sh` from the extracted directory. |
 
 The Debian package is tested on Ubuntu 24.04. Use the archive if your system lacks the required libraries.
-
-Compare the SHA-256 digest from `Get-FileHash` in PowerShell or `sha256sum` on Linux against `SHA256SUMS`. To check the build origin, run `gh attestation verify FILE --repo YurilLAB/WireZap` with the name of your file. The Windows package uses GitHub attestations and has no Authenticode publisher signature.
 
 The desktop displays the WireZap release version. The API, add-ons and `-version` command use the compatible ZAP core version. See the [release guide](RELEASING.md) for the full verification procedure.
 
