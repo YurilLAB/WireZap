@@ -908,7 +908,7 @@ jobs:
       - name: Package the reproducible archive with its own Java runtime
         run: |
           sudo -n apt-get update
-          sudo -n apt-get install --yes --no-install-recommends fakeroot dpkg-dev xdg-utils xvfb xauth xdotool
+          sudo -n apt-get install --yes --no-install-recommends fakeroot dpkg-dev desktop-file-utils xvfb xauth xdotool
           mkdir "$RUNNER_TEMP/input"
           tar -xzf "$RUNNER_TEMP"/linux/ZAP_*_Linux.tar.gz -C "$RUNNER_TEMP/input" --strip-components=1
           bash .github/scripts/linux-deb.sh "$RUNNER_TEMP/input" "$RUNNER_TEMP/packages"
@@ -921,7 +921,11 @@ jobs:
           (cd "$app/lib/app" && sha256sum --check --quiet "$RUNNER_TEMP/files")
           test -x "$app/lib/app/tools/wirezap-js-calls"
           test -x "$app/lib/runtime/bin/java"
-          grep -F '/opt/wirezap/bin/WireZap' /usr/share/applications/wirezap-WireZap.desktop
+          menu=/usr/share/applications/wirezap-WireZap.desktop
+          dpkg-query -L wirezap | grep -Fx "$menu"
+          desktop-file-validate "$menu"
+          grep -Fx 'Exec=/opt/wirezap/bin/WireZap' "$menu"
+          test -f "$app/lib/WireZap.png"
           profile="$RUNNER_TEMP/WireZap profile"
           mkdir "$profile"
           jar=("$app"/lib/app/zap-*.jar)
@@ -937,7 +941,7 @@ jobs:
             /opt/wirezap/bin/WireZap -silent -dir "$RUNNER_TEMP/WireZap profile" -host 127.0.0.1 \
               -newsession "$RUNNER_TEMP/desktop-test" > "$RUNNER_TEMP/desktop.log" 2>&1 &
             pid=$!
-            trap "kill $pid 2>/dev/null || true" EXIT
+            trap "kill $pid 2>/dev/null || true; wait $pid || true" EXIT
             timeout 120 xdotool search --onlyvisible --sync --name "WireZap $VERSION" getwindowname |
               grep -F "WireZap $VERSION"
           '
