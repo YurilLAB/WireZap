@@ -1576,9 +1576,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_protocol_answers_each_script_in_order() {
-        let chars = JavaChars::approximate();
+    /// The character classes as JsExtractor sends them: these, with A-Z for a-z.
+    fn tables(chars: &JavaChars) -> Vec<u8> {
         let mut tables = Vec::new();
         tables.extend_from_slice(MAGIC);
         tables.extend_from_slice(&VERSION.to_le_bytes());
@@ -1600,7 +1599,13 @@ mod tests {
             tables.push(1);
             tables.push(c.to_ascii_uppercase());
         }
-        let mut input = tables;
+        tables
+    }
+
+    #[test]
+    fn the_protocol_answers_each_script_in_order() {
+        let chars = JavaChars::approximate();
+        let mut input = tables(&chars);
         input.extend_from_slice(&2_u32.to_le_bytes());
         for (script, kind) in [
             ("fetch('/a')", LATIN_1),
@@ -1636,5 +1641,174 @@ mod tests {
         let first = reading("fetch('/a')");
         let second = reading("x.open('post', '/b\u{e9}\u{2028}')");
         assert_eq!(&output[8..], [first, second].concat().as_slice());
+    }
+
+    /// A request as JsExtractor writes it: each chunk in Latin-1 when it can be, else UTF-16.
+    fn request(scripts: &[Vec<u16>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&u32::try_from(scripts.len()).unwrap_or(0).to_le_bytes());
+        for script in scripts {
+            out.extend_from_slice(&u32::try_from(script.len()).unwrap_or(0).to_le_bytes());
+            for chunk in script.chunks(CHUNK) {
+                if chunk.iter().all(|&u| u <= 0xff) {
+                    out.push(LATIN_1);
+                    out.extend(chunk.iter().map(|&u| u.to_le_bytes()[0]));
+                } else {
+                    out.push(UTF_16);
+                    out.extend(chunk.iter().flat_map(|u| u.to_le_bytes()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Pieces of scripts the reader looks for, and pieces that end or hide what it looks for.
+    const PIECES: &[&str] = &[
+        "fetch('/api/a')",
+        "$.ajax({url: '/b', type: 'POST'})",
+        "x.open('PUT', '/c')",
+        "location.href = '/next'",
+        "var p = '/static/app.js'",
+        "window.open(`/t/${id}`)",
+        "axios.get(\"https://h/v1/items?page=2\")",
+        "fetch('/f', {method: 'patch'})",
+        "fetch(",
+        "axios.get(",
+        "axios(",
+        "$.ajax({url: ",
+        "$.post(",
+        "$.get(",
+        ".open(",
+        "x.open('POST', ",
+        "new XMLHttpRequest()",
+        "location.href = ",
+        "location = ",
+        "window.open(",
+        "navigator.sendBeacon(",
+        "{method: 'put'}",
+        "{type: 'DELETE'}",
+        "{ method: m }",
+        ", {",
+        "}",
+        "url:",
+        "href:",
+        "'",
+        "\"",
+        "`",
+        "${id}",
+        "${",
+        "\\",
+        "\\'",
+        "/",
+        "//",
+        "/*",
+        "*/",
+        "/[a-z]+/g",
+        "\n",
+        "\r",
+        "\u{2028}",
+        "\u{2029}",
+        "\u{85}",
+        " ",
+        "\t",
+        ";",
+        ",",
+        "(",
+        ")",
+        "=",
+        "+",
+        "api",
+        "/api/v1/",
+        "/users/",
+        "?q=1",
+        "#top",
+        "./a",
+        "../b",
+        "http://h/",
+        "https://h/x.js",
+        "//h/",
+        "graphql",
+        "query { a }",
+        "sourceMappingURL=",
+        "//# sourceMappingURL=a.map",
+        "x",
+        "post",
+        "\u{e9}",
+        "\u{17f}",
+        "\u{4e2d}",
+        "\u{1f600}",
+        "\u{301}",
+        "if",
+        "return",
+        "typeof",
+        "=>",
+    ];
+
+    /// One script of random pieces, with now and then a unit of any value, a lone surrogate
+    /// among them, or a run long enough to make a literal too long to read.
+    fn random_script(state: &mut u64) -> Vec<u16> {
+        let mut next = || {
+            *state ^= *state << 13;
+            *state ^= *state >> 7;
+            *state ^= *state << 17;
+            *state
+        };
+        let mut script = Vec::new();
+        let pieces = next() % 80;
+        for _ in 0..pieces {
+            let roll = next();
+            match roll % 50 {
+                0 => script.push(u16::try_from(next() % 0x1_0000).unwrap_or(0)),
+                1 => script.push(0xd800 + u16::try_from(next() % 0x800).unwrap_or(0)),
+                2 => {
+                    let run = usize::try_from(next() % 5000).unwrap_or(0);
+                    script.extend(std::iter::repeat_n(u16::from(b'a'), run));
+                }
+                _ => {
+                    let piece = PIECES[usize::try_from(roll % 1009).unwrap_or(0) % PIECES.len()];
+                    script.extend(piece.encode_utf16());
+                }
+            }
+        }
+        script
+    }
+
+    /// What the fuzz target checks, on scripts made the same way on every run: and that each
+    /// reading is the same twice, and the same through the protocol, many scripts to a request.
+    #[test]
+    fn random_scripts_are_read_alike_each_time_and_through_the_protocol() -> io::Result<()> {
+        let mut input = tables(&JavaChars::approximate());
+        // The classes the program reads from those tables, to compare like with like.
+        let chars = JavaChars::read(&mut input.as_slice())?;
+        let mut state = 0x5eed_2026_1222_u64;
+        let mut expected = Vec::new();
+        let quotes = [u16::from(b'\''), u16::from(b'"'), u16::from(b'`')];
+        let mut found = 0_usize;
+        for page in 0..4000 {
+            let scripts: Vec<Vec<u16>> =
+                (0..=page % 5).map(|_| random_script(&mut state)).collect();
+            for script in &scripts {
+                let reading = extract(script, &chars);
+                assert_eq!(reading, extract(script, &chars));
+                for finding in &reading.findings {
+                    let (Finding::Link { reference, .. } | Finding::Note { reference, .. }) =
+                        finding;
+                    assert!(!reference.is_empty() && reference.len() <= MAX_LITERAL);
+                }
+                // A literal too long to read began at a quote.
+                let opened = script.iter().filter(|u| quotes.contains(u)).count();
+                assert!(usize::try_from(reading.long_literals).unwrap_or(usize::MAX) <= opened);
+                found += reading.findings.len();
+                assert!(write_reading(&mut expected, &reading).is_ok());
+            }
+            input.extend(request(&scripts));
+        }
+        // The pieces lead the reader to addresses: a test of nothing would find none.
+        assert!(found > 10_000, "{found}");
+        let mut output = Vec::new();
+        serve(&mut input.as_slice(), &mut output)?;
+        assert_eq!(&output[..4], MAGIC);
+        assert_eq!(&output[8..], expected.as_slice());
+        Ok(())
     }
 }

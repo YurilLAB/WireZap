@@ -86,11 +86,18 @@ exactly the Java reader's findings ([the comparison](benchmarks/js-reader-2026-1
   reader then finds what the Java reader found on the same JVM.
 - **Copies and limits.** One copy runs for each crawl thread that reads at the same time, up to 8. A request has 10
   seconds, and 1 more for each MiB sent; a copy that does not answer in time is killed and the next page starts a new
-  one. After three failures in a row the reader is off until WireZap restarts.
+  one. After three failures in a row the reader is off until WireZap restarts. Copies that ended while they waited,
+  because the system killed them or the computer slept, are passed over without counting as failures; a copy that
+  ends during a request is replaced once and the page is read again, keeping nothing of the ended copy's answer.
+  Copies still running when WireZap exits are stopped with it.
 - **Without the program.** The spider looks for it at the path in the system property `wirezap.jsExtract`, then in
-  the installation's `tools` folder, where the MSI, the DEB and the Linux archive carry it. Without it, or with the
-  reader off, scripts are not read, and every page whose scripts were not read records an `error` gap that says
-  why, such as `scripts not read: wirezap-js-calls, the reader of scripts, is not installed`.
+  the installation's `tools` folder, where the MSI, the DEB and the Linux archive carry it. Without it, the
+  Adaptive Spider's scan dialog says so before the crawl starts. Without it, or with the reader off, scripts are
+  not read, and every page whose scripts were not read records an `error` gap that says why, such as
+  `scripts not read: wirezap-js-calls, the reader of scripts, is not installed`. A package built without
+  `-PbundleRust=true` is named `Linux-no-rust` and has no reader. `./gradlew :zap:run` and the tests build the
+  program and set the property; a run from an IDE needs `-Dwirezap.jsExtract=rust/target/debug/wirezap-js-calls`
+  (with `.exe` on Windows) after `cargo build -p wirezap-js-calls` in `rust/`.
 
 ## What it sends
 

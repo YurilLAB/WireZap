@@ -58,7 +58,8 @@ The adapter holds no logic of its own beyond translating calls, so the Rust side
 - **Errors:** no `unwrap` or `expect` on input from outside the program; a library returns typed errors and a
   program reports them with a non-zero exit.
 - **Fuzzing:** a parser of outside input has a `cargo fuzz` target, as the Java and Python parsers have Jazzer and
-  Atheris targets.
+  Atheris targets, and a seeded test of generated input that `cargo test` runs on every push, since the fuzz targets
+  need a nightly toolchain and run only each night.
 - **Tests and evidence:** the same standard as the rest of WireZap: regression tests for bugs, measured results
   for performance claims, and a CI gate for any benchmark.
 
@@ -72,7 +73,7 @@ targets. [Build and test](../BUILDING.md#rust-components)
 | Component | What it does | Java side |
 |---|---|---|
 | [`js-calls`](../rust/js-calls/README.md) (20 December 2026) | Finds the requests a page's scripts build without running them: calls through wrappers, chunks loaded in loops, handlers that read data attributes. Since 21 December 2026 it is also the Adaptive Spider's reader of scripts, which replaced the Java `JsExtractor`: the endpoints where scripts use them and their path literals. | `JsCalls`, which starts `wirezap-js-calls serve` and speaks its line protocol; `JsExtractor`, which starts copies of `wirezap-js-calls extract` and speaks its binary protocol |
-| [`js-extract-check`](../rust/js-extract-check/README.md) | Checks the reader of scripts against the Java reader it replaced, call for call, and times both. Excluded from distributions. | The bridge in `CrawlPartsUnitTest` |
+| [`js-extract-check`](../rust/js-extract-check/README.md) | Checks the reader of scripts against the Java reader it replaced, call for call, times both and draws the timings as a chart. Excluded from distributions. | The bridge in `CrawlPartsUnitTest` |
 | [`js-calls-fixture`](../rust/js-calls-fixture/README.md) | Simulates child process failures and replies for adapter tests. Excluded from distributions. | `JsCallsUnitTest` |
 | [`report-benchmark`](../rust/report-benchmark/README.md) | Checks the exact sensitive text highlighted in synthetic desktop reports and measures review time on Java 17 and 21. Excluded from distributions. | `ReportSensitiveTextUnitTest` |
 | [`history-benchmark`](../rust/history-benchmark/README.md) | Checks the desktop History table's row order, lookups, tags and note filtering while timing edits. Excluded from distributions. | `HistoryTableUnitTest` |

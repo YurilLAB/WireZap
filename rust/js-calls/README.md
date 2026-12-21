@@ -134,6 +134,12 @@ cargo test
 cargo deny check
 ```
 
+`cargo test` also reads 20,000 scripts made from a fixed seed out of the pieces the reader of scripts looks for
+(calls, quotes, template parts, comments, Java's line terminators, letters outside ASCII, lone surrogates and
+literals too long to read). Each reading must keep every address the crawl can hold, be the same twice, and be the
+same through the program's protocol, a page of up to six scripts to a request. It runs on every push; the fuzz
+targets run each night.
+
 The fuzz targets need a nightly toolchain. `analyze` reads a script, optionally preceded by a line of summaries;
 `extract` reads one with the reader of scripts, with invalid UTF-8 turned into lone surrogates:
 

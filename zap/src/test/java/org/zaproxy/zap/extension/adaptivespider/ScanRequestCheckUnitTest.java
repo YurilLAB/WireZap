@@ -531,4 +531,25 @@ class ScanRequestCheckUnitTest {
                 Constant.messages.getString(AdaptiveSpiderDialog.FIELD_CHANGES_WARNING),
                 is(org.hamcrest.Matchers.not(containsString("<html>"))));
     }
+
+    @Test
+    void theDialogSaysBeforeTheCrawlWhenTheReaderOfScriptsIsMissing() {
+        String property = "wirezap.jsExtract";
+        String reader = System.getProperty(property);
+        // The tests are given the reader the build made.
+        assertThat(reader, is(org.hamcrest.Matchers.notNullValue()));
+        assertThat(AdaptiveSpiderDialog.noScriptReader(), is(nullValue()));
+        try {
+            System.setProperty(property, "no-such-program");
+            assertThat(
+                    AdaptiveSpiderDialog.noScriptReader(),
+                    is(Constant.messages.getString(AdaptiveSpiderDialog.FIELD_NO_SCRIPT_READER)));
+            assertThat(
+                    AdaptiveSpiderDialog.noScriptReader(),
+                    containsString("will miss the links that only scripts hold"));
+        } finally {
+            System.setProperty(property, reader);
+        }
+        assertThat(AdaptiveSpiderDialog.noScriptReader(), is(nullValue()));
+    }
 }

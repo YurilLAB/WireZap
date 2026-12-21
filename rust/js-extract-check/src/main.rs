@@ -2,14 +2,15 @@
 //! reader it replaced: the Java class `JsExtractor` of the last commit that had it, compiled from
 //! git. Both read the same scripts through the same bridge, a `main` in the test class
 //! `CrawlPartsUnitTest`, in two JVMs; every call either made to the crawl must be the same, in the
-//! same order. With `--timings` it also times both and measures what they allocate.
+//! same order. With `--timings` it also times both and measures what they allocate; with
+//! `--chart FILE` it times them and draws the timings as an SVG chart in `FILE` as well.
 //!
 //! Run from `rust/` after `./gradlew :zap:testClasses :zap:writeTestRuntimeClasspath` and
 //! `cargo build --locked`:
 //!
 //! ```text
 //! cargo run --locked -p wirezap-js-extract-check -- [--cases N] [--seed S] [--corpus DIR]...
-//!     [--timings] [--program PATH] [--baseline CLASSES]
+//!     [--timings] [--chart FILE] [--program PATH] [--baseline CLASSES]
 //! ```
 
 #![forbid(unsafe_code)]
@@ -450,6 +451,7 @@ struct Options {
     seed: u64,
     corpus: Vec<PathBuf>,
     timings: bool,
+    chart: Option<PathBuf>,
     program: Option<PathBuf>,
     baseline: Option<PathBuf>,
 }
@@ -460,6 +462,7 @@ fn options() -> Result<Options> {
         seed: 1,
         corpus: Vec::new(),
         timings: false,
+        chart: None,
         program: None,
         baseline: None,
     };
@@ -473,10 +476,14 @@ fn options() -> Result<Options> {
             Some("--program") => o.program = Some(value()?.into()),
             Some("--baseline") => o.baseline = Some(value()?.into()),
             Some("--timings") => o.timings = true,
+            Some("--chart") => {
+                o.chart = Some(value()?.into());
+                o.timings = true;
+            }
             _ => {
                 return Err(concat!(
                     "usage: wirezap-js-extract-check [--cases N] [--seed S] [--corpus DIR]... ",
-                    "[--timings] [--program PATH] [--baseline CLASSES]"
+                    "[--timings] [--chart FILE] [--program PATH] [--baseline CLASSES]"
                 )
                 .into());
             }
@@ -569,7 +576,8 @@ fn main() -> Result<()> {
         let start = |path: &[PathBuf], program: Option<&Path>| Bridge::start(path, program);
         let mut java = start(&old_path, None)?;
         let mut rust = start(&shared, Some(&program))?;
-        println!("Java {} against {}", java.version()?, program.display());
+        let version = java.version()?;
+        println!("Java {version} against {}", program.display());
         let mut files = Vec::new();
         for dir in &o.corpus {
             corpus(dir, &mut files)?;
@@ -579,13 +587,17 @@ fn main() -> Result<()> {
             .iter()
             .map(|f| fs::read(f).map(|b| String::from_utf8_lossy(&b).encode_utf16().collect()))
             .collect::<std::io::Result<_>>()?;
-        let same = compare(&mut java, &mut rust, &o, &files, &scripts)?;
+        let compared = compare(&mut java, &mut rust, &o, &files, &scripts)?;
         java.stop()?;
         rust.stop()?;
-        if same && o.timings {
-            timings(&old_path, &shared, &program, &files, &scripts)?;
+        if compared.same && o.timings {
+            let timed = timings(&old_path, &shared, &program, &files, &scripts)?;
+            if let Some(file) = &o.chart {
+                fs::write(file, chart(&version, &compared, &timed))?;
+                println!("\nChart written to {}", file.display());
+            }
         }
-        Ok(same)
+        Ok(compared.same)
     })();
     let _ = fs::remove_dir_all(&scratch);
     if outcome? {
@@ -595,6 +607,13 @@ fn main() -> Result<()> {
     }
 }
 
+/// What the comparison read, and whether every reading was the same.
+struct Compared {
+    same: bool,
+    cases: usize,
+    calls: usize,
+}
+
 /// Reads every case with both, and with the new reader in one request too.
 fn compare(
     java: &mut Bridge,
@@ -602,7 +621,7 @@ fn compare(
     o: &Options,
     files: &[PathBuf],
     scripts: &[Vec<u16>],
-) -> Result<bool> {
+) -> Result<Compared> {
     let mut rng = Rng(o.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let mut differences = 0;
     let mut calls = 0;
@@ -648,7 +667,11 @@ fn compare(
             format!("{differences} readings differ")
         }
     );
-    Ok(differences == 0)
+    Ok(Compared {
+        same: differences == 0,
+        cases: checked,
+        calls,
+    })
 }
 
 /// Large scripts for the timings when no corpus is given: generated cases joined to about 1 MiB.
@@ -702,13 +725,28 @@ fn peak_memory(pid: u32) -> Option<u64> {
     }
 }
 
+/// One reader's timings.
+struct Timed {
+    cold_ms: f64,
+    warm_ms: f64,
+    allocated_mb: f64,
+    small_us: f64,
+}
+
+/// What was timed, and each reader's timings: the Java reader's first.
+struct Timings {
+    what: String,
+    mib: f64,
+    readers: Vec<Timed>,
+}
+
 fn timings(
     old_path: &[PathBuf],
     shared: &[PathBuf],
     program: &Path,
     files: &[PathBuf],
     scripts: &[Vec<u16>],
-) -> Result<()> {
+) -> Result<Timings> {
     let generated;
     let (scripts, what) = if scripts.is_empty() {
         generated = bundles();
@@ -730,6 +768,7 @@ fn timings(
     );
     println!("|---|---:|---:|---:|---:|");
     let mut rows = Vec::new();
+    let mut readers = Vec::new();
     for (name, path, prog) in [
         ("Java (JsExtractor)", old_path, None),
         ("Rust (wirezap-js-calls extract)", shared, Some(program)),
@@ -782,6 +821,12 @@ fn timings(
             (chars * 2) as f64 / 1e6 / (warm as f64 / 1e9),
             allocated as f64 / 1e6
         );
+        readers.push(Timed {
+            cold_ms: ms(cold),
+            warm_ms: ms(warm),
+            allocated_mb: allocated as f64 / 1e6,
+            small_us: small as f64 / 1e3,
+        });
         rows.push((name, small, peak));
     }
     println!(
@@ -795,5 +840,214 @@ fn timings(
             peak.map_or_else(|| "none".to_owned(), |p| format!("{:.1}", p as f64 / 1e6))
         );
     }
-    Ok(())
+    Ok(Timings {
+        what,
+        mib: mib(chars * 2),
+        readers,
+    })
+}
+
+/// The colours and font of the charts in `docs/images`: Rust as WireZap's blue, Java grey.
+const RUST_COLOUR: &str = "#257de0";
+const JAVA_COLOUR: &str = "#8a8a8a";
+const INK: &str = "#191919";
+const MUTED: &str = "#666666";
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// A round step for an axis that reaches `max`: 1, 2, 2.5 or 5 times a power of ten, four to
+/// six steps in all.
+fn step(max: f64) -> f64 {
+    let rough = max.max(1e-9) / 5.0;
+    let power = 10f64.powf(rough.log10().floor());
+    [1.0, 2.0, 2.5, 5.0, 10.0]
+        .iter()
+        .map(|m| m * power)
+        .find(|s| *s >= rough)
+        .unwrap_or(10.0 * power)
+}
+
+/// A count with a comma between thousands, as the documentation writes them.
+fn count(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A tick of an axis whose steps are `step`: as many decimals as the step needs.
+fn tick_label(value: f64, step: f64) -> String {
+    if step.fract() == 0.0 {
+        format!("{value:.0}")
+    } else if (step * 10.0).fract() == 0.0 {
+        format!("{value:.1}")
+    } else {
+        format!("{value:.2}")
+    }
+}
+
+fn number(value: f64) -> String {
+    if value >= 100.0 {
+        format!("{value:.0}")
+    } else if value >= 10.0 {
+        format!("{value:.1}")
+    } else {
+        format!("{value:.2}")
+    }
+}
+
+/// One panel: its title, what it shows, and the Rust and Java values, drawn at `(x, y)`.
+fn panel(
+    svg: &mut String,
+    (x, y): (f64, f64),
+    (title, better): (&str, &str),
+    note: &str,
+    values: [f64; 2],
+) {
+    let plot = x + 64.0;
+    let width = 300.0;
+    let s = step(values[0].max(values[1]));
+    let top = (values[0].max(values[1]) / s).ceil().max(1.0) * s;
+    let scale = |v: f64| plot + width * v / top;
+    svg.push_str(&format!(
+        "<text x=\"{x}\" y=\"{y}\" font-size=\"14\" font-weight=\"600\" fill=\"{INK}\">{}</text>\n\
+         <text x=\"{x}\" y=\"{}\" font-size=\"12\" fill=\"{MUTED}\">{}</text>\n",
+        escape(&format!(
+            "{title}: {} {better}",
+            ratio(values[1], values[0])
+        )),
+        y + 18.0,
+        escape(note)
+    ));
+    let (axis_top, axis_bottom) = (y + 30.0, y + 92.0);
+    let mut tick = 0.0;
+    while tick <= top + s / 2.0 {
+        let tx = scale(tick);
+        let stroke = if tick == 0.0 { "#c2c2c2" } else { "#e7e7e7" };
+        svg.push_str(&format!(
+            "<line x1=\"{tx:.1}\" y1=\"{axis_top}\" x2=\"{tx:.1}\" y2=\"{axis_bottom}\" \
+             stroke=\"{stroke}\" stroke-width=\"1\"/>\n\
+             <text x=\"{tx:.1}\" y=\"{}\" font-size=\"11\" fill=\"{MUTED}\" \
+             text-anchor=\"middle\" style=\"font-variant-numeric: tabular-nums\">{}</text>\n",
+            axis_bottom + 16.0,
+            tick_label(tick, s)
+        ));
+        tick += s;
+    }
+    for (i, (name, colour, value)) in [
+        ("Rust", RUST_COLOUR, values[0]),
+        ("Java", JAVA_COLOUR, values[1]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bar_y = axis_top + 6.0 + 28.0 * i as f64;
+        let length = (scale(value) - plot).max(1.0);
+        svg.push_str(&format!(
+            "<text x=\"{x}\" y=\"{:.1}\" font-size=\"12\" fill=\"{INK}\">{name}</text>\n\
+             <path d=\"M{plot:.1},{bar_y:.1}h{:.1}a4,4 0 0 1 4,4v10.0a4,4 0 0 1 -4,4h-{:.1}z\" \
+             fill=\"{colour}\"><title>{name}: {}</title></path>\n\
+             <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"11\" fill=\"{INK}\" \
+             style=\"font-variant-numeric: tabular-nums\">{}</text>\n",
+            bar_y + 13.0,
+            (length - 4.0).max(0.0),
+            (length - 4.0).max(0.0),
+            number(value),
+            plot + length + 6.0,
+            bar_y + 13.0,
+            number(value)
+        ));
+    }
+}
+
+/// How many times `old` is `new`: "5.5 times", "38 times".
+fn ratio(old: f64, new: f64) -> String {
+    let r = old / new.max(1e-9);
+    if r >= 10.0 {
+        format!("{r:.0}\u{d7}")
+    } else {
+        format!("{r:.1}\u{d7}")
+    }
+}
+
+/// The timings as a chart in the style of the other charts of the documentation.
+fn chart(version: &str, compared: &Compared, timed: &Timings) -> String {
+    let (rust, java) = match timed.readers.as_slice() {
+        [java, rust] => (rust, java),
+        _ => return String::new(),
+    };
+    let title = "The Adaptive Spider\u{2019}s reader of scripts: Rust and the Java it replaced";
+    let subtitle = format!(
+        "Java {version}. {}, {:.1} MiB as UTF-16. Both gave the same {} calls to the crawl on {} cases.",
+        timed.what,
+        timed.mib,
+        count(compared.calls),
+        count(compared.cases)
+    );
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"920\" height=\"404\" \
+         viewBox=\"0 0 920 404\" font-family='system-ui, -apple-system, \"Segoe UI\", Roboto, \
+         sans-serif' role=\"img\" aria-labelledby=\"t d\">\n\
+         <title id=\"t\">{}</title>\n\
+         <desc id=\"d\">Warm pass: Rust {} ms, Java {} ms; first pass: Rust {} ms, Java {} ms; \
+         allocated in the JVM: Rust {} MB, Java {} MB; one small page: Rust {} µs, Java {} µs.</desc>\n\
+         <rect width=\"100%\" height=\"100%\" rx=\"8\" fill=\"#ffffff\"/>\n\
+         <text x=\"24\" y=\"40\" font-size=\"17\" font-weight=\"600\" fill=\"{INK}\">{}</text>\n\
+         <text x=\"24\" y=\"60\" font-size=\"12\" fill=\"{MUTED}\">{}</text>\n\
+         <rect x=\"24\" y=\"72\" width=\"10\" height=\"10\" rx=\"2\" fill=\"{RUST_COLOUR}\"/>\n\
+         <text x=\"40\" y=\"81\" font-size=\"12\" fill=\"{INK}\">Rust (wirezap-js-calls extract)</text>\n\
+         <rect x=\"240\" y=\"72\" width=\"10\" height=\"10\" rx=\"2\" fill=\"{JAVA_COLOUR}\"/>\n\
+         <text x=\"256\" y=\"81\" font-size=\"12\" fill=\"{INK}\">Java (JsExtractor, before)</text>\n",
+        escape(title),
+        number(rust.warm_ms),
+        number(java.warm_ms),
+        number(rust.cold_ms),
+        number(java.cold_ms),
+        number(rust.allocated_mb),
+        number(java.allocated_mb),
+        number(rust.small_us),
+        number(java.small_us),
+        escape(title),
+        escape(&subtitle)
+    );
+    panel(
+        &mut svg,
+        (24.0, 112.0),
+        ("Warm pass", "faster"),
+        "Milliseconds, best of 5, once the JVM has compiled the code. Lower is better.",
+        [rust.warm_ms, java.warm_ms],
+    );
+    panel(
+        &mut svg,
+        (476.0, 112.0),
+        ("First pass", "faster"),
+        "Milliseconds in a fresh JVM, as at the start of a crawl. Lower is better.",
+        [rust.cold_ms, java.cold_ms],
+    );
+    panel(
+        &mut svg,
+        (24.0, 262.0),
+        ("Garbage in ZAP\u{2019}s JVM", "less"),
+        "Megabytes allocated per pass, for the collector to free. Lower is better.",
+        [rust.allocated_mb, java.allocated_mb],
+    );
+    panel(
+        &mut svg,
+        (476.0, 262.0),
+        ("One small page", "faster"),
+        "Microseconds for 40 handlers and 2 scripts, median. Lower is better.",
+        [rust.small_us, java.small_us],
+    );
+    svg.push_str("</svg>\n");
+    svg
 }

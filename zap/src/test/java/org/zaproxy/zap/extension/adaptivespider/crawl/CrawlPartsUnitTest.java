@@ -35,6 +35,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.management.ManagementFactory;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -43,8 +46,11 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -1215,7 +1221,7 @@ class CrawlPartsUnitTest {
                         "link|/api/a|js||",
                         "long 1"));
         // The copy that read them waits for the next page.
-        assertThat(JsExtractor.running() > 0, is(true));
+        assertThat(JsExtractor.copies() > 0, is(true));
     }
 
     @Test
@@ -1257,19 +1263,141 @@ class CrawlPartsUnitTest {
         } finally {
             threads.shutdownNow();
         }
-        assertThat(JsExtractor.running() <= JsExtractor.MAX_READERS, is(true));
+        assertThat(JsExtractor.copies() <= JsExtractor.MAX_READERS, is(true));
+    }
+
+    /**
+     * The copies a test asks for: as many as can wait, and one more than the failures allowed. A
+     * method, not a field: the bridge loads this class with the Java reader, which has no copies.
+     */
+    private static int waiting() {
+        return Math.min(JsExtractor.MAX_READERS, JsExtractor.MAX_FAILURES + 1);
+    }
+
+    /**
+     * Reads on {@code n} threads until {@code n} copies run, then lets them all wait. A copy starts
+     * only when every other is busy, so no more than {@code n} start.
+     */
+    private static void startCopies(int n) throws Exception {
+        String script = "x".repeat(1 << 20) + ";fetch('/a')";
+        AtomicBoolean done = new AtomicBoolean();
+        ExecutorService threads = Executors.newFixedThreadPool(n);
+        List<Future<Object>> reads = new ArrayList<>();
+        try {
+            for (int i = 0; i < n; i++) {
+                reads.add(
+                        threads.submit(
+                                () -> {
+                                    while (!done.get()) {
+                                        assertThat(
+                                                calls(List.of(script), true),
+                                                contains("link|/a|js||", "long 0"));
+                                    }
+                                    return null;
+                                }));
+            }
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (JsExtractor.copies() < n) {
+                assertThat(System.nanoTime() < deadline, is(true));
+                Thread.sleep(2);
+            }
+        } finally {
+            done.set(true);
+            threads.shutdown();
+            assertThat(threads.awaitTermination(60, TimeUnit.SECONDS), is(true));
+        }
+        for (Future<Object> read : reads) {
+            read.get();
+        }
+        assertThat(JsExtractor.copies(), is(n));
+    }
+
+    /**
+     * Ends the copies of the fixture in {@code dir} this JVM started and waits until they have:
+     * Windows keeps a running program from being deleted with its folder.
+     */
+    private static void endCopiesIn(Path dir) throws Exception {
+        for (ProcessHandle copy : ProcessHandle.current().descendants().toList()) {
+            if (copy.info().command().orElse("").startsWith(dir.toString())) {
+                copy.destroyForcibly();
+                copy.onExit().get(30, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    private static void withReader(Runnable test) {
+        withProgram(System.getProperty(JsExtractor.PROPERTY), test);
+    }
+
+    private interface Check {
+        void run() throws Exception;
+    }
+
+    private static Runnable checked(Check check) {
+        return () -> {
+            try {
+                check.run();
+            } catch (RuntimeException | Error e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        };
     }
 
     @Test
-    void aCopyThatEndedWhileItWaitedIsReplaced() throws Exception {
-        assertThat(calls(List.of("fetch('/a')"), true), contains("link|/a|js||", "long 0"));
-        for (ProcessHandle child : ProcessHandle.current().children().toList()) {
-            if (child.info().command().orElse("").contains("wirezap-js-calls")) {
-                child.destroyForcibly();
-                child.onExit().get();
-            }
+    void copiesThatEndedWhileTheyWaitedArePassedOverAndNoneCountsAsAFailure() {
+        withReader(
+                checked(
+                        () -> {
+                            startCopies(waiting());
+                            List<ProcessHandle> waiting = JsExtractor.processes();
+                            assertThat(waiting.size(), is(waiting()));
+                            // Killed, as the system may kill them, or as a sleep may end them.
+                            for (ProcessHandle copy : waiting) {
+                                copy.destroyForcibly();
+                                copy.onExit().get();
+                            }
+                            // More pages than the failures that turn the reader off: each is read.
+                            for (int i = 0; i <= JsExtractor.MAX_FAILURES; i++) {
+                                assertThat(
+                                        calls(List.of("fetch('/b')"), true),
+                                        contains("link|/b|js||", "long 0"));
+                            }
+                            // The ended copies were let go, and one new copy read the pages.
+                            assertThat(JsExtractor.copies(), is(1));
+                        }));
+    }
+
+    /** A copy of the fixture under {@code name}, which picks how it reads scripts. */
+    private static String fixtureNamed(Path dir, String name) throws IOException {
+        Path fixture = Path.of(System.getProperty("wirezap.test.jsCallsFixture"));
+        String file = fixture.getFileName().toString();
+        Path copy = dir.resolve(file.endsWith(".exe") ? name + ".exe" : name);
+        Files.copy(fixture, copy);
+        assertThat(copy.toFile().setExecutable(true), is(true));
+        return copy.toString();
+    }
+
+    @Test
+    void aCopyThatEndsDuringARequestIsReplacedOnce(@TempDir Path dir) throws Exception {
+        // Each copy answers its first request with no finding, and ends halfway through its
+        // answer to the next: after a link to /partial for the first script.
+        List<String> page = List.of("fetch('/a')", "fetch('/b')");
+        try {
+            withProgram(
+                    fixtureNamed(dir, "reader-once"),
+                    () -> {
+                        assertThat(calls(page, true), contains("long 0"));
+                        // The waiting copy ends during this request: a new copy reads the page,
+                        // and what the ended copy gave before it ended is not kept.
+                        assertThat(calls(page, true), contains("long 0"));
+                        assertThat(calls(page, true), contains("long 0"));
+                        assertThat(JsExtractor.copies(), is(1));
+                    });
+        } finally {
+            endCopiesIn(dir);
         }
-        assertThat(calls(List.of("fetch('/b')"), true), contains("link|/b|js||", "long 0"));
     }
 
     @Test
@@ -1305,7 +1433,8 @@ class CrawlPartsUnitTest {
                     assertThat(last, last.contains("failed 3 times in a row and is off"), is(true));
                     // Off: no copy is started for the next page.
                     assertThat(calls(List.of("fetch('/b')"), true).get(0), is(equalTo(last)));
-                    assertThat(JsExtractor.running(), is(0));
+                    // None of the copies that failed is kept.
+                    assertThat(JsExtractor.copies(), is(0));
                 });
     }
 
@@ -1323,10 +1452,238 @@ class CrawlPartsUnitTest {
                         long millis = (System.nanoTime() - start) / 1_000_000;
                         assertThat(gap, gap.contains("no answer within 300 ms"), is(true));
                         assertThat(millis < 5_000, is(true));
-                        assertThat(JsExtractor.running(), is(0));
+                        assertThat(JsExtractor.copies(), is(0));
                     });
         } finally {
             JsExtractor.timeoutMillis = before;
+        }
+    }
+
+    /** A script of 40,000 calls: too much to read in a millisecond, and under 1 MiB to send. */
+    private static final String SLOW_SCRIPT = "fetch('/a');".repeat(40_000);
+
+    @Test
+    void aReaderTurnedOffStopsTheCopiesThatWait() {
+        withReader(
+                checked(
+                        () -> {
+                            startCopies(waiting());
+                            long before = JsExtractor.timeoutMillis;
+                            JsExtractor.timeoutMillis = 1;
+                            try {
+                                // Each failure ends the waiting copy it was given.
+                                List<String> last = List.of();
+                                for (int i = 0; i < JsExtractor.MAX_FAILURES; i++) {
+                                    last = calls(List.of(SLOW_SCRIPT), true);
+                                    assertThat(
+                                            last.get(0),
+                                            last.get(0).contains("no answer within 1 ms"),
+                                            is(true));
+                                }
+                                assertThat(
+                                        last.get(0),
+                                        last.get(0).contains("failed 3 times in a row and is off"),
+                                        is(true));
+                            } finally {
+                                JsExtractor.timeoutMillis = before;
+                            }
+                            // Off: the copies still waiting are stopped too.
+                            assertThat(JsExtractor.copies(), is(0));
+                        }));
+    }
+
+    @Test
+    void failuresTurnTheReaderOffOnlyInARow() {
+        withReader(
+                () -> {
+                    long before = JsExtractor.timeoutMillis;
+                    try {
+                        for (int round = 0; round < 3; round++) {
+                            // Two failures, then a page read: the count starts again.
+                            JsExtractor.timeoutMillis = 1;
+                            for (int i = 1; i < JsExtractor.MAX_FAILURES; i++) {
+                                String gap = calls(List.of(SLOW_SCRIPT), true).get(0);
+                                assertThat(gap, gap.contains("no answer within 1 ms"), is(true));
+                                assertThat(gap, gap.contains("is off"), is(false));
+                            }
+                            JsExtractor.timeoutMillis = before;
+                            assertThat(
+                                    calls(List.of("fetch('/a')"), true),
+                                    contains("link|/a|js||", "long 0"));
+                        }
+                    } finally {
+                        JsExtractor.timeoutMillis = before;
+                    }
+                });
+    }
+
+    @Test
+    void theInstallationOfTheReaderCanBeToldBeforeACrawl() {
+        assertThat(JsExtractor.installed(), is(true));
+        assertThat(Crawler.readsScripts(), is(true));
+        withProgram(
+                "no-such-program",
+                () -> {
+                    assertThat(JsExtractor.installed(), is(false));
+                    assertThat(Crawler.readsScripts(), is(false));
+                });
+    }
+
+    @Test
+    void answersOfAnySizeAreReadWhole() {
+        // More addresses than two bytes count, and an address of 2,000 characters.
+        StringBuilder script = new StringBuilder();
+        for (int i = 0; i < 70_000; i++) {
+            script.append("fetch('/p").append(i).append("');");
+        }
+        String longest = "/" + "q".repeat(1999);
+        script.append("fetch('").append(longest).append("');");
+        List<String> calls = calls(List.of(script.toString()), true);
+        assertThat(calls.size(), is(70_002));
+        assertThat(calls.get(0), is("link|/p0|js||"));
+        assertThat(calls.get(69_999), is("link|/p69999|js||"));
+        assertThat(calls.get(70_000), is("link|" + longest + "|js||"));
+        assertThat(calls.get(70_001), is("long 0"));
+    }
+
+    @Test
+    void aLargerRequestHasASecondMoreForEachMibSent() {
+        withReader(
+                () -> {
+                    assertThat(
+                            calls(List.of("fetch('/a')"), true),
+                            contains("link|/a|js||", "long 0"));
+                    long before = JsExtractor.timeoutMillis;
+                    JsExtractor.timeoutMillis = 1;
+                    try {
+                        // 2 MiB sent: 1 ms and two more seconds, enough to read it.
+                        String large = "x".repeat(1 << 20) + ";fetch('/large')";
+                        assertThat(
+                                calls(List.of(large), true),
+                                contains("link|/large|js||", "long 0"));
+                        // Under 1 MiB sent: 1 ms alone, too little for 40,000 calls.
+                        String gap = calls(List.of(SLOW_SCRIPT), true).get(0);
+                        assertThat(gap, gap.contains("no answer within 1 ms"), is(true));
+                    } finally {
+                        JsExtractor.timeoutMillis = before;
+                    }
+                });
+    }
+
+    @Test
+    void resettingStopsEveryCopyAndForgetsTheFailures(@TempDir Path dir) throws Exception {
+        long before = JsExtractor.timeoutMillis;
+        ExecutorService reader = Executors.newSingleThreadExecutor();
+        try {
+            withProgram(
+                    fixtureNamed(dir, "reader-stuck"),
+                    checked(
+                            () -> {
+                                // A copy busy with a script for longer than the test runs.
+                                JsExtractor.timeoutMillis = 60_000;
+                                Future<List<String>> busy =
+                                        reader.submit(() -> calls(List.of("fetch('/a')"), true));
+                                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                                while (JsExtractor.copies() == 0) {
+                                    assertThat(System.nanoTime() < deadline, is(true));
+                                    Thread.sleep(2);
+                                }
+                                JsExtractor.reset();
+                                // Stopped: its request fails now, not at its time limit.
+                                String gap = busy.get(30, TimeUnit.SECONDS).get(0);
+                                assertThat(gap, gap.startsWith("gap|error|"), is(true));
+                                assertThat(JsExtractor.copies(), is(0));
+                                // Two failures, a reset, and one more: the reader stays on.
+                                JsExtractor.reset();
+                                JsExtractor.timeoutMillis = 200;
+                                for (int i = 0; i < JsExtractor.MAX_FAILURES; i++) {
+                                    if (i == JsExtractor.MAX_FAILURES - 1) {
+                                        JsExtractor.reset();
+                                    }
+                                    String failed = calls(List.of("fetch('/a')"), true).get(0);
+                                    assertThat(
+                                            failed,
+                                            failed.contains("no answer within 200 ms"),
+                                            is(true));
+                                    assertThat(failed, failed.contains("is off"), is(false));
+                                }
+                            }));
+        } finally {
+            JsExtractor.timeoutMillis = before;
+            reader.shutdownNow();
+            endCopiesIn(dir);
+        }
+    }
+
+    @Test
+    void copiesStillRunningWhenZapExitsAreStopped(@TempDir Path dir) throws Exception {
+        // In this JVM: a copy started, so the stop is registered for when the JVM exits.
+        withReader(
+                () -> {
+                    assertThat(
+                            Runtime.getRuntime().removeShutdownHook(JsExtractor.STOP_AT_EXIT),
+                            is(false));
+                    assertThat(
+                            calls(List.of("fetch('/a')"), true),
+                            contains("link|/a|js||", "long 0"));
+                    assertThat(
+                            Runtime.getRuntime().removeShutdownHook(JsExtractor.STOP_AT_EXIT),
+                            is(true));
+                    Runtime.getRuntime().addShutdownHook(JsExtractor.STOP_AT_EXIT);
+                });
+        // In a JVM that exits while its copy is busy with a script and reads no more input.
+        Path args = dir.resolve("java.args");
+        Files.writeString(
+                args,
+                "-cp \""
+                        + System.getProperty("java.class.path").replace('\\', '/')
+                        + "\"\n-D"
+                        + JsExtractor.PROPERTY
+                        + "=\""
+                        + fixtureNamed(dir, "reader-stuck").replace('\\', '/')
+                        + "\"\n",
+                StandardCharsets.UTF_8);
+        Process jvm =
+                new ProcessBuilder(
+                                ProcessHandle.current().info().command().orElseThrow(),
+                                "@" + args,
+                                CrawlPartsUnitTest.class.getName())
+                        .redirectError(ProcessBuilder.Redirect.DISCARD)
+                        .start();
+        ProcessHandle copy = null;
+        try {
+            var in = new DataInputStream(jvm.getInputStream());
+            OutputStream out = jvm.getOutputStream();
+            out.write(4);
+            out.flush();
+            assertThat(readInt(in), is(1));
+            out.write(2);
+            out.flush();
+            // Its processes: the copy, and on Windows the console host of the JVM.
+            List<ProcessHandle> copies = new ArrayList<>();
+            for (int i = readInt(in); i > 0; i--) {
+                ProcessHandle.of(readInt(in))
+                        .filter(p -> p.info().command().orElse("").contains("reader-stuck"))
+                        .ifPresent(copies::add);
+            }
+            assertThat(copies.size(), is(1));
+            copy = copies.get(0);
+            out.write(0);
+            out.flush();
+            assertThat(jvm.waitFor(30, TimeUnit.SECONDS), is(true));
+            // Unstopped, the copy would run for a minute more.
+            copy.onExit().get(10, TimeUnit.SECONDS);
+            assertThat(copy.isAlive(), is(false));
+        } finally {
+            List<ProcessHandle> left = new ArrayList<>(jvm.descendants().toList());
+            if (copy != null) {
+                left.add(copy);
+            }
+            jvm.destroyForcibly();
+            for (ProcessHandle p : left) {
+                p.destroyForcibly();
+                p.onExit().get(30, TimeUnit.SECONDS);
+            }
         }
     }
 
@@ -1381,8 +1738,9 @@ class CrawlPartsUnitTest {
      * the scripts in one call, a count and the scripts; the answer is the nanoseconds the reading
      * took, the bytes this thread allocated, the long literals and every call made to the sink,
      * each as a count and its texts. A byte 2 asks for the processes this JVM started, a byte 3 for
-     * its version, and a byte 0 ends. Numbers are little-endian; texts are a length and UTF-16
-     * units.
+     * its version, a byte 4 starts reading a script on a thread that does not keep the JVM running
+     * and answers the copies kept once one is, and a byte 0 ends. Numbers are little-endian; texts
+     * are a length and UTF-16 units.
      */
     public static void main(String[] args) throws IOException {
         var in = new DataInputStream(new BufferedInputStream(System.in, 1 << 16));
@@ -1402,6 +1760,30 @@ class CrawlPartsUnitTest {
             }
             if (op == 3) {
                 writeText(out, Runtime.version().toString());
+                out.flush();
+                continue;
+            }
+            if (op == 4) {
+                Thread reading =
+                        new Thread(
+                                () ->
+                                        JsExtractor.extract(
+                                                SCRIPT_BASE,
+                                                "fetch('/a')",
+                                                recording(new ArrayList<>())),
+                                "reading");
+                reading.setDaemon(true);
+                reading.start();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                while (JsExtractor.copies() == 0 && System.nanoTime() < deadline) {
+                    try {
+                        Thread.sleep(2);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                writeInt(out, JsExtractor.copies());
                 out.flush();
                 continue;
             }

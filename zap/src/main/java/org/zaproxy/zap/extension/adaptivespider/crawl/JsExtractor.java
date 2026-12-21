@@ -59,8 +59,10 @@ import org.apache.logging.log4j.Logger;
  * <p>The program is looked for at the path in the system property {@value #PROPERTY}, then in the
  * {@code tools} folder of the installation. Up to {@link #MAX_READERS} copies run, one for each
  * crawl thread that reads at the same time. A copy that does not answer within its time limit is
- * killed. Without the program, or after it failed {@value #MAX_FAILURES} times in a row, scripts
- * are not read, and each page whose scripts were not read records a gap that says why.
+ * killed; copies that ended while they waited are passed over, and none of them counts as a
+ * failure. Without the program, or after it failed {@value #MAX_FAILURES} times in a row, scripts
+ * are not read, and each page whose scripts were not read records a gap that says why. Copies that
+ * still run when ZAP exits are stopped.
  */
 final class JsExtractor {
 
@@ -107,6 +109,13 @@ final class JsExtractor {
     private static volatile File program;
     private static volatile boolean located;
     private static boolean hooked;
+
+    /**
+     * Stops the copies when ZAP exits, registered when the first copy starts: a copy busy with a
+     * script does not see its input end, and would run on without ZAP.
+     */
+    static final Thread STOP_AT_EXIT =
+            new Thread(JsExtractor::stopAll, "ZAP-AdaptiveSpider-JsExtract-stop");
 
     private JsExtractor() {}
 
@@ -167,13 +176,14 @@ final class JsExtractor {
 
     private static int read(List<String> scripts, List<Finding> findings) throws Unread {
         File exe = program();
-        for (int attempt = 0; ; attempt++) {
+        boolean replace = true;
+        while (true) {
             String why = off;
             if (why != null) {
                 throw new Unread(why);
             }
             SLOTS.acquireUninterruptibly();
-            Reader r = IDLE.pollFirst();
+            Reader r = idle();
             boolean idle = r != null;
             boolean keep = false;
             try {
@@ -186,8 +196,9 @@ final class JsExtractor {
                 keep = true;
                 return longLiterals;
             } catch (IOException e) {
-                if (idle && attempt == 0 && !r.timedOut) {
-                    // A copy that ended while it waited is replaced once.
+                if (idle && replace && !r.timedOut) {
+                    // A copy that ended just as it was given the request is replaced once.
+                    replace = false;
                     continue;
                 }
                 throw failed(e);
@@ -202,6 +213,26 @@ final class JsExtractor {
                 SLOTS.release();
             }
         }
+    }
+
+    /**
+     * The next waiting copy that still runs, or {@code null}. Copies that ended while they waited
+     * (killed by the system, or after the computer slept) are stopped and passed over: none of them
+     * counts as a failure, so a page is not left unread for them.
+     */
+    private static Reader idle() {
+        for (Reader r = IDLE.pollFirst(); r != null; r = IDLE.pollFirst()) {
+            if (r.process.isAlive()) {
+                return r;
+            }
+            r.stop();
+        }
+        return null;
+    }
+
+    /** Whether the program is installed, for a crawl to say before it starts. */
+    static boolean installed() {
+        return JsCalls.locate(PROPERTY) != null;
     }
 
     private static File program() throws Unread {
@@ -251,11 +282,22 @@ final class JsExtractor {
         }
     }
 
-    /** Stops every copy and looks for the program again: for tests. */
+    /** Stops every copy, waiting or busy: a busy one's request fails at once. */
+    private static void stopAll() {
+        RUNNING.forEach(Reader::stop);
+    }
+
+    /**
+     * Stops every copy, forgets the failures and looks for the program again, as when ZAP starts:
+     * for tests. The stop at exit is registered again with the next copy.
+     */
     static void reset() {
         synchronized (JsExtractor.class) {
-            stopIdle();
-            RUNNING.forEach(Reader::stop);
+            stopAll();
+            if (hooked) {
+                Runtime.getRuntime().removeShutdownHook(STOP_AT_EXIT);
+                hooked = false;
+            }
             FAILURES.set(0);
             off = null;
             program = null;
@@ -263,18 +305,19 @@ final class JsExtractor {
         }
     }
 
-    /** The copies of the program that run, idle or busy: for tests. */
-    static int running() {
-        return (int) RUNNING.stream().filter(r -> r.process.isAlive()).count();
+    /** The copies of the program kept, waiting or busy, until each is stopped: for tests. */
+    static int copies() {
+        return RUNNING.size();
+    }
+
+    /** The processes of the copies kept: for tests. */
+    static List<ProcessHandle> processes() {
+        return RUNNING.stream().map(r -> r.process.toHandle()).toList();
     }
 
     private static synchronized void hook() {
         if (!hooked) {
-            Runtime.getRuntime()
-                    .addShutdownHook(
-                            new Thread(
-                                    () -> RUNNING.forEach(Reader::stop),
-                                    "ZAP-AdaptiveSpider-JsExtract-stop"));
+            Runtime.getRuntime().addShutdownHook(STOP_AT_EXIT);
             hooked = true;
         }
     }
@@ -472,6 +515,7 @@ final class JsExtractor {
 
         void stop() {
             RUNNING.remove(this);
+            IDLE.remove(this);
             process.destroyForcibly();
         }
     }

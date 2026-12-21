@@ -59,14 +59,24 @@ jobs:
         run: cargo run --locked --quiet -p wirezap-report-benchmark -- --timings
       - name: Check the reader of scripts in Rust against the Java reader it replaced
         # Both read 20,000 generated pages in JVMs of their own and must make the same calls to
-        # the crawl, in order. The Java reader is compiled from the last commit that had it.
+        # the crawl, in order. The Java reader is compiled from the last commit that had it. The
+        # timings are drawn as the chart in docs/images/js-reader.
         timeout-minutes: 20
+        env:
+          JAVA: ${{ matrix.java }}
         run: |
           git fetch --no-tags --depth=1 origin 856994892d6fdf3be50bb43b7487f8a3f6b3907c
           .github/scripts/gradle-retry.sh :zap:writeTestRuntimeClasspath
           cd rust
           cargo build --release --locked -p wirezap-js-calls
-          cargo run --locked --quiet -p wirezap-js-extract-check -- --cases 20000 --timings
+          cargo run --locked --quiet -p wirezap-js-extract-check -- --cases 20000 \
+            --chart "$RUNNER_TEMP/js-reader-java$JAVA.svg"
+      - name: Upload the chart of the reader of scripts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: js-reader-chart-java${{ matrix.java }}
+          path: ${{ runner.temp }}/js-reader-java${{ matrix.java }}.svg
+          if-no-files-found: error
       - name: Verify History table edits and collect timings
         timeout-minutes: 4
         run: .github/scripts/gradle-retry.sh :zap:benchmarkHistory

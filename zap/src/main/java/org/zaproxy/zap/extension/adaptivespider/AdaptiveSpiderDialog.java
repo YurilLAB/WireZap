@@ -31,6 +31,7 @@ import org.parosproxy.paros.model.Model;
 import org.parosproxy.paros.view.View;
 import org.zaproxy.zap.extension.adaptivespider.crawl.ActionPolicy;
 import org.zaproxy.zap.extension.adaptivespider.crawl.Canonicalizer;
+import org.zaproxy.zap.extension.adaptivespider.crawl.Crawler;
 import org.zaproxy.zap.extension.users.ExtensionUserManagement;
 import org.zaproxy.zap.model.Context;
 import org.zaproxy.zap.users.User;
@@ -56,6 +57,7 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
     static final String FIELD_ALLOWLIST = "adaptiveSpider.dialog.allowlist";
     static final String FIELD_BROWSER = "adaptiveSpider.dialog.browser";
     static final String FIELD_FROM_SESSION = "adaptiveSpider.dialog.fromSession";
+    static final String FIELD_NO_SCRIPT_READER = "adaptiveSpider.dialog.noScriptReader";
 
     /** The width the read-only warning wraps at, in pixels before display scaling. */
     private static final int WARNING_WIDTH = 520;
@@ -72,6 +74,11 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
         this.noContext = Constant.messages.getString("adaptiveSpider.dialog.context.none");
         AdaptiveSpiderParam p = extension.getParam();
         addTextField(FIELD_URL, url == null ? "" : url);
+        String noReader = noScriptReader();
+        if (noReader != null) {
+            addReadOnlyField(FIELD_NO_SCRIPT_READER, noReader, true);
+            wrap(getField(FIELD_NO_SCRIPT_READER), noReader);
+        }
         // "None" is a real choice: once a context is picked the combo box of the standard dialog
         // could not go back, and a context without the start URL crawls nothing.
         List<String> choices = new ArrayList<>();
@@ -96,6 +103,14 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
         addFieldListener(FIELD_CONTEXT, e -> updateUsersHint());
         updateUsersHint();
         pack();
+    }
+
+    /**
+     * The warning shown when the reader of scripts is not installed, or {@code null} when it is:
+     * without it the crawl reads no script, and the user should know before it starts.
+     */
+    static String noScriptReader() {
+        return Crawler.readsScripts() ? null : Constant.messages.getString(FIELD_NO_SCRIPT_READER);
     }
 
     /**

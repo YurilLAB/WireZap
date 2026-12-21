@@ -16,7 +16,8 @@ cargo run --locked --quiet -p wirezap-js-extract-check -- --cases 20000
 ```
 
 On Windows use `./gradlew.bat`. The program uses `JAVA_HOME` when set, otherwise `java` and
-`javac` on the path. Java CI runs it on Java 17 and 21 with `--timings`.
+`javac` on the path. Java CI runs it on Java 17 and 21 with `--chart` and keeps each chart as
+an artifact, `js-reader-chart-java17` and `js-reader-chart-java21`.
 
 | Option | What it does |
 |---|---|
@@ -24,6 +25,7 @@ On Windows use `./gradlew.bat`. The program uses `JAVA_HOME` when set, otherwise
 | `--seed S` | The generator's seed (default 1). |
 | `--corpus DIR` | Also compares every `.js`, `.mjs` and `.cjs` file under the folder; repeatable. |
 | `--timings` | Then times both readers on the corpus, or on 8 generated scripts of 1 MiB without one. |
+| `--chart FILE` | Times them as `--timings` does and draws the timings in `FILE`, an SVG chart in the style of the documentation's charts. |
 | `--program PATH` | The reader to run. The default is `rust/target/release` with `--timings` when built, else `rust/target/debug`. |
 | `--baseline DIR` | Compiled classes of the Java reader, instead of compiling it from git. |
 

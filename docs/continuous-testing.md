@@ -1,6 +1,6 @@
 # Fuzzing, mutation and concurrency testing
 
-WireZap's unit tests show that the code does what its authors expected. Four further kinds of
+WireZap's unit tests show that the code does what its authors expected. Five further kinds of
 testing look for what they did not expect. They focus on the fork's own code, not the inherited
 ZAP codebase:
 
@@ -8,6 +8,7 @@ ZAP codebase:
 | --- | --- | --- |
 | [Jazzer](https://github.com/CodeIntelligenceTesting/jazzer) | Coverage-guided fuzzing of the Java code that reads untrusted input | Every push: every saved input is replayed, then each target is fuzzed for 45 seconds. Every night: each target is fuzzed for 10 minutes, starting from the previous night's corpus. |
 | [Atheris](https://github.com/google/atheris) | Coverage-guided fuzzing of the Python tools in `tools/wirezap` | Every push: 3,000 inputs for each target. Every night: 10 minutes for each target, with a saved corpus. |
+| [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) | Coverage-guided fuzzing of the Rust programs that read untrusted input: `wirezap-js-calls`, which finds the requests scripts build and reads scripts for the Adaptive Spider | Every push: `cargo test` reads 20,000 scripts generated from a fixed seed, with the fuzz target's checks and more. Every night: 10 minutes for each target, starting from the previous night's corpus. |
 | [PIT](https://pitest.org) | Mutation testing: whether the tests notice when the code's behaviour changes | Every night, one job for each area of the fork's code. |
 | [jcstress](https://github.com/openjdk/jcstress) and stress tests | Concurrency: races, lost updates, deadlocks, and stops and shutdowns that race running work | Every push: the stress tests once and jcstress in `quick` mode. Every night: the stress tests 20 times over and jcstress in `default` mode. |
 

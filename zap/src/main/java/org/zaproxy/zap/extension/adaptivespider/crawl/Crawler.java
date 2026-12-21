@@ -97,6 +97,17 @@ public final class Crawler {
         }
     }
 
+    /**
+     * Whether the reader of scripts ({@code wirezap-js-calls}) is installed. Without it a crawl
+     * reads no script, and misses the links that only scripts hold.
+     *
+     * @return {@code true} if the program is found.
+     * @since 1.0.2
+     */
+    public static boolean readsScripts() {
+        return JsExtractor.installed();
+    }
+
     static final String STAT_REQUESTS = "requests";
     static final String STAT_STATES = "states";
     static final String STAT_GAPS = "gaps";
