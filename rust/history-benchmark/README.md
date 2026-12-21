@@ -29,9 +29,11 @@ The default, `WIREZAP_HISTORY_MODE=isolated`, starts a separate Java process
 per workload with normal background compilation. To reproduce all workloads
 in one JVM, use `WIREZAP_HISTORY_MODE=shared`. To run them in one JVM with
 synchronous compilation (`-Xbatch`), use `WIREZAP_HISTORY_MODE=batch`.
-The second and third modes help distinguish the time a method takes from
-the effect of running it while the JVM is still compiling earlier operations.
-All modes verify the same results.
+To measure both the first pass and continued use, set `WIREZAP_HISTORY_MODE=sustained`.
+This runs six complete passes in the same JVM with normal background compilation.
+CSV rows 1–7 after the header are the original shared test, rows 8–14 are the
+second pass, and so on. All six passes retain the same warm-ups, measurements
+and checks, including the first pass while Java is compiling earlier operations.
 
 ## Compare an earlier build
 

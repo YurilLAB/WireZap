@@ -212,11 +212,10 @@ fn main() -> Result<()> {
         || "java".into(),
         |home| PathBuf::from(home).join("bin/java"),
     );
-    let jobs = workloads(&ids());
+    let mut jobs = workloads(&ids());
     let mut command = Command::new(java);
     command.arg("-Djava.awt.headless=true");
-    // The default keeps the JIT activity of one workload out of the next. The two
-    // shared-JVM modes allow measuring that effect on the same inputs and outputs.
+    // Keep the original seven blocks intact, including the first pass in sustained mode.
     let group_size = match env::var("WIREZAP_HISTORY_MODE").as_deref() {
         Err(env::VarError::NotPresent) | Ok("isolated") => 1,
         Ok("batch") => {
@@ -224,7 +223,15 @@ fn main() -> Result<()> {
             jobs.len()
         }
         Ok("shared") => jobs.len(),
-        _ => return Err("WIREZAP_HISTORY_MODE must be isolated, batch or shared".into()),
+        Ok("sustained") => {
+            for _ in 1..6 {
+                jobs.extend(workloads(&ids()));
+            }
+            jobs.len()
+        }
+        _ => {
+            return Err("WIREZAP_HISTORY_MODE must be isolated, batch, shared or sustained".into());
+        }
     };
     command
         .args(["-Xms256m", "-Xmx512m", "-cp"])
