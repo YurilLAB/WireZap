@@ -6,6 +6,19 @@ plugins {
     `java-library`
 }
 
+val fixtureExe = if (System.getProperty("os.name").startsWith("Windows")) ".exe" else ""
+val fixture = rootProject.file("rust/target/debug/wirezap-js-calls-fixture$fixtureExe")
+val buildJsCallsFixture by tasks.registering(Exec::class) {
+    workingDir(rootProject.file("rust"))
+    commandLine("cargo", "build", "--locked", "-p", "wirezap-js-calls-fixture", "--target-dir", "target")
+}
+
+tasks.test {
+    dependsOn(buildJsCallsFixture)
+    inputs.file(fixture)
+    systemProperty("wirezap.test.jsCallsFixture", fixture.absolutePath)
+}
+
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     // The Rust analyser of scripts (rust/js-calls), when it has been built: the tests that run it
@@ -17,6 +30,7 @@ tasks.withType<Test>().configureEach {
             .firstOrNull { it.canExecute() }
             ?.absolutePath
     if (jsCalls != null) {
+        inputs.file(jsCalls)
         systemProperty("wirezap.test.jsCalls", jsCalls)
     }
 }
@@ -30,6 +44,18 @@ tasks.register("testAll") {
 
 val java: JavaPluginExtension
     get() = the<JavaPluginExtension>()
+
+tasks.register<Exec>("benchmarkHistory") {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Checks desktop History table edits and measures their cost."
+    dependsOn(tasks.testClasses)
+    workingDir(rootProject.file("rust"))
+    val classpath = java.sourceSets.named("test").map { it.runtimeClasspath }
+    doFirst {
+        environment("WIREZAP_HISTORY_CLASSPATH", classpath.get().asPath)
+    }
+    commandLine("cargo", "run", "--quiet", "--locked", "-p", "wirezap-history-benchmark")
+}
 
 fun setupTest(name: String, addToCheck: Boolean = true): TaskProvider<Test> {
     val nameTest = "test$name"

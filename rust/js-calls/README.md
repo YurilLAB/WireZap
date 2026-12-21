@@ -118,7 +118,7 @@ cd rust/js-calls/fuzz
 cargo +nightly fuzz run analyze -- -max_total_time=300
 ```
 
-To put the program in a WireZap build, build it first, then run `./gradlew :zap:distLinux -PbundleRust=true`.
+On Linux, run `./gradlew :zap:distLinux -PbundleRust=true` from the repository root to build and bundle the program.
 The Linux archive then carries it in `tools/`. The Windows installers carry `wirezap-js-calls.exe` the same way,
 cross-compiled on Linux for 64-bit and 32-bit Windows: see
 [the build steps](../../BUILDING.md#rust-components).
@@ -130,7 +130,7 @@ brackets and a broken script, and compares every answer with the library's. Name
 
 `tests/installed.rs` checks an installed WireZap: that it carries the program, that the program runs, and that
 the Adaptive Spider's crawl of a small site requests an address only a script builds, and stops requesting it once
-the `tools` folder is renamed. Name the installation in `WIREZAP_INSTALLED` and run
+the `tools` folder is renamed. Both runs must finish normally. Name the installation in `WIREZAP_INSTALLED` and run
 `cargo test --test installed -- --nocapture` on the machine it was built for; the daemons' logs and the report
 `installed.json` go in `WIREZAP_INSTALLED_WORK`. Without `WIREZAP_INSTALLED` the test checks nothing. The Windows
 installer workflow runs it on each installation it makes.

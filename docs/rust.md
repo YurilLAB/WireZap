@@ -72,11 +72,16 @@ targets. [Build and test](../BUILDING.md#rust-components)
 | Component | What it does | Java side |
 |---|---|---|
 | [`js-calls`](../rust/js-calls/README.md) (20 December 2026) | Finds the requests a page's scripts build without running them: calls through wrappers, chunks loaded in loops, handlers that read data attributes. The Adaptive Spider uses it. | `JsCalls`, which starts `wirezap-js-calls serve` and speaks its line protocol |
+| [`js-calls-fixture`](../rust/js-calls-fixture/README.md) | Simulates child process failures and replies for adapter tests. Excluded from distributions. | `JsCallsUnitTest` |
+| [`report-benchmark`](../rust/report-benchmark/README.md) | Checks the exact sensitive text highlighted in synthetic desktop reports and measures review time on Java 17 and 21. Excluded from distributions. | `ReportSensitiveTextUnitTest` |
+| [`history-benchmark`](../rust/history-benchmark/README.md) | Checks the desktop History table's row order, lookups, tags and note filtering while timing edits. Excluded from distributions. | `HistoryTableUnitTest` |
 
-A component that ships with WireZap is built with `cargo build --release --locked` and put in the Linux archive's
-`tools` folder with `./gradlew :zap:distLinux -PbundleRust=true`. A build without it behaves as before. Java
-CI builds that way for the application benchmark, the museum editions and the crawler-pitfalls site, so the
-Adaptive Spider is gated as it ships. The `build` job's tests use a debug build of the same programs.
+On Linux, `./gradlew :zap:distLinux -PbundleRust=true` runs a locked release build of the shipping crate
+and puts the executable in `tools/`. All Linux benchmarks and both reproducibility builds use this variant.
+Before signing, CI compares the archived executable with Cargo's output, checks its executable bit and
+requires the entire archive to match the one that passed the application benchmark.
+The development build without Rust has a separate `_Linux-no-rust.tar.gz` suffix.
+CodeQL includes Rust. The separate fuzz workspace forbids unsafe code and has its own CI checks.
 
 The Windows installers carry it too (since 20 December 2026). They are built on Linux, so the component is
 cross-compiled there for `x86_64-pc-windows-gnu` and `i686-pc-windows-gnu`, and `./gradlew :zap:installers
@@ -96,9 +101,8 @@ installed WireZap and crawls a small site whose only link to one page is built b
 that page, and must not once the `tools` folder is renamed
 ([check](../rust/js-calls/tests/installed.rs), which runs on any installation named in `WIREZAP_INSTALLED`).
 
-install4j builds nothing without a licence key. With the repository secret `INSTALL4J_LICENSE`, the workflow
-builds the real installers and runs each without a user (`-q -console -dir`). Without the secret, it assembles
-the installation each installer would make from the same installer data and unpacks that instead. In that case
-install4j's own packing and installing are not tested, and the run says so in its summary. The repository has
-no such secret yet, so the runs so far (first on `e333438`, both installations passing) tested the assembled
-installations, not the installers.
+Both runs must report `stopReason=finished`. Progress reaches 100 even after a timeout or an error.
+With the repository secret `INSTALL4J_LICENSE`, the workflow builds and runs the real installers.
+Tags matching `v*` and default manual runs require the licence. Branch pushes, scheduled runs and manual
+runs with `require_installers` disabled can check assembled folders when the secret is unavailable.
+Those checks leave install4j's packing and installation steps unverified.

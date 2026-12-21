@@ -51,7 +51,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * The adapter to {@code wirezap-js-calls} (rust/js-calls): its line protocol, what it does when the
- * program fails, and how the crawl uses what the program finds. A stand-in program in Java answers
+ * program fails, and how the crawl uses what the program finds. A stand-in program in Rust answers
  * here; the tests named live run the real program when it has been built.
  */
 class JsCallsUnitTest extends CrawlTestBase {
@@ -73,15 +73,10 @@ class JsCallsUnitTest extends CrawlTestBase {
             throws IOException {
         Path answer = dir.resolve("answer.json");
         Files.writeString(answer, "{\"id\":%ID%,\"analysis\":" + analysis + "}");
-        String java =
-                Path.of(System.getProperty("java.home"), "bin", "java").toAbsolutePath().toString();
         JsCalls j =
                 new JsCalls(
                         List.of(
-                                java,
-                                "-cp",
-                                System.getProperty("java.class.path"),
-                                FakeJsCallsProgram.class.getName(),
+                                System.getProperty("wirezap.test.jsCallsFixture"),
                                 mode,
                                 answer.toString(),
                                 dir.resolve("requests.log").toString()),

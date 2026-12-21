@@ -1,21 +1,28 @@
-name: Windows installer
+name: Windows packaging
 
 # Builds the Windows installers as a release does (on Linux, with the Rust components cross-compiled and
 # bundled), installs each on Windows without a user, and checks that the installed WireZap's Adaptive Spider uses
 # the analyser of scripts it carries.
 #
 # install4j builds nothing without a licence key. With the repository secret INSTALL4J_LICENSE the real installers
-# are built and installed. Without it the jobs check the installation the installers would make, assembled from the
+# are built and installed. Release checks fail without it. Other runs can check the installation assembled from the
 # same installer data (the common files and the 64-bit or 32-bit files, at the installation's root, as install4j
 # puts them); install4j's own packing and installing are then not tested, and the run says so.
 
 on:
   workflow_dispatch:
+    inputs:
+      require_installers:
+        description: 'Require real install4j installers for release verification'
+        type: boolean
+        default: true
   schedule:
     - cron: '23 4 * * 1'
   push:
     branches:
       - main
+    tags:
+      - 'v*'
     paths:
       - 'rust/**'
       - 'buildSrc/src/main/kotlin/org/zaproxy/zap/installers.gradle.kts'
@@ -32,10 +39,27 @@ permissions:
 
 jobs:
   build:
-    name: Build the installers with the Rust components
+    name: Prepare Windows packages
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      kind: ${{ steps.package.outputs.kind }}
     steps:
+      - name: Select packaging mode
+        id: package
+        env:
+          LICENSE_AVAILABLE: ${{ secrets.INSTALL4J_LICENSE != '' }}
+          REQUIRE_INSTALLERS: ${{ inputs.require_installers || github.ref_type == 'tag' }}
+        run: |
+          if [[ "$LICENSE_AVAILABLE" == true ]]; then
+            echo "kind=installers" >> "$GITHUB_OUTPUT"
+          elif [[ "$REQUIRE_INSTALLERS" == true ]]; then
+            echo "::error::Release verification requires INSTALL4J_LICENSE. Assembled folders cannot verify installers."
+            exit 1
+          else
+            echo "kind=assembled-folders" >> "$GITHUB_OUTPUT"
+            echo "::notice::Assembly checks only. No install4j installer will be built or tested."
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -51,8 +75,8 @@ jobs:
           sudo -n apt-get install --yes --no-install-recommends gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
           rustup toolchain install
           rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu
-          cargo build --release --locked --target x86_64-pc-windows-gnu
-          cargo build --release --locked --target i686-pc-windows-gnu
+          cargo build --release --locked -p wirezap-js-calls --target x86_64-pc-windows-gnu
+          cargo build --release --locked -p wirezap-js-calls --target i686-pc-windows-gnu
       - name: Build the installers, or the installations they would make
         env:
           INSTALL4J_LICENSE: ${{ secrets.INSTALL4J_LICENSE }}
@@ -61,7 +85,8 @@ jobs:
           mkdir -p "$out"
           cp rust/target/x86_64-pc-windows-gnu/release/wirezap-js-calls.exe "$out/x86_64-pc-windows-gnu.exe"
           cp rust/target/i686-pc-windows-gnu/release/wirezap-js-calls.exe "$out/i686-pc-windows-gnu.exe"
-          if [[ -n "$INSTALL4J_LICENSE" ]]; then
+          if [[ "${{ steps.package.outputs.kind }}" == installers ]]; then
+            [[ -n "$INSTALL4J_LICENSE" ]]
             # The installers task downloads install4j and checks its SHA-256 (installers.gradle.kts).
             .github/scripts/gradle-retry.sh :zap:installers -PbundleRust=true
             ls -la zap/build/install4j/
@@ -85,13 +110,13 @@ jobs:
           ls -la "$out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-installers
+          name: windows-${{ steps.package.outputs.kind }}
           path: ${{ runner.temp }}/built/
           retention-days: 7
           if-no-files-found: error
 
   install:
-    name: Install on Windows (${{ matrix.bits }}-bit) and crawl with the installed WireZap
+    name: Verify ${{ needs.build.outputs.kind }} (${{ matrix.bits }}-bit)
     needs: build
     runs-on: windows-latest
     timeout-minutes: 45
@@ -117,7 +142,7 @@ jobs:
           architecture: ${{ matrix.java-arch }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-installers
+          name: windows-${{ needs.build.outputs.kind }}
           path: ${{ runner.temp }}/built
       - name: Install without a user, or unpack the installation the installer would make
         shell: pwsh
@@ -128,7 +153,8 @@ jobs:
           $built = Join-Path $env:RUNNER_TEMP 'built'
           $dir = Join-Path $env:RUNNER_TEMP 'WireZap'
           $installer = Join-Path $built 'installer-${{ matrix.bits }}.exe'
-          if (Test-Path $installer) {
+          if ('${{ needs.build.outputs.kind }}' -eq 'installers') {
+            if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw "Missing $installer" }
             $p = Start-Process -FilePath $installer -ArgumentList '-q', '-console', '-dir', "`"$dir`"" -Wait -PassThru -NoNewWindow
             # install4j keeps its log in the installation.
             $log = Join-Path $dir '.install4j\installation.log'
@@ -138,9 +164,11 @@ jobs:
             }
             if ($p.ExitCode -ne 0) { throw "The installer ended with $($p.ExitCode)." }
             "Installed with the ${{ matrix.bits }}-bit installer." >> $env:GITHUB_STEP_SUMMARY
-          } else {
+          } elseif ('${{ needs.build.outputs.kind }}' -eq 'assembled-folders') {
             Expand-Archive -Path (Join-Path $built 'tree-${{ matrix.bits }}.zip') -DestinationPath $dir
             "Unpacked the ${{ matrix.bits }}-bit installation from the installer data (no install4j licence)." >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            throw 'No Windows packaging mode was selected.'
           }
           Get-ChildItem $dir | Format-Table Mode, Length, Name
           "WIREZAP_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
@@ -175,7 +203,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-install-${{ matrix.bits }}
+          name: windows-${{ needs.build.outputs.kind }}-${{ matrix.bits }}
           path: |
             ${{ runner.temp }}/install.log
             ${{ runner.temp }}/check/installed.json

@@ -1,0 +1,11 @@
+[package]
+name = "wirezap-report-benchmark"
+version = "0.1.0"
+description = "Offline accuracy and timing checks for the report reviewer's sensitive text suggestions"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -14,6 +14,8 @@ allow = [
     "Unicode-3.0",
 ]
 confidence-threshold = 0.9
+# The separate fuzz workspace links LLVM's libFuzzer. Limit NCSA to that pinned test dependency.
+exceptions = [{ crate = "libfuzzer-sys@0.4.13", allow = ["NCSA"] }]
 
 [bans]
 multiple-versions = "allow"

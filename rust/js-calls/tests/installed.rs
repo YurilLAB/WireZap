@@ -303,7 +303,7 @@ impl Zap {
                     &[("scanId", &scan)],
                     minute,
                 )?);
-                return Ok(state.get("stopReason").map(text).unwrap_or_default());
+                return completed_crawl(&state);
             }
             thread::sleep(Duration::from_secs(1));
         }
@@ -321,6 +321,35 @@ impl Zap {
         }
         let _ = self.process.kill();
         let _ = self.process.wait();
+    }
+}
+
+// Progress reaches 100 for every terminal state, including errors and time limits.
+fn completed_crawl(state: &Value) -> Result<String, String> {
+    match state.get("stopReason").and_then(Value::as_str) {
+        Some("finished") => Ok("finished".into()),
+        Some(reason) => Err(format!("unexpected crawl stop reason: {reason:?}")),
+        None => Err("missing or invalid crawl stop reason".into()),
+    }
+}
+
+#[test]
+fn only_normal_completion_passes_the_installation_check() {
+    assert_eq!(
+        completed_crawl(&json!({"stopReason":"finished"})),
+        Ok("finished".into())
+    );
+    for reason in [
+        "error", "time", "requests", "states", "stopped", "", "unknown",
+    ] {
+        assert!(completed_crawl(&json!({"stopReason":reason})).is_err());
+    }
+    for invalid in [
+        json!({}),
+        json!({"stopReason":null}),
+        json!({"stopReason":42}),
+    ] {
+        assert!(completed_crawl(&invalid).is_err());
     }
 }
 

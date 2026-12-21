@@ -4,6 +4,7 @@
 //! The input is a script; if its first line is a JSON array, that line is the summaries.
 
 #![no_main]
+#![forbid(unsafe_code)]
 
 use libfuzzer_sys::fuzz_target;
 use wirezap_js_calls::{Limits, Summary, analyze};

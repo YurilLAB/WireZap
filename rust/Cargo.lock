@@ -680,6 +680,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
+name = "wirezap-history-benchmark"
+version = "0.1.0"
+
+[[package]]
 name = "wirezap-js-calls"
 version = "0.1.0"
 dependencies = [
@@ -690,6 +694,17 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "wirezap-js-calls-fixture"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "wirezap-report-benchmark"
+version = "0.1.0"
 
 [[package]]
 name = "writeable"

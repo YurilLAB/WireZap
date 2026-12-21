@@ -15,7 +15,8 @@ The staging tasks do not write to the source plugin directory or the user's ZAP 
 See [Default add-ons](docs/default-addons.md) for the selection, update procedure, and build-channel differences.
 
 ### Tests
-To execute the tests run the task `:zap:test`.
+To execute the tests run the task `:zap:test`. Install rustup and the [pinned Rust toolchain](#rust-components)
+first. Gradle builds the [adapter test fixture](rust/js-calls-fixture/README.md) automatically with Cargo.
 
 `./gradlew check` also runs `:zap:testAddOnBundle`. The bundle tests inspect the real artifacts with ZAP's add-on parser,
 check the staged file set and hashes, and verify required dependencies and Java/ZAP compatibility for both full and minimal bundles.
@@ -55,16 +56,33 @@ New code and components are written in Rust ([New code in Rust](docs/rust.md)). 
 the repository root:
 
 ```bash
-cargo fmt --manifest-path rust/Cargo.toml --all --check
-cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path rust/Cargo.toml
-cargo deny --manifest-path rust/Cargo.toml check
-cargo build --manifest-path rust/Cargo.toml --release --locked
+cd rust
+rustup toolchain install
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo deny check
+cargo deny --manifest-path js-calls/fuzz/Cargo.toml check
+cargo fmt --manifest-path js-calls/fuzz/Cargo.toml --all --check
+cargo clippy --locked --manifest-path js-calls/fuzz/Cargo.toml --all-targets -- -D warnings
+cargo build --release --locked -p wirezap-js-calls
+cd ..
 ```
 
+For the two offline desktop benchmarks, run the following from the repository root.
+
+```bash
+./gradlew :zap:benchmarkHistory
+(cd rust && cargo run --locked --quiet -p wirezap-report-benchmark -- --timings)
+```
+
+The Gradle task also compiles the Java test bridge used by the report benchmark.
+Both benchmarks check their results during timing. See the [History](rust/history-benchmark/README.md)
+and [report review](rust/report-benchmark/README.md) instructions for comparing builds.
+
 The Java tests that run a component for real (`JsCallsUnitTest`'s live tests) find it in `rust/target/release` or
-`rust/target/debug`, or at `-Pwirezap.jsCalls=PATH`, and skip without it. To put the components in the Linux
-archive, build them in release first:
+`rust/target/debug`, or at `-Pwirezap.jsCalls=PATH`, and skip without it. On Linux, Gradle builds the
+release executable separately in `rust/target/linux-package` and puts it in the archive's `tools/` directory.
 
 ```bash
 ./gradlew :zap:distLinux -PbundleRust=true
@@ -77,8 +95,8 @@ installer and one for the 32-bit one. That needs the MinGW-w64 linkers and the t
 sudo apt-get install gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
 cd rust
 rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu
-cargo build --release --locked --target x86_64-pc-windows-gnu
-cargo build --release --locked --target i686-pc-windows-gnu
+cargo build --release --locked -p wirezap-js-calls --target x86_64-pc-windows-gnu
+cargo build --release --locked -p wirezap-js-calls --target i686-pc-windows-gnu
 cd ..
 ./gradlew :zap:installers -PbundleRust=true
 ```
@@ -151,7 +169,8 @@ To build it run the task `:zap:distCore`.
 ### Linux
 A tar.gz package. The Windows-specific add-ons are excluded from this distribution.
 
-To build it run the task `:zap:distLinux`.
+Build the release archive with `./gradlew :zap:distLinux -PbundleRust=true` on Linux. Its filename ends
+in `_Linux.tar.gz`. Omitting the flag produces a development archive ending in `_Linux-no-rust.tar.gz`.
 
 ## Installers
 The installers for Linux and Windows are built with [install4j]. The Windows executable is built with the [launch4j], invoked with Gradle plugin [gradle-launch4j].
@@ -163,8 +182,9 @@ Once the build is finished the installers will be located in the directory `zap/
 
 The [Windows installer workflow](.github/workflows/windows-installer.yml) builds them with the Rust components,
 installs each on Windows without a user and crawls with the installed WireZap. It needs the repository secret
-`INSTALL4J_LICENSE`. Without that secret, it checks the installation each installer would make, assembled from
-the installer data, instead.
+`INSTALL4J_LICENSE`. Release tags matching `v*` and default manual runs fail if the secret is missing.
+Without the licence, branch and scheduled runs check assembled folders. A manual run can also allow this
+by clearing `require_installers`. The job and artifact names identify which checks ran.
 
 **NOTE:** The following properties must be defined (e.g. in file `GRADLE_HOME/gradle.properties` ) to successfully and properly build the installers:
  - `install4jHomeDir` - install4j installation directory;

@@ -2,6 +2,7 @@
 name = "wirezap-js-calls-fuzz"
 version = "0.0.0"
 publish = false
+license = "Apache-2.0"
 edition = "2024"
 
 [package.metadata]
@@ -10,7 +11,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 serde_json = "1"
-wirezap-js-calls = { path = ".." }
+wirezap-js-calls = { path = "..", version = "0.1.0" }
 
 [[bin]]
 name = "analyze"
@@ -21,3 +22,6 @@ bench = false
 
 [workspace]
 members = ["."]
+
+[lints.rust]
+unsafe_code = "forbid"

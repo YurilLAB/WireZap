@@ -128,7 +128,6 @@ src/test/java/org/zaproxy/zap/extension/adaptivespider/crawl/AdaptiveSpiderSessi
 src/test/java/org/zaproxy/zap/extension/adaptivespider/crawl/CrawlPartsUnitTest.java
 src/test/java/org/zaproxy/zap/extension/adaptivespider/crawl/CrawlTestBase.java
 src/test/java/org/zaproxy/zap/extension/adaptivespider/crawl/DeepPagesUnitTest.java
-src/test/java/org/zaproxy/zap/extension/adaptivespider/crawl/FakeJsCallsProgram.java
 src/test/java/org/zaproxy/zap/extension/adaptivespider/crawl/FixtureSite.java
 src/test/java/org/zaproxy/zap/extension/adaptivespider/crawl/JsCallsUnitTest.java
 src/test/java/org/zaproxy/zap/extension/adaptivespider/crawl/TemplateLearnerUnitTest.java

@@ -260,22 +260,34 @@ fun isOtherPlatformAddOn(name: String) =
 
 val linuxDistributionRoot = "ZAP_${project.version}"
 
-// The Rust components (rust/), built beforehand with cargo build --release --locked: with
-// -PbundleRust=true the Linux archive carries them in its tools folder, where the Adaptive Spider
-// finds wirezap-js-calls. Without it the archive is as before and scripts are read as text.
+// Use the same locked build for benchmarks, package checks and signed release archives.
 val bundleRust = providers.gradleProperty("bundleRust").map { it.toBoolean() }.orElse(false)
-val rustTool = rootProject.file("rust/target/release/wirezap-js-calls")
+val rustWorkspace = rootProject.file("rust")
+val rustTool = rustWorkspace.resolve("target/linux-package/release/wirezap-js-calls")
+val buildLinuxRust by tasks.registering(Exec::class) {
+    workingDir(rustWorkspace)
+    commandLine("cargo", "build", "--release", "--locked", "-p", "wirezap-js-calls", "--target-dir", "target/linux-package")
+    // Keep paths embedded in Rust diagnostics independent of the checkout and Cargo home.
+    val cargoHome = System.getenv("CARGO_HOME") ?: File(System.getProperty("user.home"), ".cargo").absolutePath
+    environment("CARGO_ENCODED_RUSTFLAGS", "--remap-path-prefix=$cargoHome=/cargo\u001f--remap-path-prefix=$rustWorkspace=/wirezap/rust")
+    doFirst {
+        if (System.getProperty("os.name") != "Linux") {
+            throw GradleException("Build the Rust-enabled Linux archive on Linux.")
+        }
+    }
+}
 
 val distLinux by tasks.registering(Tar::class) {
     group = "Distribution"
     description = "Bundles the Linux distribution."
 
-    archiveFileName.set("ZAP_${project.version}_Linux.tar.gz")
+    val variant = if (bundleRust.get()) "Linux" else "Linux-no-rust"
+    archiveFileName.set("ZAP_${project.version}_$variant.tar.gz")
     compression = Compression.GZIP
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
     // The modes come from the checkout, which follows the umask of whoever cloned it: fix them, so a
-    // rebuild by someone else gives the same archive. Only the start script is executable.
+    // rebuild by someone else gives the same archive. The launcher and bundled tool are executable.
     dirPermissions {
         unix("0755")
     }
@@ -297,10 +309,11 @@ val distLinux by tasks.registering(Tar::class) {
         exclude { isOtherPlatformAddOn(it.name) }
     }
     if (bundleRust.get()) {
+        dependsOn(buildLinuxRust)
         inputs.file(rustTool)
         doFirst {
             if (!rustTool.canExecute()) {
-                throw GradleException("-PbundleRust=true needs $rustTool: run cargo build --release --locked in rust/.")
+                throw GradleException("Missing executable Linux component: $rustTool")
             }
         }
         from(rustTool) {

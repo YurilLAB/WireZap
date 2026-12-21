@@ -1,12 +1,13 @@
 # Preparing a WireZap preview
 
-WireZap’s reproducible package checks cover the Linux preview, and each push to `main` signs the reproducible build's provenance (step 6). Publication and wider platform verification are tracked separately. [Release status](docs/roadmap-status.md)
+WireZap’s reproducible package checks cover the Rust-enabled Linux preview. On pushes to `main`, CI signs the package only after the application benchmark passes and its archive digest matches the reproducible build (step 6). [Release status](docs/roadmap-status.md)
 
 1. Record the source commit and review changes to the pinned add-on manifest, the dependency checksums in `gradle/verification-metadata.xml` and bundled license notices. [Default add-ons](docs/default-addons.md) · [Bundled source and licenses](zap/src/main/dist/third-party-addons/README.md)
 2. Build and check the same checkout with the wrapper from the repository root.
 
    ```sh
-   ./gradlew assemble check :zap:verifyLinuxPackage
+   (cd rust && rustup toolchain install && cargo build --locked)
+   SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" ./gradlew assemble check :zap:verifyLinuxPackage -PbundleRust=true
    python3 .github/scripts/verify-linux-install.py zap/build/distributions/*_Linux.tar.gz
    ```
 
@@ -46,7 +47,7 @@ WireZap’s reproducible package checks cover the Linux preview, and each push t
 5. Check that the build is reproducible: two builds of the same commit must give the same core JAR and Linux archive, byte for byte. Java CI's `reproducible-build` job builds twice for every push, in two checkouts, the second with another time zone, locale and umask and group-writable files, and compares them. To check a published archive yourself, build the commit with the same `SOURCE_DATE_EPOCH` (the commit time) and the build cache off, and compare:
 
    ```sh
-   SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" ./gradlew --no-build-cache :zap:jarWithBom :zap:distLinux
+   SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" ./gradlew --no-build-cache :zap:jarWithBom :zap:distLinux -PbundleRust=true
    python3 tests/check_wirezap_reproducible_build.py <this checkout> <the other checkout>
    ```
 
@@ -65,6 +66,9 @@ WireZap’s reproducible package checks cover the Linux preview, and each push t
 
    The attestations are public: they go to the Sigstore transparency log, which keeps them. They hold what the public repository and its Actions runs already show: the repository, workflow, branch, commit and run, the owner account's URL and IDs, the runner type, and each shipped file's name and SHA-256. The signing certificate names the same workflow, commit and owner; neither holds a secret or an email address.
 7. Check the Java CI results for that commit. Download `wirezap-linux-inventory` and `wirezap-embedded-sboms` from the run’s **Artifacts** section. The Linux job checks installed add-ons, exported HTTP evidence and both packaged spiders. Record the archive filename, SHA-256 and workflow run alongside the preview. [Java CI](.github/workflows/ci.yml)
-8. Before publishing, confirm the WireZap destination, whether the attestations above (what they hold: step 6) are the signing you want for published files, and supported platforms. The inherited upstream publishing workflows are repository-guarded.
+8. For Windows, run [Windows packaging](.github/workflows/windows-installer.yml) on the release revision with
+   `require_installers` enabled. Confirm both `Verify installers` jobs passed. This requires the
+   `INSTALL4J_LICENSE` repository secret. An `assembled-folders` result covers only the staged files.
+9. Before publishing, confirm the WireZap destination, whether the attestations above (what they hold: step 6) are the signing you want for published files, and supported platforms. The inherited upstream publishing workflows are repository-guarded.
 
 For other package formats and their platform requirements, see [Building WireZap](BUILDING.md).

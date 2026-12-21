@@ -9,7 +9,7 @@
 
 **WireZap** is an open-source web application security scanner and intercepting HTTP/HTTPS proxy for authorized security assessments. It is a fork of [ZAP (Zed Attack Proxy)](https://www.zaproxy.org/), maintained by the WireZap Development Team under [YurilLAB](https://github.com/YurilLAB). It supports dynamic application security testing (DAST) on Windows and Linux and is licensed under [Apache-2.0](LICENSE).
 
-WireZap extends ZAP with its own Adaptive Spider, crawl-coverage and assessment-evidence tools, selected bundled add-ons, a desktop walkthrough, and a report editor for redaction and PDF export. The Java core retains ZAP compatibility; new standalone components are written in Rust where appropriate. Use WireZap only on applications you own or are authorized to assess.
+WireZap extends ZAP with its own Adaptive Spider, crawl-coverage and assessment-evidence tools, selected bundled add-ons, a desktop walkthrough, and a report editor for redaction and PDF export. The Java core retains ZAP compatibility. The [Rust policy](docs/rust.md) requires Rust for new components, including test fixtures. Use WireZap only on applications you own or are authorized to assess.
 
 **Project status:** Early active development. Build and run from source using the [getting-started guide](#getting-started). Check the [roadmap and validation status](docs/roadmap-status.md) before relying on a feature in production.
 
