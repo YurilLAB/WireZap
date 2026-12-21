@@ -240,7 +240,9 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
         int start = SOURCE.lastIndexOf(MARKER);
         executeInEdt(() -> text.target().select(start, start + MARKER.length()));
         activate(redact);
-        findOptionPane().using(robot()).noButton().click();
+        var cancelled = findOptionPane().using(robot());
+        cancelled.noButton().click();
+        awaitClosed(cancelled.target());
         text.requireText(SOURCE);
 
         executeInEdt(() -> text.target().select(start, start + MARKER.length()));
@@ -257,6 +259,14 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
     private void answerYes() {
         var pane = findOptionPane().using(robot()).target();
         executeInEdt(() -> pane.setValue(JOptionPane.YES_OPTION));
+        awaitClosed(pane);
+    }
+
+    /**
+     * Waits until an answered confirmation has closed: one opened before it has would be a second
+     * showing option pane, and finding "the" option pane would fail.
+     */
+    private static void awaitClosed(JOptionPane pane) {
         Pause.pause(
                 new Condition("the confirmation closes") {
                     @Override
@@ -510,11 +520,12 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
         awaitReviewedText(redacted);
         // Xvfb has no window manager to return focus after the confirmation closes.
         pressEscapeBinding();
-        findOptionPane()
-                .using(robot())
-                .requireMessage("Discard the unsaved redactions in this review?")
-                .noButton()
-                .click();
+        var kept =
+                findOptionPane()
+                        .using(robot())
+                        .requireMessage("Discard the unsaved redactions in this review?");
+        kept.noButton().click();
+        awaitClosed(kept.target());
         assertTrue(executeInEdt(() -> review.target().isDisplayable()));
         text.requireText(redacted);
 
@@ -881,13 +892,14 @@ class ReportReviewDialogGuiTest extends AbstractGuiTest {
         int start = SOURCE.indexOf(MARKER);
         executeInEdt(() -> text.target().select(start, start + MARKER.length()));
         activate(review.button(withText("Redact Selection")));
-        findOptionPane()
-                .using(robot())
-                .requireMessage(
-                        "Replace the selected passage with [REDACTED]?\n"
-                                + "Matching text that stays visible: 1")
-                .noButton()
-                .click();
+        var selection =
+                findOptionPane()
+                        .using(robot())
+                        .requireMessage(
+                                "Replace the selected passage with [REDACTED]?\n"
+                                        + "Matching text that stays visible: 1");
+        selection.noButton().click();
+        awaitClosed(selection.target());
         activate(review.button(withText("Redact All Matches")));
         findOptionPane()
                 .using(robot())
