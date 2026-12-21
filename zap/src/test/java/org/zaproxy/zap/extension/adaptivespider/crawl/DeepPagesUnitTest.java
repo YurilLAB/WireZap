@@ -198,6 +198,44 @@ class DeepPagesUnitTest {
     }
 
     @Test
+    void leavesAPageTooDeepForACrawlThreadAndTooCostlyBeforeTheParserWalksIt() {
+        // Given: 10,000 <div>s and <span>s in turn, too deep for a crawl thread's stack even in
+        // compiled code. Once the parser was compiled, its walk down to the overflow took over ten
+        // seconds, and then the page was left for its cost.
+        String html = "<div><span>".repeat(10_000) + "x" + "</span></div>".repeat(10_000);
+        // When
+        StackOverflowError error =
+                assertTimeoutPreemptively(
+                        Duration.ofSeconds(5),
+                        () -> assertThrows(StackOverflowError.class, () -> HtmlPage.parse(html)));
+        // Then: left for its cost before any walk, so no overflow lies behind it.
+        assertThat(error.getMessage(), containsString("nested too deeply"));
+        assertThat(error.getCause(), is(nullValue()));
+        assertThat(DeepPages.freePlaces(), is(equalTo(DeepPages.MAX_RUNNING)));
+    }
+
+    @Test
+    void doesNotCountOrLeaveAPageThatMayFitACrawlThreadsStack() {
+        // Given: 3,000 nested <div>s, too few tags to be too deep for a crawl thread's stack, and
+        // 12,000 list entries, many tags but shallow.
+        Source fewTags = parsed("<div>".repeat(3_000) + "x" + "</div>".repeat(3_000));
+        StringBuilder index = new StringBuilder("<ul>");
+        for (int i = 0; i < 12_000; i++) {
+            index.append("<li><a href=\"/").append(i).append("\">").append(i).append("</a></li>");
+        }
+        Source shallow = parsed(index.append("</ul>").toString());
+        // When / Then: both are read on the caller's stack, as before.
+        assertThat(DeepPages.reasonToLeaveUnread(fewTags), is(nullValue()));
+        assertThat(DeepPages.reasonToLeaveUnread(shallow), is(nullValue()));
+    }
+
+    private static Source parsed(String html) {
+        Source source = HtmlPage.source(html);
+        source.fullSequentialParse();
+        return source;
+    }
+
+    @Test
     void leavesAPageThatNeedsMoreThanTheMostStack() {
         // Given: one wrapper around more <div>s than the most stack has room for calls for.
         long most =

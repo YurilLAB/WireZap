@@ -97,6 +97,12 @@ final class DeepPages {
 
     static final String THREAD_NAME = "ZAP-AdaptiveSpider-deep-page";
 
+    /** The stack a crawl thread has: Java's default for a new thread on x64 Linux and Windows. */
+    static final long CRAWL_STACK_BYTES = 1L << 20;
+
+    /** The least stack one level of the parser's calls takes: compiled code, about 100 bytes. */
+    static final long LEAST_BYTES_PER_LEVEL = 100;
+
     private static final Semaphore PLACES = new Semaphore(MAX_RUNNING);
 
     /** Makes the thread a page is read on. */
@@ -214,6 +220,36 @@ final class DeepPages {
     }
 
     /**
+     * Why a page is left before it is read on the caller's stack, or null to read it there.
+     *
+     * <p>A page that overflows a crawl thread's stack does so only after the parser has walked as
+     * deep as the stack holds. In compiled code that is ten thousand levels, and for a page whose
+     * walks cost the square of its depth the walk down to them holds a processor for seconds before
+     * the overflow, after which the page is left for its cost anyway. So a page too deep for a
+     * crawl thread's stack even in compiled code is counted first, in one pass over its tags, and
+     * left at once for the same reasons {@link #read(String, StackOverflowError)} leaves it. A page
+     * with fewer tags than that depth cannot be that deep, and is not counted.
+     *
+     * @param source the page's source, after {@link Source#fullSequentialParse()}.
+     */
+    static String reasonToLeaveUnread(Source source) {
+        if (source.getAllTags().size() * LEAST_BYTES_PER_LEVEL <= CRAWL_STACK_BYTES) {
+            return null;
+        }
+        Estimate estimate = Estimate.of(source);
+        if (Math.max(estimate.chain(), estimate.depth()) * LEAST_BYTES_PER_LEVEL
+                <= CRAWL_STACK_BYTES) {
+            return null;
+        }
+        return estimate.reasonToLeave();
+    }
+
+    /** The error for a page left before it was read, with the reason as its message. */
+    static StackOverflowError leftUnread(String reason) {
+        return left(null, reason);
+    }
+
+    /**
      * Reads the page on a thread with the stack it needs.
      *
      * @param first the overflow on the caller's stack, the cause of the error thrown when the page
@@ -290,7 +326,9 @@ final class DeepPages {
     private static StackOverflowError left(StackOverflowError first, String reason) {
         StackOverflowError error =
                 new StackOverflowError("page too deep for the HTML parser, left: " + reason);
-        error.initCause(first);
+        if (first != null) {
+            error.initCause(first);
+        }
         return error;
     }
 

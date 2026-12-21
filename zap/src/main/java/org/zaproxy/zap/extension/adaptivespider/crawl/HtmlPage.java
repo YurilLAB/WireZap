@@ -95,12 +95,27 @@ public final class HtmlPage {
      * read again by {@link DeepPages}, on a thread with a stack the size the page needs, when its
      * cost is bounded.
      *
+     * <p>A page too deep for a crawl thread's stack in any case, and too costly to read on a deep
+     * one, is left before the parser walks it ({@code DeepPages.reasonToLeaveUnread}).
+     *
      * @throws StackOverflowError if the page cannot be read: it needs more stack than the caller's
      *     thread has and {@link DeepPages} leaves it (the message says why).
      */
     public static HtmlPage parse(String html) {
+        Source source = source(html);
+        String reason;
         try {
-            return read(source(html), NEVER);
+            // One pass over the tags, without the parser calling itself.
+            source.fullSequentialParse();
+            reason = DeepPages.reasonToLeaveUnread(source);
+        } catch (StackOverflowError e) {
+            return DeepPages.read(html, e);
+        }
+        if (reason != null) {
+            throw DeepPages.leftUnread(reason);
+        }
+        try {
+            return read(source, NEVER);
         } catch (StackOverflowError e) {
             // Before, the page was lost here and none of its links was crawled.
             return DeepPages.read(html, e);
