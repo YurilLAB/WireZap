@@ -1211,7 +1211,8 @@ jobs:
 
   large-page-parser:
     # A page the HTML parser cannot read on a crawl thread's stack is read again on a thread with a
-    # stack sized for it (DeepPages): its tests run where thread stacks and frames differ.
+    # stack sized for it (DeepPages): its tests run where thread stacks and frames differ, on the
+    # platforms WireZap supports (Linux runs them in the build jobs, and here without the JIT).
     name: Large-page parser on ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
@@ -1221,9 +1222,6 @@ jobs:
         include:
           - name: Windows
             os: windows-latest
-            jvm-args: ''
-          - name: macOS
-            os: macos-latest
             jvm-args: ''
           - name: Linux without the JIT
             os: ubuntu-latest
