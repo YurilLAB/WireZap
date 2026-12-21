@@ -93,8 +93,9 @@ def check(rows, baseline):
     for row in rows:
         by_key.setdefault(_key(row), []).append(row)
     lines = ["## OWASP Benchmark", "",
-             "| Section | Found (baseline) | False positives (baseline) | Score (baseline) | Requests | Verdict |",
-             "| --- | ---: | ---: | ---: | ---: | --- |"]
+             "| Section | Workers | Cases (baseline) | Found (baseline) | False positives (limit per run) "
+             "| Score (baseline) | Requests | Verdict |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"]
     details = []
     passed = True
     for key in sorted(set(baseline["sections"]) | set(by_key)):
@@ -105,9 +106,11 @@ def check(rows, baseline):
         runs = by_key.get(key, [])
         if not runs:
             passed = False
-            lines.append(f"| {key} | | | | | no run |")
+            lines.append(f"| {key} | | | | | | | no run |")
             details.append(f"- {key}: the baseline has this section and no run measured it")
             continue
+        # The union of known cases across rounds can be larger than the limit on one round.
+        limit = expected.get("most_false_positives", 0)
         for run in runs:
             problems = []
             if run.get("status") != "measured":
@@ -116,6 +119,14 @@ def check(rows, baseline):
             else:
                 reported = set(run["reported_vulnerable"])
                 safe = set(run["reported_safe"])
+                # A smaller fixture or inconsistent counters must not look like a clean run.
+                counts = {"tests": expected["tests"], "true_positives": len(reported),
+                          "false_negatives": expected["vulnerable"] - len(reported),
+                          "false_positives": len(safe),
+                          "true_negatives": expected["tests"] - expected["vulnerable"] - len(safe)}
+                for field, total in counts.items():
+                    if type(run.get(field)) is not int or run[field] != total or total < 0:
+                        problems.append(f"{field} was {run.get(field)}, expected {total}")
                 missed = sorted(set(expected["found"]) - reported)
                 unexpected = sorted(safe - set(expected["false_positives"]))
                 gained = sorted(reported - set(expected["found"]) - set(expected["flaky"]))
@@ -124,14 +135,14 @@ def check(rows, baseline):
                     problems.append(f"missed {len(missed)}: " + ", ".join(missed[:20]))
                 if unexpected:
                     problems.append(f"new false positives {len(unexpected)}: " + ", ".join(unexpected[:20]))
-                if len(safe) > expected.get("most_false_positives", 0):
-                    problems.append(f"{len(safe)} false positives, more than any recorded round"
-                                    f" ({expected.get('most_false_positives', 0)})")
+                if len(safe) > limit:
+                    problems.append(f"{len(safe)} false positives, more than any recorded round ({limit})")
             verdict = "regressed" if problems else "passed"
             passed &= not problems
-            lines.append("| {} | {} ({}) | {} ({}) | {} ({}) | {} | {} |".format(
-                key, run.get("true_positives", ""), len(expected["found"]), run.get("false_positives", ""),
-                len(expected["false_positives"]), run.get("score", ""), expected["least_score"],
+            lines.append("| {} | {} | {} ({}) | {} ({}) | {} ({}) | {} ({}) | {} | {} |".format(
+                key, run.get("threads", ""), run.get("tests", ""), expected["tests"],
+                run.get("true_positives", ""), len(expected["found"]), run.get("false_positives", ""),
+                limit, run.get("score", ""), expected["least_score"],
                 run.get("scan_requests", ""), verdict))
             details += [f"- {key}: {p}" for p in problems]
             if gained:

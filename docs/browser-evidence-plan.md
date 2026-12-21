@@ -1009,6 +1009,15 @@ Unit tests cover the names injection point, the probes, the rule's use of them, 
 
 **In CI.** Since 12 December 2026 Java CI's `owasp-benchmark` job scans the four sections on every push and pull request, seeded with each test's inputs, as the last column above. It pulls the Benchmark 1.2 image by digest, copies out the answer key, the test inputs and `/etc/passwd`, and for each section starts a fresh container with no network (`--network none`) and that file mounted read-only; ZAP joins the container's network namespace, so the scan reaches the Benchmark on loopback and nothing else. The Benchmark builds itself on start, offline, in about a minute. `tests/check_wirezap_owasp_benchmark_gate.py` then compares the results with `tests/fixtures/owasp-benchmark-baseline.json`: a run regresses when it misses a vulnerable test every recorded run found, does not complete, reports a safe test no recorded round reported, or reports more false positives than any recorded round. The recorded rounds are the two below and, for the false positives, the earlier rounds of this section, however they were seeded (which safe cases the boolean check trips on depends on the tests, not the seeding; how many one run may report is taken from rounds seeded the same way): command injection, XSS and path traversal never had one, so they allow none; SQL injection allows its nine moving cases (above), at most three at once. The fourth CI run reported `00938` and `01818` together, which the first version of the gate, built from the two lab rounds alone, called a regression, and a later one `02544`, recorded before only in a round seeded by the spider. The baseline is two lab rounds of the package of that commit, run the same way: 118, 272, 218 and 24 found, with SQL injection's `00838` reported in one round and nothing else, scores 0.9365, 0.9957 and 1.0, 0.8862 and 0.1805, the same as the final package above. [Rows](benchmarks/owasp-benchmark-ci-baseline-2026-12-12.jsonl)
 
+**CI isolation since 21 December 2026.** The job checks the SHA-256 of the reproducible Linux archive used for
+packaging before it runs the tests. Cases in the SQL section share a mutable table, so CI runs that section
+one case at a time. The other three sections keep four workers. On the release commit, two runs using four
+workers reported [four](https://github.com/YurilLAB/WireZap/actions/runs/50712757943/attempts/1)
+and [zero](https://github.com/YurilLAB/WireZap/actions/runs/50712757943/attempts/2) false positives with the
+same 272 expected matches. The limit is still three per run. The job summary now shows that limit, the
+worker count and the case totals. The recorded comparison runs still use four workers. Compare elapsed time
+only between runs with the same worker count.
+
 ### Values with a dropped last character and files that only exist
 
 Two gaps the [OWASP Benchmark](#owasp-benchmark) left open were closed on 19 December 2026. Both are in WireZap's core, as the parameter names are, because the scan rules themselves come from add-ons.

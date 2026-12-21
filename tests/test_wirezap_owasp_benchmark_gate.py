@@ -13,7 +13,8 @@ def row(section="cmdi", found=("00001", "00002"), safe=(), status="measured", vu
     found, safe = list(found), list(safe)
     return {"record": "owasp_benchmark", "section": section, "seeding": seeding, "status": status,
             "tests": tests, "true_positives": len(found), "false_negatives": vulnerable - len(found),
-            "false_positives": len(safe), "reported_vulnerable": found, "reported_safe": safe,
+            "false_positives": len(safe), "true_negatives": tests - vulnerable - len(safe),
+            "reported_vulnerable": found, "reported_safe": safe,
             "score": round(len(found) / vulnerable - len(safe) / (tests - vulnerable), 4), "scan_requests": 10}
 
 
@@ -55,6 +56,28 @@ class OwaspBenchmarkGateTest(unittest.TestCase):
                                    baseline)
         self.assertFalse(passed)
         self.assertIn("- cmdi/requests: 3 false positives, more than any recorded round (2)", lines)
+
+    def test_summary_shows_the_per_run_limit_and_a_clean_rerun_cannot_hide_a_failure(self):
+        # Nine distinct cases over three rounds, at most three in any single round.
+        known = [f"{number:05}" for number in range(4, 13)]
+        baseline = gate.build_baseline([row(tests=12, safe=known[i:i + 3]) for i in range(0, 9, 3)])
+        noisy = dict(row(tests=12, safe=known[:4]), threads=4)
+        clean = dict(row(tests=12), threads=1)
+        self.assertTrue(gate.check([clean], baseline)[0])
+        self.assertTrue(gate.check([row(tests=12, safe=known[:3])], baseline)[0])
+        passed, lines = gate.check([noisy, clean], baseline)
+        self.assertFalse(passed)
+        self.assertIn("False positives (limit per run)", lines[2])
+        self.assertIn("| 4 | 12 (12) | 2 (2) | 4 (3) |", lines[4])
+        self.assertIn("| 1 | 12 (12) | 2 (2) | 0 (3) |", lines[5])
+        self.assertIn("- cmdi/requests: 4 false positives, more than any recorded round (3)", lines)
+
+    def test_changed_case_counts_and_inconsistent_totals_fail_even_with_the_expected_ids(self):
+        baseline = gate.build_baseline([row()])
+        for change in ({"tests": 4}, {"false_negatives": 0}, {"true_positives": 1},
+                       {"false_positives": 1}, {"true_negatives": 1}):
+            with self.subTest(change=change):
+                self.assertFalse(gate.check([dict(row(), **change)], baseline)[0])
 
     def test_a_known_false_positive_of_another_seeding_is_accepted_but_not_its_count(self):
         # Which safe cases the boolean check reports depends on the tests, not on how the scan was seeded; how
