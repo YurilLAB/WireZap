@@ -35,7 +35,7 @@ public class HttpMessageCachedData {
     private final int requestBodyLength;
     private final int responseHeaderLength;
     private final int responseBodyLength;
-    private boolean note;
+    private volatile boolean note;
     private WeakReference<String> wrRequestBody;
 
     public HttpMessageCachedData(HttpMessage msg) {

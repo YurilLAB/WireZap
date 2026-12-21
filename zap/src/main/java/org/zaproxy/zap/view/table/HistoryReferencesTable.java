@@ -255,6 +255,10 @@ public class HistoryReferencesTable extends ZapTable {
 
         if (modelRowIndex > -1) {
             final int viewRowIndex = convertRowIndexToView(modelRowIndex);
+            if (viewRowIndex < 0) {
+                // A row can still be in the model after a view filter hides it.
+                return;
+            }
             this.getSelectionModel().setSelectionInterval(viewRowIndex, viewRowIndex);
             this.scrollRowToVisible(viewRowIndex);
         }

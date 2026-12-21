@@ -20,8 +20,9 @@
 package org.zaproxy.zap.view.table;
 
 import java.text.MessageFormat;
-import java.util.Arrays;
+import java.util.Collections;
 import java.util.Date;
+import java.util.EnumSet;
 import java.util.List;
 import org.parosproxy.paros.Constant;
 import org.parosproxy.paros.model.HistoryReference;
@@ -34,9 +35,6 @@ import org.zaproxy.zap.view.table.HistoryReferencesTableModel.Column;
  * <p>Only the necessary column values will be kept in memory as specified in constructor.
  */
 public class DefaultHistoryReferencesTableEntry extends AbstractHistoryReferencesTableEntry {
-
-    private static final String VALUES_SEPARATOR =
-            Constant.messages.getString("generic.value.text.separator.comma");
 
     private final Integer historyId;
     private final Integer historyType;
@@ -66,99 +64,73 @@ public class DefaultHistoryReferencesTableEntry extends AbstractHistoryReference
     public DefaultHistoryReferencesTableEntry(HistoryReference historyReference, Column[] columns) {
         super(historyReference);
 
-        Column[] sortedColumns = Arrays.copyOf(columns, columns.length);
-        Arrays.sort(sortedColumns);
+        var enabled = EnumSet.noneOf(Column.class);
+        Collections.addAll(enabled, columns);
 
-        historyId =
-                hasColumn(sortedColumns, Column.HREF_ID) ? historyReference.getHistoryId() : null;
-        historyType =
-                hasColumn(sortedColumns, Column.HREF_TYPE)
-                        ? historyReference.getHistoryType()
-                        : null;
+        historyId = enabled.contains(Column.HREF_ID) ? historyReference.getHistoryId() : null;
+        historyType = enabled.contains(Column.HREF_TYPE) ? historyReference.getHistoryType() : null;
         hrefTypeInfo =
-                hasColumn(sortedColumns, Column.HREF_TYPE_INFO)
+                enabled.contains(Column.HREF_TYPE_INFO)
                         ? HrefTypeInfo.getFromType(historyReference.getHistoryType())
                         : super.getHistoryTypeInfo();
-        sessionId =
-                hasColumn(sortedColumns, Column.SESSION_ID)
-                        ? historyReference.getSessionId()
-                        : null;
-        method = hasColumn(sortedColumns, Column.METHOD) ? historyReference.getMethod() : null;
-        statusCode =
-                hasColumn(sortedColumns, Column.STATUS_CODE)
-                        ? historyReference.getStatusCode()
-                        : null;
-        reason =
-                hasColumn(sortedColumns, Column.STATUS_REASON)
-                        ? historyReference.getReason()
-                        : null;
-        rtt = hasColumn(sortedColumns, Column.RTT) ? historyReference.getRtt() : null;
+        sessionId = enabled.contains(Column.SESSION_ID) ? historyReference.getSessionId() : null;
+        method = enabled.contains(Column.METHOD) ? historyReference.getMethod() : null;
+        statusCode = enabled.contains(Column.STATUS_CODE) ? historyReference.getStatusCode() : null;
+        reason = enabled.contains(Column.STATUS_REASON) ? historyReference.getReason() : null;
+        rtt = enabled.contains(Column.RTT) ? historyReference.getRtt() : null;
 
-        uri = hasColumn(sortedColumns, Column.URL) ? historyReference.getURI().toString() : null;
-
-        hostname = hasColumn(sortedColumns, Column.HOSTNAME) ? getHostName(historyReference) : null;
+        boolean addressNeeded =
+                enabled.contains(Column.URL)
+                        || enabled.contains(Column.HOSTNAME)
+                        || enabled.contains(Column.PATH_AND_QUERY);
+        var address = addressNeeded ? historyReference.getURI() : null;
+        uri = address != null && enabled.contains(Column.URL) ? address.toString() : null;
+        char[] rawHost =
+                address != null && enabled.contains(Column.HOSTNAME) ? address.getRawHost() : null;
+        hostname = rawHost == null ? null : new String(rawHost);
         pathAndQuery =
-                hasColumn(sortedColumns, Column.PATH_AND_QUERY)
-                        ? historyReference.getURI().getEscapedPathQuery()
+                address != null && enabled.contains(Column.PATH_AND_QUERY)
+                        ? address.getEscapedPathQuery()
                         : null;
         timeSentMillis =
-                hasColumn(sortedColumns, Column.REQUEST_TIMESTAMP)
+                enabled.contains(Column.REQUEST_TIMESTAMP)
                         ? new Date(historyReference.getTimeSentMillis())
                         : null;
         timeReceivedMillis =
-                hasColumn(sortedColumns, Column.RESPONSE_TIMESTAMP)
+                enabled.contains(Column.RESPONSE_TIMESTAMP)
                         ? new Date(historyReference.getTimeReceivedMillis())
                         : null;
-        requestHeaderSize =
-                hasColumn(sortedColumns, Column.SIZE_REQUEST_HEADER)
+        boolean total = enabled.contains(Column.SIZE_MESSAGE);
+        int requestHeader =
+                total || enabled.contains(Column.SIZE_REQUEST_HEADER)
                         ? historyReference.getRequestHeaderLength()
-                        : null;
-        requestBodySize =
-                hasColumn(sortedColumns, Column.SIZE_REQUEST_BODY)
+                        : 0;
+        int requestBody =
+                total || enabled.contains(Column.SIZE_REQUEST_BODY)
                         ? historyReference.getRequestBodyLength()
-                        : null;
-        responseHeaderSize =
-                hasColumn(sortedColumns, Column.SIZE_RESPONSE_HEADER)
+                        : 0;
+        int responseHeader =
+                total || enabled.contains(Column.SIZE_RESPONSE_HEADER)
                         ? historyReference.getResponseHeaderLength()
-                        : null;
-        responseBodySize =
-                hasColumn(sortedColumns, Column.SIZE_RESPONSE_BODY)
+                        : 0;
+        int responseBody =
+                total || enabled.contains(Column.SIZE_RESPONSE_BODY)
                         ? historyReference.getResponseBodyLength()
-                        : null;
+                        : 0;
+        requestHeaderSize = enabled.contains(Column.SIZE_REQUEST_HEADER) ? requestHeader : null;
+        requestBodySize = enabled.contains(Column.SIZE_REQUEST_BODY) ? requestBody : null;
+        responseHeaderSize = enabled.contains(Column.SIZE_RESPONSE_HEADER) ? responseHeader : null;
+        responseBodySize = enabled.contains(Column.SIZE_RESPONSE_BODY) ? responseBody : null;
         messageSize =
-                extractMessageSize(historyReference, hasColumn(sortedColumns, Column.SIZE_MESSAGE));
+                total ? (long) requestHeader + requestBody + responseHeader + responseBody : 0L;
 
-        highestAlertColumn = hasColumn(sortedColumns, Column.HIGHEST_ALERT);
-        noteColumn = hasColumn(sortedColumns, Column.NOTE);
-        tagsColumn = hasColumn(sortedColumns, Column.TAGS);
+        highestAlertColumn = enabled.contains(Column.HIGHEST_ALERT);
+        noteColumn = enabled.contains(Column.NOTE);
+        tagsColumn = enabled.contains(Column.TAGS);
 
         alertRiskCellItem = super.getHighestAlert();
 
         refreshCachedValues();
-    }
-
-    private static String getHostName(HistoryReference historyReference) {
-        char[] rawHost = historyReference.getURI().getRawHost();
-        if (rawHost != null) {
-            return new String(rawHost);
-        }
-        return null;
-    }
-
-    private Long extractMessageSize(HistoryReference historyReference, boolean required) {
-        if (!required) {
-            return 0L;
-        }
-
-        return (long)
-                (historyReference.getRequestHeaderLength()
-                        + historyReference.getRequestBodyLength()
-                        + historyReference.getResponseHeaderLength()
-                        + historyReference.getResponseBodyLength());
-    }
-
-    private static boolean hasColumn(Column[] columns, Column column) {
-        return Arrays.stream(columns).anyMatch(value -> column == value);
     }
 
     @Override
@@ -290,19 +262,19 @@ public class DefaultHistoryReferencesTableEntry extends AbstractHistoryReference
             return "";
         } else if (list.size() == 1) {
             return list.get(0);
-        } else if (list.size() == 2) {
-            return MessageFormat.format(VALUES_SEPARATOR, new Object[] {list.get(0), list.get(1)});
+        }
+        String pattern = Constant.messages.getString("generic.value.text.separator.comma");
+        if ("{0}, {1}".equals(pattern)) {
+            return String.join(", ", list);
         }
 
-        String tags = VALUES_SEPARATOR;
-        int total = list.size() - 2;
-        for (int i = 0; i < total; i++) {
-            tags = MessageFormat.format(tags, new Object[] {list.get(i), VALUES_SEPARATOR});
+        // A tag is data, never part of the format pattern, even if it contains quotes or braces.
+        var format = new MessageFormat(pattern);
+        var values = list.listIterator(list.size());
+        String tags = values.previous();
+        while (values.hasPrevious()) {
+            tags = format.format(new Object[] {values.previous(), tags});
         }
-        tags =
-                MessageFormat.format(
-                        tags, new Object[] {list.get(total), list.get(list.size() - 1)});
-
         return tags;
     }
 }

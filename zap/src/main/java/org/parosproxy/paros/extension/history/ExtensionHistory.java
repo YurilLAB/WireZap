@@ -405,6 +405,31 @@ public class ExtensionHistory extends ExtensionAdaptor implements SessionChanged
         historyIdToRef.put(historyRef.getHistoryId(), historyRef);
     }
 
+    private boolean matchesLocation(HistoryReference reference) {
+        boolean inScope = showJustInScope;
+        Session scope = inScope ? getModel().getSession() : null;
+        return (!inScope || scope != null)
+                && matchesLocation(
+                        reference, scope, linkWithSitesTree ? linkWithSitesTreeBaseUri : null);
+    }
+
+    // Keep incoming rows and a rebuilt table consistent. Avoid rendering the URI for every
+    // message unless a location filter is active.
+    static boolean matchesLocation(HistoryReference reference, Session scope, String site) {
+        if (reference == null) {
+            return false;
+        }
+        if (scope == null && site == null) {
+            return true;
+        }
+        var address = reference.getURI();
+        if (address == null) {
+            return false;
+        }
+        String uri = address.toString();
+        return (scope == null || scope.isInScope(uri)) && (site == null || uri.startsWith(site));
+    }
+
     public void addHistory(HistoryReference historyRef) {
         if (Constant.isLowMemoryOptionSet()) {
             return;
@@ -412,15 +437,7 @@ public class ExtensionHistory extends ExtensionAdaptor implements SessionChanged
         try {
             synchronized (historyTableModel) {
                 if (isHistoryTypeToShow(historyRef.getHistoryType())) {
-                    final String uri = historyRef.getURI().toString();
-                    if (this.showJustInScope && !getModel().getSession().isInScope(uri)) {
-                        // Not in scope
-                        addToMap(historyRef);
-                        return;
-                    } else if (linkWithSitesTree
-                            && linkWithSitesTreeBaseUri != null
-                            && !uri.startsWith(linkWithSitesTreeBaseUri)) {
-                        // Not under the selected node
+                    if (!matchesLocation(historyRef)) {
                         addToMap(historyRef);
                         return;
                     }
@@ -524,18 +541,15 @@ public class ExtensionHistory extends ExtensionAdaptor implements SessionChanged
                         historyRef = sn.getHistoryReference();
                     } else {
                         historyRef = getHistoryReference(historyId);
+                        if (historyRef == null) {
+                            // The row may have been deleted after the ID list was read.
+                            continue;
+                        }
                         if (sn != null) {
                             sn.setHistoryReference(historyRef);
                         }
                     }
-                    final String uri = historyRef.getURI().toString();
-                    if (this.showJustInScope && !getModel().getSession().isInScope(uri)) {
-                        // Not in scope
-                        continue;
-                    } else if (linkWithSitesTree
-                            && linkWithSitesTreeBaseUri != null
-                            && !uri.startsWith(linkWithSitesTreeBaseUri)) {
-                        // Not under the selected node
+                    if (!matchesLocation(historyRef)) {
                         continue;
                     }
                     if (historyFilter != null && !historyFilter.matches(historyRef)) {

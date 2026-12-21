@@ -645,11 +645,15 @@ public class HistoryReference {
     public void setNote(String note) {
         try {
             staticTableHistory.updateNote(historyId, note);
+            HttpMessage retained = httpMessage;
+            if (retained != null) {
+                retained.setNote(note);
+            }
             httpMessageCachedData.setNote(note != null && note.length() > 0);
             notifyEvent(HistoryReferenceEventPublisher.EVENT_NOTE_SET);
         } catch (DatabaseException e) {
             if (!ErrorUtils.handleDiskSpaceException(e)) {
-                LOGGER.error("Failed to persist tag: {}", e.getMessage(), e);
+                LOGGER.error("Failed to persist note for history ID {}.", historyId, e);
             }
         }
     }

@@ -21,10 +21,9 @@ package org.zaproxy.zap.view.table;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.SortedMap;
-import java.util.SortedSet;
-import java.util.TreeMap;
-import java.util.TreeSet;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
 import javax.swing.event.TableModelEvent;
 import org.parosproxy.paros.model.HistoryReference;
 
@@ -58,10 +57,8 @@ public class DefaultHistoryReferencesTableModel
         return Arrays.copyOf(DEFAULT_COLUMNS, DEFAULT_COLUMNS.length);
     }
 
-    private ArrayList<DefaultHistoryReferencesTableEntry> hrefList;
-
-    private SortedMap<Integer, RowIndex> historyIdToRow;
-    private SortedSet<RowIndex> rowIndexes;
+    private final ArrayList<Row> rows = new ArrayList<>();
+    private Map<Integer, Row> historyIdToRow = new HashMap<>();
 
     /**
      * Constructs a {@code DefaultHistoryReferencesTableModel} with the default columns.
@@ -81,9 +78,6 @@ public class DefaultHistoryReferencesTableModel
      */
     public DefaultHistoryReferencesTableModel(final Column[] columns) {
         super(columns);
-        this.hrefList = new ArrayList<>();
-        this.historyIdToRow = new TreeMap<>();
-        this.rowIndexes = new TreeSet<>();
     }
 
     @Override
@@ -103,7 +97,7 @@ public class DefaultHistoryReferencesTableModel
 
     @Override
     public int getRowCount() {
-        return hrefList.size();
+        return rows.size();
     }
 
     @Override
@@ -123,114 +117,78 @@ public class DefaultHistoryReferencesTableModel
 
     @Override
     public void addEntry(final DefaultHistoryReferencesTableEntry historyReference) {
-        hrefList.add(historyReference);
-        RowIndex rowIndex = new RowIndex(hrefList.size() - 1);
-        historyIdToRow.put(historyReference.getHistoryReference().getHistoryId(), rowIndex);
-        rowIndexes.add(rowIndex);
-        fireTableRowsInserted(rowIndex.getValue(), rowIndex.getValue());
+        // Read the ID before modifying either collection. A failed reference must not leave an
+        // invisible row that the table was never notified about.
+        Objects.requireNonNull(historyReference, "historyReference");
+        Integer id = historyReference.getHistoryReference().getHistoryId();
+        int index = rows.size();
+        Row row = new Row(historyReference, index);
+        rows.add(row);
+        row.previous = historyIdToRow.put(id, row);
+        fireTableRowsInserted(index, index);
     }
 
     @Override
     public void refreshEntryRow(final int historyReferenceId) {
-        final DefaultHistoryReferencesTableEntry entry = getEntryWithHistoryId(historyReferenceId);
-
-        if (entry != null) {
-            int rowIndex = getEntryRowIndex(historyReferenceId);
-            getEntryWithHistoryId(historyReferenceId).refreshCachedValues();
-
-            fireTableRowsUpdated(rowIndex, rowIndex);
+        Row row = historyIdToRow.get(historyReferenceId);
+        if (row != null) {
+            row.entry.refreshCachedValues();
+            fireTableRowsUpdated(row.index, row.index);
         }
     }
 
     public void refreshEntryRows() {
-        if (hrefList.isEmpty()) {
+        if (rows.isEmpty()) {
             return;
         }
-
-        for (DefaultHistoryReferencesTableEntry entry : hrefList) {
-            entry.refreshCachedValues();
+        for (Row row : rows) {
+            row.entry.refreshCachedValues();
         }
-
-        fireTableChanged(new TableModelEvent(this, 0, hrefList.size() - 1));
+        fireTableChanged(new TableModelEvent(this, 0, rows.size() - 1));
     }
 
     @Override
     public void removeEntry(final int historyReferenceId) {
-        Integer key = historyReferenceId;
-        RowIndex rowIndex = historyIdToRow.get(key);
-        if (rowIndex != null) {
-            hrefList.remove(rowIndex.getValue());
-            historyIdToRow.remove(key);
-            rowIndexes.remove(rowIndex);
-            decreaseRowIndexes(rowIndex);
-
-            fireTableRowsDeleted(rowIndex.getValue(), rowIndex.getValue());
+        Integer id = historyReferenceId;
+        Row row = historyIdToRow.remove(id);
+        if (row == null) {
+            return;
         }
-    }
-
-    /**
-     * Decreases, by one unit, all the row indexes greater than or equal to {@code fromRowIndex}
-     * contained in {@code rowIndexes}.
-     *
-     * @param fromRowIndex the start row index
-     * @see #rowIndexes
-     */
-    private void decreaseRowIndexes(RowIndex fromRowIndex) {
-        RowIndex[] indexes = removeRowIndexes(fromRowIndex);
-        for (RowIndex rowIndex : indexes) {
-            rowIndex.decreaseValue();
+        if (row.previous != null) {
+            historyIdToRow.put(id, row.previous);
         }
-        rowIndexes.addAll(Arrays.asList(indexes));
-    }
-
-    /**
-     * Removes and returns all the row indexes greater than or equal to {@code fromRowIndex}
-     * contained in {@code rowIndexes}.
-     *
-     * @param fromRowIndex the start row index
-     * @return the removed row indexes
-     * @see #rowIndexes
-     */
-    private RowIndex[] removeRowIndexes(RowIndex fromRowIndex) {
-        SortedSet<RowIndex> indexes = rowIndexes.tailSet(fromRowIndex);
-        RowIndex[] removedIndexes = new RowIndex[indexes.size()];
-        removedIndexes = indexes.toArray(removedIndexes);
-        indexes.clear();
-        return removedIndexes;
+        int index = row.index;
+        rows.remove(index);
+        // The map and the list share the same row objects. Only the shifted suffix changes.
+        for (int i = index; i < rows.size(); i++) {
+            rows.get(i).index = i;
+        }
+        fireTableRowsDeleted(index, index);
     }
 
     @Override
     public void clear() {
-        hrefList.clear();
-        hrefList.trimToSize();
-
-        historyIdToRow = new TreeMap<>();
-        rowIndexes = new TreeSet<>();
-
+        rows.clear();
+        rows.trimToSize();
+        historyIdToRow = new HashMap<>();
         fireTableDataChanged();
     }
 
     @Override
     public int getEntryRowIndex(final int historyReferenceId) {
-        final RowIndex rowIndex = historyIdToRow.get(historyReferenceId);
-        if (rowIndex != null) {
-            return rowIndex.getValue();
-        }
-        return -1;
+        Row row = historyIdToRow.get(historyReferenceId);
+        return row == null ? -1 : row.index;
     }
 
     @Override
     public DefaultHistoryReferencesTableEntry getEntryWithHistoryId(final int historyId) {
-        final int row = getEntryRowIndex(historyId);
-        if (row != -1) {
-            return hrefList.get(row);
-        }
-        return null;
+        Row row = historyIdToRow.get(historyId);
+        return row == null ? null : row.entry;
     }
 
     @Override
     public DefaultHistoryReferencesTableEntry getEntry(final int rowIndex) {
-        return hrefList.get(rowIndex);
+        return rows.get(rowIndex).entry;
     }
 
     /**
@@ -277,42 +235,15 @@ public class DefaultHistoryReferencesTableModel
         return null;
     }
 
-    /**
-     * A row index, as opposed to an {@code Integer} it allows to change its value.
-     *
-     * <p>Used for mappings between history IDs and row indexes.
-     *
-     * @see DefaultHistoryReferencesTableModel#historyIdToRow
-     * @see DefaultHistoryReferencesTableModel#rowIndexes
-     */
-    private static class RowIndex implements Comparable<RowIndex> {
+    /** Lookups address the most recently appended row for an ID, even after a deletion. */
+    private static final class Row {
+        private final DefaultHistoryReferencesTableEntry entry;
+        private int index;
+        private Row previous;
 
-        private int value;
-
-        public RowIndex(int value) {
-            this.value = value;
-        }
-
-        public void decreaseValue() {
-            this.value -= 1;
-        }
-
-        public int getValue() {
-            return value;
-        }
-
-        @Override
-        public int compareTo(RowIndex other) {
-            if (other == null) {
-                return 1;
-            }
-
-            if (value > other.value) {
-                return 1;
-            } else if (value < other.value) {
-                return -1;
-            }
-            return 0;
+        private Row(DefaultHistoryReferencesTableEntry entry, int index) {
+            this.entry = entry;
+            this.index = index;
         }
     }
 }

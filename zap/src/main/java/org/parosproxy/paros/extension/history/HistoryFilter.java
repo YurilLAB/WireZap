@@ -20,7 +20,9 @@
 package org.parosproxy.paros.extension.history;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -39,11 +41,12 @@ public class HistoryFilter {
     public static final String[] NOTES_OPTIONS = {NOTES_IGNORE, NOTES_PRESENT, NOTES_ABSENT};
 
     private List<String> methodList = new ArrayList<>();
-    private List<Integer> codeList = new ArrayList<>();
+    private final Set<Integer> codeList = new LinkedHashSet<>();
     private List<String> riskList = new ArrayList<>();
     private List<String> confidenceList = new ArrayList<>();
-    private List<String> tagList = new ArrayList<>();
-    private String note = null;
+    private final Set<String> tagList = new LinkedHashSet<>();
+    private String note;
+    private Boolean requiredNote;
     private List<Pattern> urlIncPatternList = new ArrayList<>();
     private List<Pattern> urlExcPatternList = new ArrayList<>();
 
@@ -80,75 +83,79 @@ public class HistoryFilter {
         this.tagList.clear();
         this.riskList.clear();
         this.confidenceList.clear();
-        this.note = null;
+        setNote(null);
+        // The pattern lists can belong to the caller and can be immutable.
+        urlIncPatternList = new ArrayList<>();
+        urlExcPatternList = new ArrayList<>();
     }
 
     public boolean matches(HistoryReference historyRef) {
+        if (historyRef == null) {
+            return false;
+        }
         try {
-            if (methodList.size() > 0 && !methodList.contains(historyRef.getMethod())) {
+            // A full message read here can trigger a database query for each row.
+            if (requiredNote != null && requiredNote != historyRef.hasNote()) {
                 return false;
             }
-            if (codeList.size() > 0 && !codeList.contains(historyRef.getStatusCode())) {
-                return false;
+            return (methodList.isEmpty() || methodList.contains(historyRef.getMethod()))
+                    && (codeList.isEmpty() || codeList.contains(historyRef.getStatusCode()))
+                    && (tagList.isEmpty() || matchesTags(historyRef))
+                    && ((riskList.isEmpty() && confidenceList.isEmpty())
+                            || matchesAlerts(historyRef))
+                    && matchesUrl(historyRef);
+        } catch (RuntimeException e) {
+            LOGGER.warn("Unable to evaluate the History filter for this row.", e);
+            return false;
+        }
+    }
+
+    private boolean matchesTags(HistoryReference reference) {
+        for (String tag : reference.getTags()) {
+            if (tagList.contains(tag)) {
+                return true;
             }
-            boolean foundTag = false;
-            if (tagList.size() > 0) {
-                for (String tag : historyRef.getTags()) {
-                    if (tagList.contains(tag)) {
-                        foundTag = true;
-                        break;
-                    }
-                }
-                if (!foundTag) {
+        }
+        return false;
+    }
+
+    private boolean matchesAlerts(HistoryReference reference) {
+        for (Alert alert : reference.getAlerts()) {
+            if ((riskList.isEmpty() || riskList.contains(Alert.MSG_RISK[alert.getRisk()]))
+                    && (confidenceList.isEmpty()
+                            || confidenceList.contains(
+                                    Alert.MSG_CONFIDENCE[alert.getConfidence()]))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean matchesUrl(HistoryReference reference) {
+        boolean include = urlIncPatternList != null && !urlIncPatternList.isEmpty();
+        boolean exclude = urlExcPatternList != null && !urlExcPatternList.isEmpty();
+        if (!include && !exclude) {
+            return true;
+        }
+        var uri = reference.getURI();
+        if (uri == null) {
+            return false;
+        }
+        String url = uri.toString();
+        if (exclude) {
+            for (Pattern pattern : urlExcPatternList) {
+                if (pattern.matcher(url).matches()) {
                     return false;
                 }
             }
-            boolean foundAlert = false;
-            if (riskList.size() > 0 || confidenceList.size() > 0) {
-                for (Alert alert : historyRef.getAlerts()) {
-                    if ((riskList.isEmpty() || riskList.contains(Alert.MSG_RISK[alert.getRisk()]))
-                            && (confidenceList.isEmpty()
-                                    || confidenceList.contains(
-                                            Alert.MSG_CONFIDENCE[alert.getConfidence()]))) {
-                        foundAlert = true;
-                        break;
-                    }
-                }
-                if (!foundAlert) {
-                    return false;
+        }
+        if (include) {
+            for (Pattern pattern : urlIncPatternList) {
+                if (pattern.matcher(url).matches()) {
+                    return true;
                 }
             }
-            if (note != null && !note.equals(NOTES_IGNORE)) {
-                String noteStr = historyRef.getHttpMessage().getNote();
-                boolean notePresent = noteStr != null && noteStr.length() > 0;
-                if (note.equals(NOTES_PRESENT) != notePresent) {
-                    return false;
-                }
-            }
-            String url = historyRef.getURI().toString();
-            if (this.urlExcPatternList != null && this.urlExcPatternList.size() > 0) {
-                for (Pattern p : this.urlExcPatternList) {
-                    if (p.matcher(url).matches()) {
-                        return false;
-                    }
-                }
-            }
-            if (this.urlIncPatternList != null && this.urlIncPatternList.size() > 0) {
-                // URL include patterns work slightly differently
-                // If any are supplied then one must match for the record to be included
-                boolean matched = false;
-                for (Pattern p : this.urlIncPatternList) {
-                    if (p.matcher(url).matches()) {
-                        matched = true;
-                        break;
-                    }
-                }
-                if (!matched) {
-                    return false;
-                }
-            }
-        } catch (Exception e) {
-            LOGGER.error(e.getMessage(), e);
+            return false;
         }
         return true;
     }
@@ -158,13 +165,13 @@ public class HistoryFilter {
         if (methodList.size() > 0) {
             sb.append(Constant.messages.getString("history.filter.desc.label.methods"));
         }
-        if (codeList.size() > 0) {
+        if (!codeList.isEmpty()) {
             if (sb.length() > 0) {
                 sb.append(", ");
             }
             sb.append(Constant.messages.getString("history.filter.desc.label.codes"));
         }
-        if (tagList.size() > 0) {
+        if (!tagList.isEmpty()) {
             if (sb.length() > 0) {
                 sb.append(", ");
             }
@@ -176,7 +183,7 @@ public class HistoryFilter {
             }
             sb.append(Constant.messages.getString("history.filter.desc.label.alerts"));
         }
-        if (note != null && !note.equals(NOTES_IGNORE)) {
+        if (requiredNote != null) {
             if (sb.length() > 0) {
                 sb.append(", ");
             }
@@ -222,7 +229,7 @@ public class HistoryFilter {
                 sb.append(' ');
             }
         }
-        if (codeList.size() > 0) {
+        if (!codeList.isEmpty()) {
             empty = false;
             sb.append(Constant.messages.getString("history.filter.label.codes"));
             sb.append(' ');
@@ -256,7 +263,7 @@ public class HistoryFilter {
             }
             sb.append(' ');
         }
-        if (tagList.size() > 0) {
+        if (!tagList.isEmpty()) {
             empty = false;
             sb.append(Constant.messages.getString("history.filter.label.tags"));
             sb.append(' ');
@@ -278,11 +285,21 @@ public class HistoryFilter {
                 sb.append(' ');
             }
         }
-        if (note != null && !note.equals(NOTES_IGNORE)) {
+        if (requiredNote != null) {
             empty = false;
             sb.append(Constant.messages.getString("history.filter.label.notes"));
             sb.append(' ');
-            sb.append(note);
+            sb.append(note).append(' ');
+        }
+        if (urlIncPatternList != null && !urlIncPatternList.isEmpty()) {
+            empty = false;
+            sb.append(Constant.messages.getString("history.filter.label.urlincregex"));
+            sb.append(urlIncPatternList.size()).append(' ');
+        }
+        if (urlExcPatternList != null && !urlExcPatternList.isEmpty()) {
+            empty = false;
+            sb.append(Constant.messages.getString("history.filter.label.urlexcregex"));
+            sb.append(urlExcPatternList.size());
         }
         if (empty) {
             sb.append(Constant.messages.getString("history.filter.label.off"));
@@ -291,11 +308,9 @@ public class HistoryFilter {
     }
 
     public void setNote(Object selectedItem) {
-        if (selectedItem == null) {
-            note = null;
-        } else {
-            note = selectedItem.toString();
-        }
+        note = selectedItem == null ? null : selectedItem.toString();
+        requiredNote =
+                note == null || note.equals(NOTES_IGNORE) ? null : note.equals(NOTES_PRESENT);
     }
 
     public List<Pattern> getUrlIncPatternList() {

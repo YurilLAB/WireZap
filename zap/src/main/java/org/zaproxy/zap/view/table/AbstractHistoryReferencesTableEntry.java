@@ -40,10 +40,10 @@ public abstract class AbstractHistoryReferencesTableEntry implements HistoryRefe
     private static final Date EMPTY_DATE = new Date(0L);
 
     static {
-        PLACE_HOLDER_VALUES[Column.HREF_ID.ordinal()] = Integer.toString(0);
+        PLACE_HOLDER_VALUES[Column.HREF_ID.ordinal()] = 0;
         PLACE_HOLDER_VALUES[Column.REQUEST_TIMESTAMP.ordinal()] = EMPTY_DATE;
         PLACE_HOLDER_VALUES[Column.RESPONSE_TIMESTAMP.ordinal()] = EMPTY_DATE;
-        PLACE_HOLDER_VALUES[Column.HREF_TYPE.ordinal()] = Integer.toString(0);
+        PLACE_HOLDER_VALUES[Column.HREF_TYPE.ordinal()] = 0;
         PLACE_HOLDER_VALUES[Column.HREF_TYPE_INFO.ordinal()] = HrefTypeInfo.NO_TYPE;
         PLACE_HOLDER_VALUES[Column.METHOD.ordinal()] = STRING_VALUE_NOT_LOADED;
         PLACE_HOLDER_VALUES[Column.URL.ordinal()] = STRING_VALUE_NOT_LOADED;
@@ -52,7 +52,7 @@ public abstract class AbstractHistoryReferencesTableEntry implements HistoryRefe
         PLACE_HOLDER_VALUES[Column.STATUS_CODE.ordinal()] = 0;
         PLACE_HOLDER_VALUES[Column.STATUS_REASON.ordinal()] = STRING_VALUE_NOT_LOADED;
         PLACE_HOLDER_VALUES[Column.RTT.ordinal()] = 0;
-        PLACE_HOLDER_VALUES[Column.SIZE_MESSAGE.ordinal()] = 0;
+        PLACE_HOLDER_VALUES[Column.SIZE_MESSAGE.ordinal()] = 0L;
         PLACE_HOLDER_VALUES[Column.SIZE_REQUEST_HEADER.ordinal()] = 0;
         PLACE_HOLDER_VALUES[Column.SIZE_REQUEST_BODY.ordinal()] = 0;
         PLACE_HOLDER_VALUES[Column.SIZE_RESPONSE_HEADER.ordinal()] = 0;
@@ -221,7 +221,7 @@ public abstract class AbstractHistoryReferencesTableEntry implements HistoryRefe
             case RESPONSE_TIMESTAMP:
                 return new Date(System.currentTimeMillis());
             case HREF_TYPE:
-                return Integer.toString(0);
+                return 0;
             case HREF_TYPE_INFO:
                 return "Manual";
             case METHOD:
@@ -239,6 +239,7 @@ public abstract class AbstractHistoryReferencesTableEntry implements HistoryRefe
             case RTT:
                 return 1000;
             case SIZE_MESSAGE:
+                return 1000L;
             case SIZE_REQUEST_HEADER:
             case SIZE_REQUEST_BODY:
             case SIZE_RESPONSE_HEADER:
@@ -284,6 +285,7 @@ public abstract class AbstractHistoryReferencesTableEntry implements HistoryRefe
             case RTT:
                 return Integer.class;
             case SIZE_MESSAGE:
+                return Long.class;
             case SIZE_REQUEST_HEADER:
             case SIZE_REQUEST_BODY:
             case SIZE_RESPONSE_HEADER:

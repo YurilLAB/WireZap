@@ -25,7 +25,7 @@ import java.awt.GridBagLayout;
 import java.awt.HeadlessException;
 import java.awt.Insets;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Vector;
 import java.util.regex.Pattern;
@@ -62,7 +62,7 @@ public class HistoryFilterPlusDialog extends AbstractDialog {
     private JButton btnCancel = null;
     private JPanel jPanel1 = null;
     private int exitResult = JOptionPane.CANCEL_OPTION;
-    private HistoryFilter filter = new HistoryFilter();
+    private volatile HistoryFilter filter = new HistoryFilter();
 
     private JButton btnReset = null;
     private JPanel jPanel2 = null;
@@ -195,14 +195,18 @@ public class HistoryFilterPlusDialog extends AbstractDialog {
                         public void actionPerformed(java.awt.event.ActionEvent e) {
 
                             try {
-                                filter.setMethods(methodList.getSelectedValuesList());
-                                filter.setCodes(codeList.getSelectedValuesList());
-                                filter.setTags(tagList.getSelectedValuesList());
-                                filter.setRisks(riskList.getSelectedValuesList());
-                                filter.setReliabilities(confidenceList.getSelectedValuesList());
-                                filter.setNote(notesComboBox.getSelectedItem());
-                                filter.setUrlIncPatternList(strToRegexList(regexInc.getText()));
-                                filter.setUrlExcPatternList(strToRegexList(regexExc.getText()));
+                                // Rows may arrive during editing. Publish both patterns and the
+                                // other controls together only after validation succeeds.
+                                var next = new HistoryFilter();
+                                next.setUrlIncPatternList(strToRegexList(regexInc.getText()));
+                                next.setUrlExcPatternList(strToRegexList(regexExc.getText()));
+                                next.setMethods(methodList.getSelectedValuesList());
+                                next.setCodes(codeList.getSelectedValuesList());
+                                next.setTags(tagList.getSelectedValuesList());
+                                next.setRisks(riskList.getSelectedValuesList());
+                                next.setReliabilities(confidenceList.getSelectedValuesList());
+                                next.setNote(notesComboBox.getSelectedItem());
+                                filter = next;
                                 exitResult = JOptionPane.OK_OPTION;
                                 HistoryFilterPlusDialog.this.dispose();
                             } catch (PatternSyntaxException e1) {
@@ -268,7 +272,22 @@ public class HistoryFilterPlusDialog extends AbstractDialog {
     }
 
     public int showDialog() {
+        // Closing the window without applying is equivalent to Cancel, including after Clear.
+        exitResult = JOptionPane.CANCEL_OPTION;
+        var lists = List.of(methodList, codeList, tagList, riskList, confidenceList);
+        var selections = lists.stream().map(JList::getSelectedIndices).toList();
+        int note = notesComboBox.getSelectedIndex();
+        String include = regexInc.getText();
+        String exclude = regexExc.getText();
         this.setVisible(true);
+        if (exitResult == JOptionPane.CANCEL_OPTION) {
+            for (int i = 0; i < lists.size(); i++) {
+                lists.get(i).setSelectedIndices(selections.get(i));
+            }
+            notesComboBox.setSelectedIndex(note);
+            regexInc.setText(include);
+            regexExc.setText(exclude);
+        }
         return exitResult;
     }
 
@@ -287,8 +306,7 @@ public class HistoryFilterPlusDialog extends AbstractDialog {
                         @Override
                         public void actionPerformed(java.awt.event.ActionEvent e) {
 
-                            exitResult = JOptionPane.NO_OPTION;
-                            // Unset everything
+                            // Clear the controls. Apply commits the change.
                             methodList.setSelectedIndices(new int[0]);
                             codeList.setSelectedIndices(new int[0]);
                             tagList.setSelectedIndices(new int[0]);
@@ -297,7 +315,6 @@ public class HistoryFilterPlusDialog extends AbstractDialog {
                             notesComboBox.setSelectedItem(HistoryFilter.NOTES_IGNORE);
                             regexInc.setText("");
                             regexExc.setText("");
-                            filter.reset();
                         }
                     });
         }
@@ -545,22 +562,15 @@ public class HistoryFilterPlusDialog extends AbstractDialog {
     }
 
     public void setAllTags(List<String> allTags) {
-        List<String> selected = tagList.getSelectedValuesList();
-        int[] inds = new int[allTags.size()];
-        Arrays.fill(inds, -1);
-
-        getTagModel().clear();
-        int i = 0;
-        for (String tag : allTags) {
-            getTagModel().addElement(tag);
-        }
-        for (Object sel : selected) {
-            if (getTagModel().contains(sel)) {
-                inds[i] = getTagModel().indexOf(sel);
+        var selected = new HashSet<>(tagList.getSelectedValuesList());
+        var model = getTagModel();
+        model.clear();
+        model.addAll(allTags);
+        for (int i = 0; i < model.size() && !selected.isEmpty(); i++) {
+            if (selected.remove(model.get(i))) {
+                tagList.addSelectionInterval(i, i);
             }
-            i++;
         }
-        tagList.setSelectedIndices(inds);
     }
 
     public HistoryFilter getFilter() {

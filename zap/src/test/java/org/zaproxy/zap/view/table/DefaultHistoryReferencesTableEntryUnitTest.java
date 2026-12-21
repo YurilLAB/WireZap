@@ -22,6 +22,7 @@ package org.zaproxy.zap.view.table;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 
@@ -46,6 +47,37 @@ class DefaultHistoryReferencesTableEntryUnitTest {
     @AfterAll
     static void afterAll() {
         Constant.messages = null;
+    }
+
+    @Test
+    void numericPlaceholdersAndPrototypesMatchTheColumnAndLoadedValueTypes() {
+        var columns =
+                new Column[] {
+                    Column.HREF_ID,
+                    Column.HREF_TYPE,
+                    Column.SIZE_MESSAGE,
+                    Column.SIZE_REQUEST_HEADER,
+                    Column.SIZE_REQUEST_BODY,
+                    Column.SIZE_RESPONSE_HEADER,
+                    Column.SIZE_RESPONSE_BODY,
+                    Column.SESSION_ID
+                };
+        var reference = mock(HistoryReference.class);
+        given(reference.getResponseBodyLength()).willReturn(Integer.MAX_VALUE);
+        given(reference.getRequestHeaderLength()).willReturn(512);
+        var entry = new DefaultHistoryReferencesTableEntry(reference, columns);
+        for (var column : columns) {
+            var type = AbstractHistoryReferencesTableEntry.getColumnClass(column);
+            assertInstanceOf(type, entry.getValue(column), column.name());
+            assertInstanceOf(
+                    type,
+                    AbstractHistoryReferencesTableEntry.getPlaceHolderValue(column),
+                    column.name());
+            assertInstanceOf(
+                    type,
+                    AbstractHistoryReferencesTableEntry.getPrototypeValue(column),
+                    column.name());
+        }
     }
 
     @Test
