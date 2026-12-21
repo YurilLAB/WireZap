@@ -446,7 +446,6 @@ public final class Constant {
 
     private static final Logger LOGGER = LogManager.getLogger(Constant.class);
 
-    private FileChannel homeLockFileChannel;
     private FileLock homeLock;
 
     public static String getEyeCatcher() {
@@ -870,25 +869,42 @@ public final class Constant {
         messages = new I18N(locale);
     }
 
-    boolean acquireHomeLock() {
+    synchronized boolean acquireHomeLock() {
+        // Opening another channel for the same file and closing it can release the
+        // process's original lock on some platforms.
+        if (homeLock != null && homeLock.isValid()) {
+            return false;
+        }
         try {
             Path lockFile = Paths.get(zapHome, ".homelock");
-            if (Files.notExists(lockFile)) {
-                Files.createFile(lockFile);
+            FileChannel channel =
+                    FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+            try {
+                FileLock acquired = channel.tryLock();
+                if (acquired == null) {
+                    System.err.println(
+                            "The home directory is already in use. Close other instances using "
+                                    + zapHome);
+                    return false;
+                }
+                homeLock = acquired;
+                return true;
+            } finally {
+                if (homeLock == null || homeLock.channel() != channel) {
+                    channel.close();
+                }
             }
-            homeLockFileChannel = FileChannel.open(lockFile, StandardOpenOption.WRITE);
-            homeLock = homeLockFileChannel.tryLock();
-            if (homeLock == null) {
-                System.err.println(
-                        "The home directory is already in use. Ensure no other ZAP instances are running with the same home directory: "
-                                + zapHome);
-                return false;
-            }
-            return true;
         } catch (Exception e) {
-            System.err.println("Failed to acquire home directory lock.");
-            e.printStackTrace();
+            System.err.println("Failed to acquire home directory lock for " + zapHome + ".");
+            e.printStackTrace(System.err);
             return false;
+        }
+    }
+
+    synchronized void releaseHomeLock() throws IOException {
+        if (homeLock != null) {
+            homeLock.channel().close();
+            homeLock = null;
         }
     }
 

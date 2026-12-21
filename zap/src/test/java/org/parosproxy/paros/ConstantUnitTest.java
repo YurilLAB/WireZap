@@ -34,9 +34,11 @@ import static org.mockito.Mockito.mock;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
@@ -60,6 +62,7 @@ class ConstantUnitTest {
     @TempDir static Path tempDir;
     private Path zapInstallDir;
     private Path zapHomeDir;
+    private Constant constant;
 
     @BeforeEach
     void before() throws Exception {
@@ -70,6 +73,9 @@ class ConstantUnitTest {
 
     @AfterEach
     void after() throws Exception {
+        if (constant != null) {
+            constant.releaseHomeLock();
+        }
         Configurator.reconfigure(
                 ConstantUnitTest.class.getResource("/log4j2-test.properties").toURI());
     }
@@ -90,11 +96,11 @@ class ConstantUnitTest {
         Constant.setZapInstall(zapInstallDir.toString());
         Constant.setZapHome(zapHomeDir.toString());
         // When
-        new Constant();
+        constant = new Constant();
         // Then
         assertHomeFile("config.xml", configContents);
         assertHomeFile("log4j2.properties", log4jContents);
-        assertHomeFile(".homelock", "");
+        assertHomeLock();
         assertHomeDirs();
         assertThat(Files.walk(zapHomeDir).count(), is(equalTo(8L)));
     }
@@ -105,7 +111,7 @@ class ConstantUnitTest {
         Constant.setZapInstall(zapInstallDir.toString());
         Constant.setZapHome(zapHomeDir.toString());
         // When
-        new Constant();
+        constant = new Constant();
         // Then
         assertHomeFile("config.xml", defaultConfigContents());
         assertThat(
@@ -114,7 +120,7 @@ class ConstantUnitTest {
                 is(false));
         assertHomeFile("log4j2.properties", defaultContents("log4j2-home.properties"));
         assertHomeFile("zap.log", is(not(emptyString())));
-        assertHomeFile(".homelock", "");
+        assertHomeLock();
         assertHomeDirs();
         assertThat(Files.walk(zapHomeDir).count(), is(equalTo(9L)));
     }
@@ -130,7 +136,7 @@ class ConstantUnitTest {
         Constant.setZapInstall(zapInstallDir.toString());
         Constant.setZapHome(zapHomeDir.toString());
 
-        new Constant();
+        constant = new Constant();
 
         assertThat(
                 Files.getPosixFilePermissions(zapHomeDir),
@@ -192,7 +198,7 @@ class ConstantUnitTest {
         Constant.setZapInstall(zapInstallDir.toString());
         Constant.setZapHome(zapHomeDir.toString());
 
-        new Constant();
+        constant = new Constant();
 
         assertThat(
                 new ZapXmlConfiguration(configFile.toFile()).getBoolean("callhome.tel.enabled"),
@@ -200,15 +206,37 @@ class ConstantUnitTest {
     }
 
     @Test
-    void shouldNotAcquireHomeLockAgain() {
+    void shouldNotAcquireHomeLockAgain() throws IOException {
         // Given
         Constant.setZapInstall(zapInstallDir.toString());
         Constant.setZapHome(zapHomeDir.toString());
-        Constant constant = new Constant();
+        constant = new Constant();
         // When
         boolean acquired = constant.acquireHomeLock();
         // Then
         assertThat(acquired, is(equalTo(false)));
+        constant.releaseHomeLock();
+        constant.releaseHomeLock();
+        assertHomeFile(".homelock", "");
+        assertTrue(constant.acquireHomeLock());
+    }
+
+    @Test
+    void failedLockAttemptDoesNotPreventRetryOrTruncateAnExistingFile() throws IOException {
+        Constant.setZapInstall(zapInstallDir.toString());
+        Constant.setZapHome(zapHomeDir.toString());
+        constant = new Constant();
+        constant.releaseHomeLock();
+        Path lock = zapHomeDir.resolve(".homelock");
+        Files.writeString(lock, "retained");
+        try (FileChannel channel = FileChannel.open(lock, StandardOpenOption.WRITE);
+                var owner = channel.lock()) {
+            assertThat(constant.acquireHomeLock(), is(false));
+            assertTrue(owner.isValid());
+        }
+        assertTrue(constant.acquireHomeLock());
+        constant.releaseHomeLock();
+        assertEquals("retained", Files.readString(lock));
     }
 
     @Test
@@ -219,7 +247,7 @@ class ConstantUnitTest {
         Constant.setZapInstall(zapInstallDir.toString());
         Constant.setZapHome(zapHomeDir.toString());
         // When
-        new Constant();
+        constant = new Constant();
         // Then
         assertHomeFile("config.xml", defaultConfigContents());
         assertHomeFile(getNameBackupMalformedConfig(), malformedConfig);
@@ -233,7 +261,7 @@ class ConstantUnitTest {
         Constant.setZapInstall(zapInstallDir.toString());
         Constant.setZapHome(zapHomeDir.toString());
         // When
-        new Constant();
+        constant = new Constant();
         // Then
         assertHomeFile("log4j2.properties", log4jContents);
         assertHomeFileNotExists("zap.log");
@@ -247,7 +275,7 @@ class ConstantUnitTest {
         String log4jContents = "log4j.rootLogger...";
         homeFile("log4j.properties", log4jContents);
         // When
-        new Constant();
+        constant = new Constant();
         // Then
         assertHomeFileNotExists("log4j.properties");
         assertHomeFile("log4j.properties.bak", log4jContents);
@@ -263,7 +291,7 @@ class ConstantUnitTest {
         String log4jContentsBackup = "backup";
         homeFile("log4j.properties.bak", log4jContentsBackup);
         // When
-        new Constant();
+        constant = new Constant();
         // Then
         assertHomeFile("log4j.properties", log4jContents);
         assertHomeFile("log4j.properties.bak", log4jContentsBackup);
@@ -281,6 +309,13 @@ class ConstantUnitTest {
 
     private void assertHomeFileNotExists(String name) throws IOException {
         assertThat(Files.exists(zapHomeDir.resolve(name)), is(false));
+    }
+
+    private void assertHomeLock() throws IOException {
+        // Windows blocks reads of exclusively locked bytes. Size metadata is still available.
+        Path lock = zapHomeDir.resolve(".homelock");
+        assertTrue(Files.isRegularFile(lock));
+        assertEquals(0L, Files.size(lock));
     }
 
     private void assertHomeDirs() {
