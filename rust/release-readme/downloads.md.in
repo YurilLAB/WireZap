@@ -1,0 +1,9 @@
+**[Latest release · {version}](https://github.com/YurilLAB/WireZap/releases/latest)** · [Check your download](#check-your-download) · [Installation](#install-wirezap) · [SHA256SUMS](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v{version}/SHA256SUMS)
+
+| Download for {version} | SHA-256 |
+| --- | --- |
+| [Windows x64 · MSI](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v{version}/WireZap_{version}_Windows_x64.msi) | `{msi}` |
+| [Debian / Ubuntu · DEB](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v{version}/WireZap_{version}_Linux_amd64.deb) | `{deb}` |
+| [Linux x86-64 · tar.gz](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v{version}/WireZap_{version}_Linux_x86_64.tar.gz) | `{archive}` |
+
+The MSI and DEB include Java. The Linux archive requires Java 17 or 21. [Release notes](https://github.com/YurilLAB/WireZap/releases/tag/wirezap-v{version}) · [GitHub build attestations](https://github.com/YurilLAB/WireZap/attestations) · [Roadmap and validation](docs/roadmap-status.md)

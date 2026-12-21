@@ -100,4 +100,18 @@ Set `wirezapVersion` in [gradle.properties](gradle.properties) to the three-part
 
     GitHub attestations bind the artifacts to the repository, workflow and revision. The MSI does not include a Windows Authenticode certificate. If verification fails, keep the release in draft. Preserve published tags and assets and use a new patch version for corrections.
 
-11. After verifying the public files, update [Download WireZap](README.md#download-wirezap) and [Check your download](README.md#check-your-download) together on `main`. Copy the three SHA-256 values from the verified release's `SHA256SUMS`. Use versioned download links so each hash stays paired with the same file. Update the version, installation filenames and the attestation command's source commit. Run the README checks on each download and confirm they reject a different file with the same name. Keep the published tag on the tested build.
+11. Check [Update WireZap downloads](https://github.com/YurilLAB/WireZap/actions/workflows/wirezap-downloads.yml) after publication. The [workflow](.github/workflows/wirezap-downloads.yml) updates [Download WireZap](README.md#download-wirezap) and [Check your download](README.md#check-your-download) together on `main` for the latest stable `wirezap-vX.Y.Z` release. It verifies the package digests against the attested `SHA256SUMS` for the tagged commit. Only `README.md` changes. The tag and release files stay on the tested build. Run the README checks on each public download and confirm they reject a different file with the same name.
+
+    To preview the diff in the Actions log without writing, run this command.
+
+    ```sh
+    gh workflow run wirezap-downloads.yml --ref main
+    ```
+
+    To apply the update after resolving a failed check or a concurrent edit, use the command below. It also works if you published from another workflow with `GITHUB_TOKEN`, which [does not trigger the release workflow](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow). Both commands use the current latest release. A matching README produces no commit.
+
+    ```sh
+    gh workflow run wirezap-downloads.yml --ref main -f apply=true
+    ```
+
+    Edit the [Markdown templates](rust/release-readme/README.md) to change the generated sections. Keep the package names and checksum order in the two workflows in sync.

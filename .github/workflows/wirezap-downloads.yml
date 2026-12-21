@@ -1,0 +1,158 @@
+name: Update WireZap downloads
+
+on:
+  release:
+    types: [published, released]
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Commit changes to README.md on main (default is preview only)'
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: wirezap-downloads
+  cancel-in-progress: false
+
+# Ignore download counts but catch a replacement or a change of latest release
+# between verification and the conditional README update.
+env:
+  RELEASE_FIELDS: '[.id, .tag_name, .target_commitish, .draft, .prerelease, (.assets | sort_by(.name) | map([.id, .name, .state, .digest]))]'
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'YurilLAB/WireZap' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'release' && !github.event.release.draft &&
+        !github.event.release.prerelease && startsWith(github.event.release.tag_name, 'wirezap-v')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      tag: ${{ steps.verify.outputs.tag }}
+      source: ${{ steps.verify.outputs.source }}
+      snapshot: ${{ steps.verify.outputs.snapshot }}
+      original: ${{ steps.render.outputs.original }}
+      content: ${{ steps.render.outputs.content }}
+      changed: ${{ steps.render.outputs.changed }}
+    steps:
+      - name: Verify the latest stable release against the attested checksums
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          repo="repos/$GITHUB_REPOSITORY"
+          for attempt in 1 2 3 4; do
+            gh api "$repo/releases/latest" > release.json
+            tag=$(jq -er 'select(.draft == false and .prerelease == false and .published_at != null) | .tag_name' release.json)
+            [[ -z "$PUBLISHED_TAG" || "$PUBLISHED_TAG" == "$tag" ]] && break
+            if [[ "$attempt" == 4 ]]; then
+              echo "The published tag is not the latest release. Leaving README.md alone." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          [[ "$tag" =~ ^wirezap-v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "Invalid WireZap tag"; exit 1; }
+          version=${BASH_REMATCH[1]}
+          source=$(gh api "$repo/commits/$tag" --jq .sha)
+          [[ "$source" =~ ^[0-9a-f]{40}$ ]]
+          jq -e --arg source "$source" '.target_commitish == $source' release.json
+
+          digest() {
+            jq -er --arg name "$1" --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/$1" '
+              [.assets[] | select(.name == $name)] |
+              if length == 1 and .[0].state == "uploaded" and .[0].size > 0 and
+                 .[0].browser_download_url == $url and (.[0].digest | test("^sha256:[0-9a-f]{64}$"))
+              then .[0].digest[7:] else error("Missing or invalid release asset: " + $name) end' release.json
+          }
+          # Recreate the exact SHA256SUMS bytes from GitHub's asset digests in
+          # wirezap-release.yml order. No installer download or execution is needed.
+          msi="WireZap_${version}_Windows_x64.msi"
+          deb="WireZap_${version}_Linux_amd64.deb"
+          archive="WireZap_${version}_Linux_x86_64.tar.gz"
+          for file in "$msi" "$deb" "$archive" wirezap-linux.cdx.json; do
+            sha=$(digest "$file")
+            printf '%s  %s\n' "$sha" "$file"
+          done > SHA256SUMS
+          sums=$(digest SHA256SUMS)
+          echo "$sums  SHA256SUMS" | sha256sum --check --strict
+          gh attestation verify SHA256SUMS --repo "$GITHUB_REPOSITORY" --source-digest "$source" \
+            --source-ref refs/heads/main --deny-self-hosted-runners \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/wirezap-release.yml"
+          snapshot=$(jq -cS "$RELEASE_FIELDS" release.json | sha256sum | cut -d' ' -f1)
+          {
+            echo "tag=$tag"
+            echo "source=$source"
+            echo "snapshot=$snapshot"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.verify.outputs.tag != ''
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: rust
+      - name: Test and preview the README update
+        if: steps.verify.outputs.tag != ''
+        id: render
+        working-directory: rust
+        shell: bash
+        env:
+          TAG: ${{ steps.verify.outputs.tag }}
+          SOURCE: ${{ steps.verify.outputs.source }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          cargo test --locked -p wirezap-release-readme
+          mapfile -t hashes < <(cut -d' ' -f1 "$RUNNER_TEMP/SHA256SUMS")
+          candidate="$RUNNER_TEMP/README.md"
+          cargo run --locked -q -p wirezap-release-readme -- "$TAG" "$SOURCE" "${hashes[@]:0:3}" < ../README.md > "$candidate"
+          if cmp -s ../README.md "$candidate"; then
+            echo "README.md already matches $TAG at $SOURCE." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          diff -u ../README.md "$candidate" || test "$?" -eq 1
+          echo "Verified $TAG at $SOURCE. See the diff in the run log." >> "$GITHUB_STEP_SUMMARY"
+          original=$(git rev-parse HEAD:README.md)
+          content=$(base64 -w0 "$candidate")
+          {
+            echo "original=$original"
+            echo "content=$content"
+            echo "changed=true"
+          } >> "$GITHUB_OUTPUT"
+
+  update:
+    needs: prepare
+    if: needs.prepare.outputs.changed == 'true' && (github.event_name == 'release' || inputs.apply)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      # No checkout, builds or execution of repository code with the write token.
+      - name: Commit only README.md if the release and original file still match
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SOURCE: ${{ needs.prepare.outputs.source }}
+          EXPECTED: ${{ needs.prepare.outputs.snapshot }}
+          ORIGINAL: ${{ needs.prepare.outputs.original }}
+          CONTENT: ${{ needs.prepare.outputs.content }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          [[ -n "$CONTENT" && "$ORIGINAL" =~ ^[0-9a-f]{40}$ ]]
+          [[ $(gh api "$repo/commits/$TAG" --jq .sha) == "$SOURCE" ]]
+          current=$(gh api "$repo/releases/latest" | jq -cS "$RELEASE_FIELDS" | sha256sum | cut -d' ' -f1)
+          [[ "$current" == "$EXPECTED" ]] || { echo "The latest release changed. Run again."; exit 1; }
+          gh api --method PUT "$repo/contents/README.md" -f branch=main -f sha="$ORIGINAL" \
+            -f message="Refresh WireZap downloads for $TAG" -f content="$CONTENT" --jq .commit.html_url

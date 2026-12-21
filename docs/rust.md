@@ -75,6 +75,7 @@ targets. [Build and test](../BUILDING.md#rust-components)
 | [`js-calls-fixture`](../rust/js-calls-fixture/README.md) | Simulates child process failures and replies for adapter tests. Excluded from distributions. | `JsCallsUnitTest` |
 | [`report-benchmark`](../rust/report-benchmark/README.md) | Checks the exact sensitive text highlighted in synthetic desktop reports and measures review time on Java 17 and 21. Excluded from distributions. | `ReportSensitiveTextUnitTest` |
 | [`history-benchmark`](../rust/history-benchmark/README.md) | Checks the desktop History table's row order, lookups, tags and note filtering while timing edits. Excluded from distributions. | `HistoryTableUnitTest` |
+| [`release-readme`](../rust/release-readme/README.md) | Renders the download links, SHA-256 checks and installation instructions for published releases. Excluded from distributions. | None |
 
 On Linux, `./gradlew :zap:distLinux -PbundleRust=true` runs a locked release build of the shipping crate
 and puts the executable in `tools/`. All Linux benchmarks and both reproducibility builds use this variant.

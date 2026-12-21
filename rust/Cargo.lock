@@ -703,6 +703,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wirezap-release-readme"
+version = "0.1.0"
+
+[[package]]
 name = "wirezap-report-benchmark"
 version = "0.1.0"
 

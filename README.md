@@ -13,6 +13,8 @@ WireZap extends ZAP with its own Adaptive Spider, crawl-coverage and assessment-
 
 ## Download WireZap
 
+<!-- wirezap:downloads -->
+
 **[Latest release · 1.0.0](https://github.com/YurilLAB/WireZap/releases/latest)** · [Check your download](#check-your-download) · [Installation](#install-wirezap) · [SHA256SUMS](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v1.0.0/SHA256SUMS)
 
 | Download for 1.0.0 | SHA-256 |
@@ -22,6 +24,8 @@ WireZap extends ZAP with its own Adaptive Spider, crawl-coverage and assessment-
 | [Linux x86-64 · tar.gz](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v1.0.0/WireZap_1.0.0_Linux_x86_64.tar.gz) | `b52a2ef32b729055d461be8e781bd75017820ca28cf81abe3c81c7e616cec280` |
 
 The MSI and DEB include Java. The Linux archive requires Java 17 or 21. [Release notes](https://github.com/YurilLAB/WireZap/releases/tag/wirezap-v1.0.0) · [GitHub build attestations](https://github.com/YurilLAB/WireZap/attestations) · [Roadmap and validation](docs/roadmap-status.md)
+
+<!-- /wirezap:downloads -->
 
 **Published benchmarks:** On 20 December 2026, WireZap found 711 of 777 vulnerable cases in four selected OWASP Benchmark Java categories, versus 547–548 for ZAP 2.17.1. In a separate 584-case simulated application benchmark, it detected 197–198 of 265 vulnerabilities and reported 18 false positives, compared with 163–164 and 30 for stock ZAP. These are project-run tests of specific revisions and configurations, not independent certification or results for the entire OWASP Benchmark. The methods, limitations and recorded results are available for review.
 
@@ -134,6 +138,8 @@ Crawling the same site, WireZap's Adaptive Spider, sending changes, reached 463 
 
 ### Check your download
 
+<!-- wirezap:instructions -->
+
 Open a terminal in the folder where you saved the [1.0.0 download](#download-wirezap). Copy the command for your file and keep the original filename. It reads the file locally and compares its SHA-256 with the published value. **Only install if you see `OK`.** If the check fails, verify the filename and version, then download a fresh copy from the release page.
 
 **Windows x64 installer · PowerShell**
@@ -177,6 +183,8 @@ After [checking the file](#check-your-download), install it for your platform.
 | Windows x64 | Open the `_Windows_x64.msi` installer. | **Start → WireZap** |
 | Ubuntu or Debian amd64 | Run `sudo apt install ./WireZap_1.0.0_Linux_amd64.deb` in the download folder. | Applications menu or `/opt/wirezap/bin/WireZap` |
 | Other Linux x86-64 | Extract `_Linux_x86_64.tar.gz` and install Java 17 or 21. | Run `./zap.sh` from the extracted directory. |
+
+<!-- /wirezap:instructions -->
 
 The Debian package is tested on Ubuntu 24.04. Use the archive if your system lacks the required libraries.
 
