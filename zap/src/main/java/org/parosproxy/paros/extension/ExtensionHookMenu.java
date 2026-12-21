@@ -171,6 +171,17 @@ public class ExtensionHookMenu {
      */
     private List<JMenuItem> onlineMenuList;
 
+    /**
+     * The WireZap menu items added to this extension hook: WireZap's own features, gathered in one
+     * menu of the main menu bar so they are easy to find.
+     *
+     * <p>Lazily initialised.
+     *
+     * @see #addWireZapMenuItem(ZapMenuItem)
+     * @see #getWireZapMenus()
+     */
+    private List<JMenuItem> wireZapMenuList;
+
     // ZAP: Added static block.
     static {
         // XXX temporary "hack" to check if ZAP is in GUI mode.
@@ -232,6 +243,10 @@ public class ExtensionHookMenu {
 
     List<JMenuItem> getOnlineMenus() {
         return unmodifiableList(onlineMenuList);
+    }
+
+    List<JMenuItem> getWireZapMenus() {
+        return unmodifiableList(wireZapMenuList);
     }
 
     /**
@@ -530,6 +545,21 @@ public class ExtensionHookMenu {
             onlineMenuList = createList();
         }
         onlineMenuList.add(menuItem);
+    }
+
+    /**
+     * Adds a menu item to the WireZap menu, which gathers WireZap's own features (the Adaptive
+     * Spider, the report review, the walkthrough) in one place. The items of each extension are
+     * kept together, set apart from other extensions' items by a separator. A feature may also keep
+     * an item in its usual menu; the WireZap menu item must then be a separate instance.
+     *
+     * @param menuItem the WireZap menu item
+     */
+    public void addWireZapMenuItem(ZapMenuItem menuItem) {
+        if (wireZapMenuList == null) {
+            wireZapMenuList = createList();
+        }
+        wireZapMenuList.add(menuItem);
     }
 
     public JMenuItem getMenuSeparator() {

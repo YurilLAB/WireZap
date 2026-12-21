@@ -127,23 +127,24 @@ public class ExtensionAlert extends ExtensionAdaptor
 
             extensionHook.getHookMenu().addReportMenuItem(createRedactedSummaryItem());
             var reviewReport = new ZapMenuItem("wirezap.reportreview.menu");
-            reviewReport.addActionListener(
-                    event -> {
-                        String counts = null;
-                        String findings = null;
-                        if (!Constant.isLowMemoryOptionSet()) {
-                            AlertTreeModel model = getTreeModel();
-                            counts = RedactedAlertSummary.from(model).text();
-                            findings = FindingsReport.from(model).text(LocalDate.now());
-                        }
-                        new ReportReviewDialog(
-                                        getView().getMainFrame(),
-                                        counts,
-                                        findings,
-                                        ReportPdfHandoff::openDraft)
-                                .setVisible(true);
-                    });
+            reviewReport.addActionListener(event -> openReportReview());
             extensionHook.getHookMenu().addReportMenuItem(reviewReport);
+            // The same two actions in the WireZap menu, next to WireZap's other features.
+            var wireZapReview =
+                    new ZapMenuItem(
+                            "wirezap.menu.reportreview",
+                            Constant.messages.getString("wirezap.reportreview.menu"),
+                            null);
+            wireZapReview.addActionListener(event -> openReportReview());
+            extensionHook.getHookMenu().addWireZapMenuItem(wireZapReview);
+            ZapMenuItem wireZapSummary =
+                    new ZapMenuItem(
+                            "wirezap.menu.alertsummary",
+                            Constant.messages.getString("wirezap.alertsummary.menu"),
+                            null);
+            wireZapSummary.setEnabled(!Constant.isLowMemoryOptionSet());
+            wireZapSummary.addActionListener(event -> exportRedactedSummary(wireZapSummary));
+            extensionHook.getHookMenu().addWireZapMenuItem(wireZapSummary);
             extensionHook.getHookView().addStatusPanel(getAlertPanel());
 
             ExtensionHelp.enableHelpKey(getAlertPanel(), "ui.tabs.alerts");
@@ -151,6 +152,28 @@ public class ExtensionAlert extends ExtensionAdaptor
         extensionHook.addSessionListener(this);
         extensionHook.addOptionsChangedListener(this);
         extensionHook.addApiImplementor(new AlertAPI(this));
+    }
+
+    /** Opens Review and Redact Report on the current alerts (Report and WireZap menus). */
+    private void openReportReview() {
+        try {
+            String counts = null;
+            String findings = null;
+            if (!Constant.isLowMemoryOptionSet()) {
+                AlertTreeModel model = getTreeModel();
+                counts = RedactedAlertSummary.from(model).text();
+                findings = FindingsReport.from(model).text(LocalDate.now());
+            }
+            new ReportReviewDialog(
+                            getView().getMainFrame(), counts, findings, ReportPdfHandoff::openDraft)
+                    .setVisible(true);
+        } catch (RuntimeException e) {
+            LOGGER.error("Review and Redact Report could not open: {}", e.getMessage(), e);
+            getView()
+                    .showWarningDialog(
+                            Constant.messages.getString(
+                                    "wirezap.reportreview.openFailed", String.valueOf(e)));
+        }
     }
 
     private ZapMenuItem createRedactedSummaryItem() {

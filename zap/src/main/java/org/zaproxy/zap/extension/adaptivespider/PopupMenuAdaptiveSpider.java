@@ -22,7 +22,6 @@ package org.zaproxy.zap.extension.adaptivespider;
 import org.parosproxy.paros.Constant;
 import org.parosproxy.paros.control.Control;
 import org.parosproxy.paros.model.SiteNode;
-import org.parosproxy.paros.view.View;
 import org.zaproxy.zap.view.messagecontainer.http.HttpMessageContainer;
 import org.zaproxy.zap.view.popup.PopupMenuItemSiteNodeContainer;
 
@@ -61,11 +60,6 @@ class PopupMenuAdaptiveSpider extends PopupMenuItemSiteNodeContainer {
 
     @Override
     protected void performAction(SiteNode siteNode) {
-        String url =
-                siteNode.getHistoryReference() == null
-                        ? siteNode.getNodeName()
-                        : siteNode.getHistoryReference().getURI().toString();
-        new AdaptiveSpiderDialog(View.getSingleton().getMainFrame(), extension, url)
-                .setVisible(true);
+        extension.showDialog(ExtensionAdaptiveSpider.urlOf(siteNode));
     }
 }

@@ -1155,8 +1155,56 @@ public class ExtensionLoader {
         addMenuHelper(menuBar.getMenuReport(), hookMenu.getReportMenus());
         addMenuHelper(menuBar.getMenuOnline(), hookMenu.getOnlineMenus());
         addMenuHelper(menuBar.getMenuImport(), hookMenu.getImport());
+        addWireZapMenuItems(menuBar.getMenuWireZap(), hookMenu.getWireZapMenus());
 
         addMenuHelper(view.getPopupList(), hookMenu.getPopupMenus());
+    }
+
+    /**
+     * Adds one extension's WireZap menu items together, after a separator when the menu already
+     * holds another extension's items.
+     */
+    static void addWireZapMenuItems(JMenu menu, List<JMenuItem> items) {
+        boolean first = true;
+        for (JMenuItem item : items) {
+            if (item == null) {
+                continue;
+            }
+            if (first && menu.getMenuComponentCount() > 0) {
+                menu.addSeparator();
+            }
+            first = false;
+            menu.add(item);
+        }
+        menu.revalidate();
+    }
+
+    /**
+     * Removes one extension's WireZap menu items, and the separators left at either end or next to
+     * each other.
+     */
+    static void removeWireZapMenuItems(JMenu menu, List<JMenuItem> items) {
+        for (JMenuItem item : items) {
+            if (item != null) {
+                menu.remove(item);
+            }
+        }
+        java.awt.Component previous = null;
+        for (int i = 0; i < menu.getMenuComponentCount(); i++) {
+            java.awt.Component c = menu.getMenuComponent(i);
+            boolean separator = c instanceof javax.swing.JSeparator;
+            if (separator
+                    && (previous == null
+                            || previous instanceof javax.swing.JSeparator
+                            || i == menu.getMenuComponentCount() - 1)) {
+                menu.remove(i);
+                i = -1;
+                previous = null;
+                continue;
+            }
+            previous = c;
+        }
+        menu.revalidate();
     }
 
     private void addMenuHelper(JMenu menu, List<JMenuItem> items) {
@@ -1219,6 +1267,7 @@ public class ExtensionLoader {
         removeMenuHelper(menuBar.getMenuReport(), hookMenu.getReportMenus());
         removeMenuHelper(menuBar.getMenuOnline(), hookMenu.getOnlineMenus());
         removeMenuHelper(menuBar.getMenuImport(), hookMenu.getImport());
+        removeWireZapMenuItems(menuBar.getMenuWireZap(), hookMenu.getWireZapMenus());
 
         removeMenuHelper(view.getPopupList(), hookMenu.getPopupMenus());
     }

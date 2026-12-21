@@ -1,6 +1,20 @@
 # WireZap Adaptive Spider
 
-The Adaptive Spider is WireZap's own HTTP crawler. It runs alongside the Traditional, AJAX and Client spiders and does not replace them. It is opt-in. No scan, plan or packaged script starts it. You start it from its dialog (right-click a site or request, then **Attack > Adaptive Spider...**) or with `adaptiveSpider/action/scan`.
+The Adaptive Spider is WireZap's own HTTP crawler. It runs alongside the Traditional, AJAX and Client spiders and does not replace them. It is opt-in. No scan, plan or packaged script starts it. You start it yourself, from the desktop or with `adaptiveSpider/action/scan`.
+
+## Starting it from the desktop
+
+Since 21 December 2026 the desktop offers it in several places:
+
+- **WireZap menu:** *New Adaptive Spider Scan...*, *Adaptive Spider Results* (shows its tab) and *Adaptive Spider Options...*. The WireZap menu also holds *Review and Redact Report...*, *Redacted Alert Summary...* and *WireZap Walkthrough...*, which stay in the Report and Help menus as well.
+- **Tools > Adaptive Spider...**, and right-click a site or request, then **Attack > Adaptive Spider...**. Both open the scan dialog at the URL selected in the Sites tree.
+- **The Adaptive Spider tab** at the bottom of the window: *New Scan*, the progress of each scan with Pause and Stop, and its results in four lists: *Pages* (every request, with its status and why a page was not verified; select a row to see its request and response), *Gaps*, *Not Sent* (actions refused for their risk) and *Attack Surface*.
+- **Quick Start, Automated Scan:** pick *Adaptive Spider (WireZap, read only)* in the spider box next to *Use ajax spider*, and set that box to *Always* (with *If Modern* it runs only when the site looks like a modern web application). It crawls as the guest and is always read only there. It runs pages in a browser when the browser chosen is Chrome or Edge. An `http://` URL that redirects to the same host on `https://` is crawled at the `https://` URL. The choice is added after the other spiders Quick Start offers, so it is never the default, and it is not offered at all when no other spider is there to be the default.
+- **Tools > Options > Adaptive Spider:** the defaults of the scans you start (budgets, depth, requests in flight, read only, browser, well-known files, script analysis, GraphQL introspection). No option starts a scan.
+
+In the dialog, *Context* starts at *None*, which crawls the start URL's own site (its scheme, host and port, and the folder of its path). Pick a context to crawl what it includes and as its users; the dialog lists the context's users and refuses a start URL the context does not include, since that crawl would send nothing. A dialog that cannot start a scan stays open with what you typed.
+
+A scan you start on the desktop that ends having found nothing says why, in a message and at the top of its tab: a start URL outside the chosen context or matching an exclude pattern, Protected mode, a site that did not answer, or a fault. When the start URL redirected to the same host on `https://`, which the crawl treats as another site, the message offers to start again there.
 
 It crawls as the guest first, then as each user you choose. It keeps one state per identity, page template and page shape, and records which identity can reach which route. Every cap, budget and lost session is recorded as a gap.
 

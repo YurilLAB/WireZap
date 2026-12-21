@@ -216,6 +216,64 @@ class ExtensionLoaderUnitTest {
         assertThat(actions, contains("Action C"));
     }
 
+    @Test
+    void shouldGroupEachExtensionsWireZapMenuItemsBetweenSeparators() {
+        // Given
+        javax.swing.JMenu menu = new javax.swing.JMenu();
+        javax.swing.JMenuItem spider = new javax.swing.JMenuItem("spider");
+        javax.swing.JMenuItem results = new javax.swing.JMenuItem("results");
+        javax.swing.JMenuItem review = new javax.swing.JMenuItem("review");
+        javax.swing.JMenuItem walkthrough = new javax.swing.JMenuItem("walkthrough");
+        // When
+        ExtensionLoader.addWireZapMenuItems(menu, List.of(spider, results));
+        ExtensionLoader.addWireZapMenuItems(menu, List.of());
+        ExtensionLoader.addWireZapMenuItems(menu, Arrays.asList(null, review));
+        ExtensionLoader.addWireZapMenuItems(menu, List.of(walkthrough));
+        // Then
+        assertThat(
+                menuText(menu), contains("spider", "results", "-", "review", "-", "walkthrough"));
+    }
+
+    @Test
+    void shouldRemoveWireZapMenuItemsWithoutLeavingSeparatorsAtTheEdgesOrTogether() {
+        // Given
+        javax.swing.JMenu menu = new javax.swing.JMenu();
+        javax.swing.JMenuItem spider = new javax.swing.JMenuItem("spider");
+        javax.swing.JMenuItem review = new javax.swing.JMenuItem("review");
+        javax.swing.JMenuItem walkthrough = new javax.swing.JMenuItem("walkthrough");
+        ExtensionLoader.addWireZapMenuItems(menu, List.of(spider));
+        ExtensionLoader.addWireZapMenuItems(menu, List.of(review));
+        ExtensionLoader.addWireZapMenuItems(menu, List.of(walkthrough));
+        // When / Then
+        ExtensionLoader.removeWireZapMenuItems(menu, List.of(review));
+        assertThat(menuText(menu), contains("spider", "-", "walkthrough"));
+        ExtensionLoader.removeWireZapMenuItems(menu, List.of(spider));
+        assertThat(menuText(menu), contains("walkthrough"));
+        ExtensionLoader.removeWireZapMenuItems(menu, List.of(walkthrough));
+        assertThat(menuText(menu), org.hamcrest.Matchers.empty());
+    }
+
+    @Test
+    void shouldKeepTheWireZapMenuItemsAHookAdds() {
+        // Given
+        ExtensionHookMenu hookMenu = new ExtensionHookMenu();
+        org.zaproxy.zap.view.ZapMenuItem item =
+                new org.zaproxy.zap.view.ZapMenuItem("wirezap.test", "Test", null);
+        // When
+        hookMenu.addWireZapMenuItem(item);
+        // Then
+        assertThat(hookMenu.getWireZapMenus(), contains(item));
+        assertThat(new ExtensionHookMenu().getWireZapMenus(), org.hamcrest.Matchers.empty());
+    }
+
+    private static List<String> menuText(javax.swing.JMenu menu) {
+        List<String> text = new java.util.ArrayList<>();
+        for (java.awt.Component c : menu.getMenuComponents()) {
+            text.add(c instanceof javax.swing.JMenuItem item ? item.getText() : "-");
+        }
+        return text;
+    }
+
     private <T> T throwThrowable(T arg) throws Throwable {
         throw new Throwable();
     }

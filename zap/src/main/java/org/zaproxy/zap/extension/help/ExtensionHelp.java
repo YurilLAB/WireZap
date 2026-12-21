@@ -166,6 +166,16 @@ public class ExtensionHelp extends ExtensionAdaptor {
                             new WireZapWalkthroughDialog(getView().getMainFrame())
                                     .setVisible(true));
             extensionHook.getHookMenu().addHelpMenuItem(walkthrough);
+            var wireZapWalkthrough =
+                    new ZapMenuItem(
+                            "wirezap.menu.walkthrough",
+                            Constant.messages.getString("wirezap.walkthrough.menu"),
+                            null);
+            wireZapWalkthrough.addActionListener(
+                    event ->
+                            new WireZapWalkthroughDialog(getView().getMainFrame())
+                                    .setVisible(true));
+            extensionHook.getHookMenu().addWireZapMenuItem(wireZapWalkthrough);
 
             extensionHook.getHookView().addMainToolBarComponent(new JToolBar.Separator());
             extensionHook.getHookView().addMainToolBarComponent(this.getHelpButton());

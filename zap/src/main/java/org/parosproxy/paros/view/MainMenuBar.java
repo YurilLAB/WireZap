@@ -106,6 +106,7 @@ public class MainMenuBar extends JMenuBar {
     // ZAP: Added standard report menu
     private JMenu menuReport = null;
     private JMenu menuOnline = null;
+    private JMenu menuWireZap = null;
 
     public MainMenuBar() {
         super();
@@ -119,6 +120,7 @@ public class MainMenuBar extends JMenuBar {
         this.add(getMenuAnalyse());
         this.add(getMenuReport());
         this.add(getMenuTools());
+        this.add(getMenuWireZap());
         this.add(getMenuImport());
         this.add(getMenuOnline());
         this.add(getMenuHelp());
@@ -199,6 +201,22 @@ public class MainMenuBar extends JMenuBar {
             menuTools.add(getMenuToolsOptions());
         }
         return menuTools;
+    }
+
+    /**
+     * Gets the WireZap menu, which gathers WireZap's own features (the Adaptive Spider, the report
+     * review, the walkthrough) in one place.
+     *
+     * @return the WireZap menu
+     */
+    public JMenu getMenuWireZap() {
+        if (menuWireZap == null) {
+            menuWireZap = new javax.swing.JMenu();
+            menuWireZap.setText(Constant.messages.getString("menu.wirezap"));
+            menuWireZap.setMnemonic(Constant.messages.getChar("menu.wirezap.mnemonic"));
+            menuWireZap.setName("menu.wirezap");
+        }
+        return menuWireZap;
     }
 
     /**

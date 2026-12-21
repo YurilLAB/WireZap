@@ -23,10 +23,14 @@ import java.awt.Dimension;
 import java.awt.Frame;
 import java.util.ArrayList;
 import java.util.List;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.parosproxy.paros.Constant;
 import org.parosproxy.paros.control.Control;
+import org.parosproxy.paros.model.Model;
 import org.parosproxy.paros.view.View;
 import org.zaproxy.zap.extension.adaptivespider.crawl.ActionPolicy;
+import org.zaproxy.zap.extension.adaptivespider.crawl.Canonicalizer;
 import org.zaproxy.zap.extension.users.ExtensionUserManagement;
 import org.zaproxy.zap.model.Context;
 import org.zaproxy.zap.users.User;
@@ -38,37 +42,168 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
 
     private static final long serialVersionUID = 1L;
 
-    private static final String FIELD_URL = "adaptiveSpider.dialog.url";
-    private static final String FIELD_CONTEXT = "adaptiveSpider.dialog.context";
-    private static final String FIELD_USERS = "adaptiveSpider.dialog.users";
-    private static final String FIELD_GUEST = "adaptiveSpider.dialog.guest";
-    private static final String FIELD_MINUTES = "adaptiveSpider.dialog.minutes";
-    private static final String FIELD_REQUESTS = "adaptiveSpider.dialog.requests";
-    private static final String FIELD_READ_ONLY = "adaptiveSpider.dialog.readOnly";
-    private static final String FIELD_CHANGES_WARNING = "adaptiveSpider.dialog.changesWarning";
-    private static final String FIELD_ALLOWLIST = "adaptiveSpider.dialog.allowlist";
-    private static final String FIELD_BROWSER = "adaptiveSpider.dialog.browser";
-    private static final String FIELD_FROM_SESSION = "adaptiveSpider.dialog.fromSession";
+    private static final Logger LOGGER = LogManager.getLogger(AdaptiveSpiderDialog.class);
+
+    static final String FIELD_URL = "adaptiveSpider.dialog.url";
+    static final String FIELD_CONTEXT = "adaptiveSpider.dialog.context";
+    static final String FIELD_USERS = "adaptiveSpider.dialog.users";
+    static final String FIELD_USERS_HINT = "adaptiveSpider.dialog.usersHint";
+    static final String FIELD_GUEST = "adaptiveSpider.dialog.guest";
+    static final String FIELD_MINUTES = "adaptiveSpider.dialog.minutes";
+    static final String FIELD_REQUESTS = "adaptiveSpider.dialog.requests";
+    static final String FIELD_READ_ONLY = "adaptiveSpider.dialog.readOnly";
+    static final String FIELD_CHANGES_WARNING = "adaptiveSpider.dialog.changesWarning";
+    static final String FIELD_ALLOWLIST = "adaptiveSpider.dialog.allowlist";
+    static final String FIELD_BROWSER = "adaptiveSpider.dialog.browser";
+    static final String FIELD_FROM_SESSION = "adaptiveSpider.dialog.fromSession";
+
+    /** The width the read-only warning wraps at, in pixels before display scaling. */
+    private static final int WARNING_WIDTH = 520;
 
     private final ExtensionAdaptiveSpider extension;
+    private final transient List<Context> contexts;
+    private final String noContext;
+    private boolean started;
 
     AdaptiveSpiderDialog(Frame owner, ExtensionAdaptiveSpider extension, String url) {
-        super(owner, "adaptiveSpider.dialog.title", new Dimension(560, 420));
+        super(owner, "adaptiveSpider.dialog.title", new Dimension(620, 480));
         this.extension = extension;
+        this.contexts = new ArrayList<>(Model.getSingleton().getSession().getContexts());
+        this.noContext = Constant.messages.getString("adaptiveSpider.dialog.context.none");
         AdaptiveSpiderParam p = extension.getParam();
-        addTextField(FIELD_URL, url);
-        addContextSelectField(FIELD_CONTEXT, null);
+        addTextField(FIELD_URL, url == null ? "" : url);
+        // "None" is a real choice: once a context is picked the combo box of the standard dialog
+        // could not go back, and a context without the start URL crawls nothing.
+        List<String> choices = new ArrayList<>();
+        choices.add(noContext);
+        for (Context c : contexts) {
+            choices.add(c.getName());
+        }
+        Context only = onlyContextHolding(url, contexts);
+        addComboField(FIELD_CONTEXT, choices, only == null ? noContext : only.getName());
         addTextField(FIELD_USERS, "");
+        addReadOnlyField(FIELD_USERS_HINT, "", false);
         addCheckBoxField(FIELD_GUEST, true);
         addNumberField(FIELD_MINUTES, 1, 1440, p.getMaxDurationMinutes());
         addNumberField(FIELD_REQUESTS, 1, 10_000_000, p.getMaxRequests());
         addCheckBoxField(FIELD_READ_ONLY, p.getActionMode() == ActionPolicy.Mode.READ_ONLY);
         addReadOnlyField(
                 FIELD_CHANGES_WARNING, Constant.messages.getString(FIELD_CHANGES_WARNING), true);
+        wrap(getField(FIELD_CHANGES_WARNING), Constant.messages.getString(FIELD_CHANGES_WARNING));
         addMultilineField(FIELD_ALLOWLIST, String.join("\n", p.getChangeAllowlist()));
         addCheckBoxField(FIELD_BROWSER, p.isBrowserByDefault());
         addCheckBoxField(FIELD_FROM_SESSION, false);
+        addFieldListener(FIELD_CONTEXT, e -> updateUsersHint());
+        updateUsersHint();
         pack();
+    }
+
+    /**
+     * Lets a read-only field's own text wrap: ZAP's look and feel turns HTML off in labels (so text
+     * from a page can never render as HTML), which left this warning cut off at the dialog's edge.
+     * The text is escaped, so only the wrapping is HTML.
+     */
+    static void wrap(java.awt.Component field, String text) {
+        if (field instanceof javax.swing.JLabel label) {
+            label.putClientProperty("html.disable", null);
+            label.setText(
+                    "<html><body style='width:"
+                            + WARNING_WIDTH
+                            + "px'>"
+                            + org.apache.commons.text.StringEscapeUtils.escapeHtml4(text)
+                            + "</body></html>");
+        }
+    }
+
+    /**
+     * The one context that holds the start URL, to pick it for the user, or {@code null} when none
+     * or several do.
+     */
+    static Context onlyContextHolding(String url, List<Context> contexts) {
+        if (url == null || url.isBlank()) {
+            return null;
+        }
+        Context found = null;
+        for (Context c : contexts) {
+            if (c.isInContext(url)) {
+                if (found != null) {
+                    return null;
+                }
+                found = c;
+            }
+        }
+        return found;
+    }
+
+    /**
+     * Why the start URL cannot be crawled in the context, or {@code null}: a context that does not
+     * hold the start URL leaves nothing in scope, and the crawl would end without a request.
+     */
+    static String startOutsideContext(String url, Context context) {
+        if (context == null) {
+            return null;
+        }
+        String requested;
+        try {
+            requested = new Canonicalizer(List.of()).canonicalize(url).getRequestUrl();
+        } catch (Canonicalizer.RejectedUrlException | RuntimeException e) {
+            return null; // Reported as a bad URL.
+        }
+        if (context.isInContext(requested) || context.isInContext(url)) {
+            return null;
+        }
+        return Constant.messages.getString(
+                "adaptiveSpider.dialog.error.notInContext", url, context.getName());
+    }
+
+    /** The names of the context's users, or an empty list. */
+    static List<String> userNames(Context context) {
+        List<String> names = new ArrayList<>();
+        if (context == null) {
+            return names;
+        }
+        ExtensionUserManagement um =
+                Control.getSingleton()
+                        .getExtensionLoader()
+                        .getExtension(ExtensionUserManagement.class);
+        if (um == null) {
+            return names;
+        }
+        for (User u : um.getContextUserAuthManager(context.getId()).getUsers()) {
+            names.add(u.getName());
+        }
+        return names;
+    }
+
+    private void updateUsersHint() {
+        Context context = selectedContext();
+        String hint;
+        if (context == null) {
+            hint = Constant.messages.getString("adaptiveSpider.dialog.usersHint.noContext");
+        } else {
+            List<String> names = userNames(context);
+            hint =
+                    names.isEmpty()
+                            ? Constant.messages.getString(
+                                    "adaptiveSpider.dialog.usersHint.none", context.getName())
+                            : Constant.messages.getString(
+                                    "adaptiveSpider.dialog.usersHint.some",
+                                    String.join(", ", names));
+        }
+        setFieldValue(FIELD_USERS_HINT, hint);
+    }
+
+    private Context selectedContext() {
+        String name = getStringValue(FIELD_CONTEXT);
+        if (name == null || name.equals(noContext)) {
+            return null;
+        }
+        for (Context c : contexts) {
+            if (c.getName().equals(name)) {
+                return c;
+            }
+        }
+        return null;
     }
 
     @Override
@@ -96,11 +231,13 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
             return Constant.messages.getString("adaptiveSpider.dialog.error.url");
         }
         try {
-            new org.zaproxy.zap.extension.adaptivespider.crawl.Canonicalizer(List.of())
-                    .canonicalize(url);
-        } catch (org.zaproxy.zap.extension.adaptivespider.crawl.Canonicalizer.RejectedUrlException
-                | RuntimeException e) {
+            new Canonicalizer(List.of()).canonicalize(url);
+        } catch (Canonicalizer.RejectedUrlException | RuntimeException e) {
             return Constant.messages.getString("adaptiveSpider.dialog.error.badUrl", url);
+        }
+        String outside = startOutsideContext(url, selectedContext());
+        if (outside != null) {
+            return outside;
         }
         try {
             policy();
@@ -137,7 +274,7 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
         if (names.isEmpty()) {
             return users;
         }
-        Context context = getContextValue(FIELD_CONTEXT);
+        Context context = selectedContext();
         if (context == null) {
             throw new IllegalArgumentException(
                     Constant.messages.getString("adaptiveSpider.dialog.error.context"));
@@ -148,6 +285,9 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
                         .getExtension(ExtensionUserManagement.class);
         for (String name : names.split(",")) {
             String n = name.trim();
+            if (n.isEmpty()) {
+                continue;
+            }
             User found = null;
             if (um != null) {
                 for (User u : um.getContextUserAuthManager(context.getId()).getUsers()) {
@@ -157,28 +297,54 @@ class AdaptiveSpiderDialog extends StandardFieldsDialog {
                 }
             }
             if (found == null) {
+                List<String> known = userNames(context);
                 throw new IllegalArgumentException(
-                        Constant.messages.getString("adaptiveSpider.dialog.error.user", n));
+                        known.isEmpty()
+                                ? Constant.messages.getString(
+                                        "adaptiveSpider.dialog.error.userNoneInContext",
+                                        n,
+                                        context.getName())
+                                : Constant.messages.getString(
+                                        "adaptiveSpider.dialog.error.userKnown",
+                                        n,
+                                        context.getName(),
+                                        String.join(", ", known)));
             }
             users.add(found);
         }
         return users;
     }
 
+    /** The dialog stays open, with what the user typed, when the scan did not start. */
+    @Override
+    protected boolean isHideOnSave() {
+        return started;
+    }
+
     @Override
     public void save() {
+        started = false;
         try {
             start();
+            started = true;
         } catch (IllegalArgumentException e) {
             View.getSingleton().showWarningDialog(this, e.getMessage());
+        } catch (RuntimeException e) {
+            // Whatever went wrong, say so: a scan that silently never starts looks like a hang.
+            LOGGER.error("Adaptive Spider could not start: {}", e.toString(), e);
+            View.getSingleton()
+                    .showWarningDialog(
+                            this,
+                            Constant.messages.getString(
+                                    "adaptiveSpider.error.startFailed", String.valueOf(e)));
         }
     }
 
     private void start() {
-        extension.startScan(
+        extension.startFromDesktop(
                 new ScanRequest(
                         getStringValue(FIELD_URL).trim(),
-                        getContextValue(FIELD_CONTEXT),
+                        selectedContext(),
                         users(),
                         getBoolValue(FIELD_GUEST),
                         getIntValue(FIELD_MINUTES),

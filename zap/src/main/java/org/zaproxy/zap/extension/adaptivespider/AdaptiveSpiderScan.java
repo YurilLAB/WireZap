@@ -113,9 +113,15 @@ public class AdaptiveSpiderScan implements GenericScanner2 {
         crawler.stop();
     }
 
+    /**
+     * Whether the scan no longer runs: stopped by the user, or ended by itself (as the other scans
+     * of the desktop report it, so the tab turns its Stop and Pause buttons off).
+     */
     @Override
     public boolean isStopped() {
-        return stopped || crawler.getStopReason() == Crawler.StopReason.STOPPED;
+        return stopped
+                || crawler.getStopReason() == Crawler.StopReason.STOPPED
+                || (started && crawler.isFinished());
     }
 
     @Override

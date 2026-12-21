@@ -56,6 +56,23 @@ public record ScanRequest(
         Boolean browser,
         boolean fromSession) {
 
+    /** The same request at another start URL (to start again where the site sent the crawl). */
+    public ScanRequest withUrl(String otherUrl) {
+        return new ScanRequest(
+                otherUrl,
+                context,
+                users,
+                guest,
+                minutes,
+                requests,
+                depth,
+                seed,
+                threadsPerHost,
+                actionPolicy,
+                browser,
+                fromSession);
+    }
+
     /** A request that does not start from the session. */
     public ScanRequest(
             String url,

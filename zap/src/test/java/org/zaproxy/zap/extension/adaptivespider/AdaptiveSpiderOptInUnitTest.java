@@ -20,6 +20,7 @@
 package org.zaproxy.zap.extension.adaptivespider;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
@@ -27,6 +28,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
@@ -61,6 +63,28 @@ class AdaptiveSpiderOptInUnitTest {
         verify(hook).addApiImplementor(any());
         verifyNoMoreInteractions(hook);
         assertThat(ext.getController().getAllScans().size(), is(0));
+    }
+
+    @Test
+    void theDesktopTabOnlyHearsOfScansAndCannotStopOneStarting() {
+        // The tab, menus and Quick Start choice open the dialog or start a scan the user asked
+        // for; the controller only tells the tab once a scan has started.
+        AdaptiveSpiderScan scan = mock(AdaptiveSpiderScan.class);
+        AdaptiveSpiderController controller = new AdaptiveSpiderController(r -> scan);
+        List<AdaptiveSpiderScan> heard = new ArrayList<>();
+        controller.setStartListener(heard::add);
+        assertThat(controller.getAllScans().size(), is(0));
+        controller.start("http://site.test/", null);
+        assertThat(heard, contains(scan));
+        verify(scan).start();
+        // A tab that fails does not keep the scan from running or its id from the caller.
+        controller.setStartListener(
+                s -> {
+                    throw new IllegalStateException("tab broken");
+                });
+        controller.start("http://site.test/", null);
+        verify(scan, times(2)).start();
+        assertThat(controller.getAllScans().size(), is(2));
     }
 
     @Test
