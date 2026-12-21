@@ -20,7 +20,7 @@ then adds the following defaults:
 | HTTPS Info | `httpsInfo` | 17 | Alpha | Inspect TLS configuration and supported HTTPS checks. |
 | Params | `params` | 0.1.0 | Release | Track observed parameters; preserve functionality moved out of core. |
 | Passive scanner rules, beta | `pscanrulesBeta` | 50 | Beta | Extend passive analysis with separately identified beta rules. |
-| OWASP PTK | `ptk` | 0.12.0 | Beta | Add browser-side security analysis through the PTK integration. |
+| OWASP PTK | `ptk` | 0.11.0 | Beta | Add browser-side security analysis through the PTK integration. |
 
 Upstream maturity labels are retained. Inclusion does not promote an alpha or beta add-on to release status.
 The selection does not enable every experimental scan pack or make every add-on action run automatically.
@@ -156,6 +156,21 @@ then starts Java CI and CodeQL on the new commit. Published downloads and instal
 unchanged. The Windows installer job compares the installed inventory against its 53 staged packages.
 A catalog error, a downgrade, a changed hash at the same URL or stale source notices stop the update.
 Review the workflow failure, update any affected source notices and rerun the checks.
+
+### Versions held back
+
+An update that passes the package checks can still make WireZap find less or crawl less, which only Java CI's
+detection and crawl gates show, after the bot has pushed it. When that happens, pin the add-on back to its last
+good version and list the failing version under `skippedVersions` in the manifest. The bot then keeps that pin
+while the catalog offers a skipped version, logs that it skipped it, and moves on as soon as a later version is
+published, which Java CI's gates then check again. Listing the pinned version itself as skipped stops the job.
+
+| Add-on | Pinned | Skipped | Why |
+| --- | --- | --- | --- |
+| Client (`client`) | 0.35.0 | 0.36.0 | With 0.36.0 and the other updates of 21 December 2026, the Client Spider reached 30 of the 37 pages of the museum maze where 32 is the baseline. 0.36.0 makes the browser stop waiting for slow pages sooner. |
+| OWASP PTK (`ptk`) | 0.11.0 | 0.12.0 | With 0.12.0, which bundles PTK 10.0.0 and its new catalogues, PTK reported DOM XSS on the corpus page `/scripted/`, whose script writes only fixed addresses to `location.href`. Browser-edition precision fell from 0.909 to 0.833. |
+
+To release a hold, remove the version from `skippedVersions`, pin it, and let Java CI's gates pass with it.
 
 To check the current selection without pushing changes, use the manual preview. It runs the package
 checks even when all pins match.

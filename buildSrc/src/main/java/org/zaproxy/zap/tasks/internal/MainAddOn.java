@@ -4,6 +4,7 @@
  * ZAP is an HTTP/HTTPS proxy for assessing web application security.
  *
  * Copyright 2022 The ZAP Development Team
+ * Changes made for WireZap are copyright The WireZap Development Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -22,6 +23,7 @@ package org.zaproxy.zap.tasks.internal;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import java.nio.file.Path;
+import java.util.List;
 
 public class MainAddOn {
 
@@ -32,6 +34,13 @@ public class MainAddOn {
 
     @JsonInclude(value = JsonInclude.Include.NON_DEFAULT)
     private boolean core;
+
+    /**
+     * Versions that failed WireZap's checks: {@code updateMainAddOns} keeps the current pin when
+     * the catalog offers one of them, and moves on once a later version is published.
+     */
+    @JsonInclude(value = JsonInclude.Include.NON_EMPTY)
+    private List<String> skippedVersions;
 
     public String getId() {
         return id;
@@ -55,6 +64,10 @@ public class MainAddOn {
 
     public boolean isCore() {
         return core;
+    }
+
+    public List<String> getSkippedVersions() {
+        return skippedVersions == null ? List.of() : skippedVersions;
     }
 
     public Path getOutputFile() {

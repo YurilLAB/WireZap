@@ -46,8 +46,10 @@ addOns:
   hash: "SHA-256:eadebd4ae60c1865f6811a276a643ebe954328e2e903447bf460d8b3ef691d7f"
   core: true
 - id: "client"
-  url: "https://github.com/zaproxy/zap-extensions/releases/download/client-v0.36.0/client-alpha-0.36.0.zap"
-  hash: "SHA-256:bf2a552d3a242731bdd116561bc6f4e2fa0041303b1e05061fff5c15b1891d26"
+  url: "https://github.com/zaproxy/zap-extensions/releases/download/client-v0.35.0/client-alpha-0.35.0.zap"
+  hash: "SHA-256:8d9128871abc99096f4a7865eee146bcd9191e48918965cf4aed981b09fe16c4"
+  skippedVersions:
+  - "0.36.0"
 - id: "commonlib"
   url: "https://github.com/zaproxy/zap-extensions/releases/download/commonlib-v1.45.0/commonlib-release-1.45.0.zap"
   hash: "SHA-256:f09eb7f64708be0781f7b443462d0fad33c272ccb115f0760522e00472750dfc"
@@ -139,8 +141,10 @@ addOns:
   url: "https://github.com/zaproxy/zap-extensions/releases/download/pscanrulesBeta-v50/pscanrulesBeta-beta-50.zap"
   hash: "SHA-256:a979f7cd5d8be10e0338b417e006ec1e2f6ec79101010d570ddb5199892e921b"
 - id: "ptk"
-  url: "https://github.com/zaproxy-addons/ptk/releases/download/v0.12.0/ptk-beta-0.12.0.zap"
-  hash: "SHA-256:d431a91a5344209cb1f826b6be26856269488b8be5579ddc008e4b22286ac992"
+  url: "https://github.com/zaproxy-addons/ptk/releases/download/v0.11.0/ptk-beta-0.11.0.zap"
+  hash: "SHA-256:24dc508dcf9e5fa2a5ba4524560ed60594a9aadeb6127d2f1b9a8e713eec3c95"
+  skippedVersions:
+  - "0.12.0"
 - id: "quickstart"
   url: "https://github.com/zaproxy/zap-extensions/releases/download/quickstart-v60/quickstart-release-60.zap"
   hash: "SHA-256:5b826775cd2a3b312bd54c36b59a354a5ced680be0e32f7317c142022f40e45e"

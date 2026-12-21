@@ -92,6 +92,19 @@ public abstract class UpdateMainAddOns extends DefaultTask {
             }
             var previous = RELEASE.matcher(mainAddOn.getUrl());
             var next = RELEASE.matcher(marketplaceAddOn.getUrl());
+            if (previous.matches() && mainAddOn.getSkippedVersions().contains(previous.group(2))) {
+                throw new IOException(
+                        "The pinned version of " + mainAddOn.getId() + " is listed as skipped");
+            }
+            if (next.matches() && mainAddOn.getSkippedVersions().contains(next.group(2))) {
+                getLogger()
+                        .lifecycle(
+                                "{}: {} is skipped, the pin stays at {}",
+                                mainAddOn.getId(),
+                                next.group(2),
+                                previous.matches() ? previous.group(2) : mainAddOn.getUrl());
+                continue;
+            }
             if (!previous.matches()
                     || !next.matches()
                     || !previous.group(1).equals(next.group(1))

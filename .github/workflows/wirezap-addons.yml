@@ -69,7 +69,7 @@ jobs:
           set -euo pipefail
           echo "Checked [$CATALOG](https://github.com/zaproxy/zap-admin/blob/$REVISION/$CATALOG)." >> "$GITHUB_STEP_SUMMARY"
           if git diff --quiet -- "$MANIFEST"; then
-            echo 'All bundled add-ons match the catalog.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'No pin changed: each add-on matches the catalog or skips its version (see the job log).' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           git diff --unified=0 -- "$MANIFEST" > "$RUNNER_TEMP/changes"
