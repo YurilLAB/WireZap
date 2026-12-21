@@ -414,7 +414,8 @@ jobs:
           $test = 'org.zaproxy.zap.extension.adaptivespider.crawl.JsCallsUnitTest.liveTheConsoleOfASinglePageAppIsCrawledThroughItsChunks'
           foreach ($folder in 'win64', 'win32') {
             $program = Join-Path $env:RUNNER_TEMP "installer-tools\$folder\tools\wirezap-js-calls.exe"
-            .\gradlew.bat :zap:test --tests $test "-Pwirezap.jsCalls=$program" --rerun
+            # Through the retry script, as on Linux: Git Bash by its path, not a bash that may be WSL's.
+            & "$env:ProgramFiles\Git\bin\bash.exe" .github/scripts/gradle-retry.sh :zap:test --tests $test "-Pwirezap.jsCalls=$program" --rerun
             if ($LASTEXITCODE -ne 0) {
               throw "The crawl through the $folder program failed."
             }
