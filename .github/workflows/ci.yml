@@ -2,6 +2,14 @@ name: Java CI
 
 on:
   workflow_dispatch:
+  # The add-on maintenance workflow runs every job on an update before it lands on main.
+  workflow_call:
+    inputs:
+      addon_pins:
+        description: The candidate zap/src/main/main-add-ons.yml, base64-encoded
+        type: string
+        required: false
+        default: ''
   push:
     branches:
       - main
@@ -27,6 +35,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - name: Check WireZap desktop artwork against its sources
         if: matrix.java == 17
         run: |
@@ -172,6 +187,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
@@ -230,6 +252,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - name: Install the pinned toolchain
         run: |
           rustup toolchain install
@@ -267,6 +296,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
@@ -345,6 +381,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-installer-tools
@@ -393,6 +436,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -502,6 +552,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
@@ -573,6 +630,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
@@ -672,6 +736,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
@@ -806,6 +877,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
@@ -866,10 +944,24 @@ jobs:
         with:
           persist-credentials: false
           path: first
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > first/zap/src/main/main-add-ons.yml
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           path: second
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > second/zap/src/main/main-add-ons.yml
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
@@ -947,6 +1039,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -1073,6 +1172,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
@@ -1139,6 +1245,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
@@ -1165,6 +1278,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
@@ -1211,6 +1331,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
@@ -1258,6 +1385,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
@@ -1285,6 +1419,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
@@ -1308,6 +1449,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the add-on pins under test
+        # Set when the add-on maintenance workflow checks an update before it lands.
+        if: inputs.addon_pins
+        shell: bash
+        env:
+          PINS: ${{ inputs.addon_pins }}
+        run: printf '%s' "$PINS" | base64 -d > zap/src/main/main-add-ons.yml
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'

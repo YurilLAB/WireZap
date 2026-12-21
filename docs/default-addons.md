@@ -151,17 +151,24 @@ loopback. Every installed add-on must report its expected ID, version, maturity 
 The bundle tests also check extension class files, declared resources, both platforms' drivers and
 the source notices for the seven curated additions.
 
-Only a verified update can change the manifest on `main`. The bot checks that neither repository moved,
-then starts Java CI and CodeQL on the new commit. Published downloads and installed user profiles stay
-unchanged. The Windows installer job compares the installed inventory against its 53 staged packages.
+Only an update that passed every check can change the manifest on `main`. After the package checks, the
+bot runs the whole of [Java CI](../.github/workflows/ci.yml) on the candidate pins before it commits
+anything: the unit and GUI tests, the packages and installers, and the detection, crawl, scan and
+benchmark gates. The candidate never leaves the run: each Java CI job writes the candidate manifest over
+its checkout. Only when every job passes, and neither repository moved meanwhile, does the bot commit the
+pins; it then starts Java CI and CodeQL again on the landed commit, which a release needs. If `main`
+moved while the checks ran, nothing lands and the next day's run checks the update against the new
+`main`. Published downloads and installed user profiles stay unchanged. The Windows installer job compares the installed inventory against its 53 staged packages.
 A catalog error, a downgrade, a changed hash at the same URL or stale source notices stop the update.
 Review the workflow failure, update any affected source notices and rerun the checks.
 
 ### Versions held back
 
 An update that passes the package checks can still make WireZap find less or crawl less, which only Java CI's
-detection and crawl gates show, after the bot has pushed it. When that happens, pin the add-on back to its last
-good version and list the failing version under `skippedVersions` in the manifest. The bot then keeps that pin
+detection and crawl gates show. Since 22 December 2026 those gates run before the update lands, so such an update
+fails the maintenance run and `main` keeps its pins; before then the bot pushed first and the gates ran after.
+Until the failing version is held back, the bot tries it again each day and fails each time: pin the add-on to its
+last good version if it changed, and list the failing version under `skippedVersions` in the manifest. The bot then keeps that pin
 while the catalog offers a skipped version, logs that it skipped it, and moves on as soon as a later version is
 published, which Java CI's gates then check again. Listing the pinned version itself as skipped stops the job.
 
@@ -173,7 +180,7 @@ published, which Java CI's gates then check again. Listing the pinned version it
 To release a hold, remove the version from `skippedVersions`, pin it, and let Java CI's gates pass with it.
 
 To check the current selection without pushing changes, use the manual preview. It runs the package
-checks even when all pins match.
+checks and the whole of Java CI on the selection, even when all pins match, and commits nothing.
 
 ```sh
 gh workflow run wirezap-addons.yml --ref main

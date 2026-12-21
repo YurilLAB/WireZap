@@ -133,16 +133,34 @@ jobs:
             PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 .github/scripts/verify-linux-install.py \
             zap/build/distributions/*_Linux-no-rust.tar.gz
 
-  apply:
+  # Every job of Java CI, its detection, crawl and scan gates included, on the candidate pins,
+  # before anything lands: an update that makes WireZap find or crawl less never reaches main.
+  regression:
     needs: [catalog, verify]
+    if: needs.catalog.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      # Java CI's provenance job signs only on pushes and is skipped here, but a called workflow
+      # may not ask for more than its caller grants.
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/ci.yml
+    with:
+      addon_pins: ${{ needs.catalog.outputs.content }}
+
+  apply:
+    needs: [catalog, verify, regression]
     if: needs.catalog.outputs.changed == 'true' && (github.event_name == 'schedule' || inputs.apply)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
+    outputs:
+      landed: ${{ steps.land.outputs.landed }}
     steps:
       # No checkout. Only the manifest from the catalog job can be written.
       - name: Commit verified pins if both sources are still current
+        id: land
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -154,17 +172,27 @@ jobs:
           [[ -n "$CONTENT" && "$REVISION" =~ ^[0-9a-f]{40}$ ]]
           [[ $(gh api "repos/zaproxy/zap-admin/commits?path=$CATALOG&per_page=1" --jq '.[0].sha') == "$REVISION" ]]
           original=$(gh api "$repo/contents/$MANIFEST?ref=$GITHUB_SHA" --jq .sha)
-          [[ $(gh api "$repo/commits/main" --jq .sha) == "$GITHUB_SHA" ]]
+          # The checks ran on these pins over this commit: if main moved meanwhile, that combination
+          # was never checked, so nothing lands and tomorrow's run checks the new main.
+          if [[ $(gh api "$repo/commits/main" --jq .sha) != "$GITHUB_SHA" ]]; then
+            echo "::warning::main moved while the checks ran: the pins were not applied and are checked again on the next run."
+            echo 'landed=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           gh api --method PUT "$repo/contents/$MANIFEST" -f branch=main -f sha="$original" \
             -f message="Refresh verified WireZap add-on pins (${REVISION:0:12})" -f content="$CONTENT" --jq .commit.html_url
+          echo 'landed=true' >> "$GITHUB_OUTPUT"
 
   checks:
     needs: apply
+    if: needs.apply.outputs.landed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: write
     steps:
+      # The same checks already passed on these pins; these runs record them for the landed commit,
+      # which a release needs.
       - name: Start the normal checks for the bot commit
         env:
           GH_TOKEN: ${{ github.token }}
