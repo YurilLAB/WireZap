@@ -162,9 +162,7 @@ public class ExtensionHelp extends ExtensionAdaptor {
             extensionHook.getHookMenu().addHelpMenuItem(getMenuHelpZapUserGuide());
             var walkthrough = new ZapMenuItem("wirezap.walkthrough.menu");
             walkthrough.addActionListener(
-                    event ->
-                            new WireZapWalkthroughDialog(getView().getMainFrame())
-                                    .setVisible(true));
+                    event -> WireZapWalkthroughDialog.Tour.start(getView().getMainFrame()));
             extensionHook.getHookMenu().addHelpMenuItem(walkthrough);
             var wireZapWalkthrough =
                     new ZapMenuItem(
@@ -172,9 +170,7 @@ public class ExtensionHelp extends ExtensionAdaptor {
                             Constant.messages.getString("wirezap.walkthrough.menu"),
                             null);
             wireZapWalkthrough.addActionListener(
-                    event ->
-                            new WireZapWalkthroughDialog(getView().getMainFrame())
-                                    .setVisible(true));
+                    event -> WireZapWalkthroughDialog.Tour.start(getView().getMainFrame()));
             extensionHook.getHookMenu().addWireZapMenuItem(wireZapWalkthrough);
 
             extensionHook.getHookView().addMainToolBarComponent(new JToolBar.Separator());

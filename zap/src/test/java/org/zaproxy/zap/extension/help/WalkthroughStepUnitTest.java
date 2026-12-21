@@ -194,4 +194,79 @@ class WalkthroughStepUnitTest {
         assertTrue(bundledExample.location().endsWith(" > Call Home"));
         assertEquals("Telemetry Enabled", bundledExample.control());
     }
+
+    @Test
+    void theTourPutsItsCalloutBesideThePartWithoutCoveringIt() {
+        var area = new java.awt.Rectangle(0, 0, 1000, 700);
+        var size = new java.awt.Dimension(300, 150);
+        int gap = 12;
+        // Below the part when there is room.
+        assertEquals(
+                new java.awt.Point(100, 162),
+                WireZapWalkthroughDialog.Tour.place(
+                        new java.awt.Rectangle(100, 100, 200, 50), size, area, gap));
+        // Above a part at the bottom.
+        assertEquals(
+                new java.awt.Point(100, 438),
+                WireZapWalkthroughDialog.Tour.place(
+                        new java.awt.Rectangle(100, 600, 200, 50), size, area, gap));
+        // Kept inside the window when the part is at its right edge.
+        assertEquals(
+                new java.awt.Point(688, 162),
+                WireZapWalkthroughDialog.Tour.place(
+                        new java.awt.Rectangle(900, 100, 100, 50), size, area, gap));
+        // Beside a part as tall as the window: right, else left.
+        assertEquals(
+                new java.awt.Point(212, 12),
+                WireZapWalkthroughDialog.Tour.place(
+                        new java.awt.Rectangle(0, 0, 200, 700), size, area, gap));
+        assertEquals(
+                new java.awt.Point(488, 12),
+                WireZapWalkthroughDialog.Tour.place(
+                        new java.awt.Rectangle(800, 0, 200, 700), size, area, gap));
+        // Inside the lower corner of a part that fills the window.
+        assertEquals(
+                new java.awt.Point(688, 538),
+                WireZapWalkthroughDialog.Tour.place(
+                        new java.awt.Rectangle(0, 0, 1000, 700), size, area, gap));
+        // Centred with nothing highlighted, and at the corner of a window too small for it.
+        assertEquals(
+                new java.awt.Point(350, 275),
+                WireZapWalkthroughDialog.Tour.place(null, size, area, gap));
+        assertEquals(
+                new java.awt.Point(12, 12),
+                WireZapWalkthroughDialog.Tour.place(
+                        null, size, new java.awt.Rectangle(0, 0, 200, 100), gap));
+    }
+
+    @Test
+    void everyTourStopHasItsTextAndThePracticeStartsAtTheReviewWindow() {
+        for (String id :
+                List.of(
+                        "welcome",
+                        "wirezap",
+                        "mode",
+                        "sites",
+                        "quickstart",
+                        "request",
+                        "history",
+                        "alerts",
+                        "adaptive",
+                        "report",
+                        "options",
+                        "status",
+                        "finish")) {
+            assertTrue(Constant.messages.containsKey("wirezap.tour." + id + ".title"), id);
+            assertTrue(Constant.messages.containsKey("wirezap.tour." + id + ".text"), id);
+        }
+        var steps = WalkthroughStep.steps();
+        int first = WireZapWalkthroughDialog.firstReviewStep(steps);
+        assertEquals(
+                Constant.messages.getString("wirezap.reportreview.title"),
+                steps.get(first).location());
+        assertFalse(
+                Constant.messages
+                        .getString("wirezap.reportreview.title")
+                        .equals(steps.get(first - 1).location()));
+    }
 }

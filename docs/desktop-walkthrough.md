@@ -1,10 +1,11 @@
 # Get started with WireZap
 
-Open **Help > WireZap Walkthrough...** in the desktop. The walkthrough uses a fictional session and a sample report about Rowan. You can try every action without changing settings, copying anything to your clipboard, opening a mail app or entering a password.
+Open **Help > WireZap Walkthrough...**, or **WireZap > WireZap Walkthrough...**, in the desktop. It starts a guided tour of the real window. At its last stop, **Practice report redaction** opens a practice window that uses a fictional session and a sample report about Rowan. In the practice window you can try every action without changing settings, copying anything to your clipboard, opening a mail app or entering a password.
 
 ## Table of contents
 
-- [Use the walkthrough](#use-the-walkthrough)
+- [Take the tour](#take-the-tour)
+- [Use the practice window](#use-the-walkthrough)
 - [Find your settings and History](#find-your-settings-and-history)
 - [Open and redact a report](#open-and-redact-a-report)
 - [Share the reviewed copy and recover the original](#share-the-reviewed-copy-and-recover-the-original)
@@ -12,11 +13,17 @@ Open **Help > WireZap Walkthrough...** in the desktop. The walkthrough uses a fi
 - [Work with recorded evidence from the command line](#work-with-recorded-evidence-from-the-command-line)
 - [Troubleshoot common problems](#troubleshoot-common-problems)
 
+## Take the tour
+
+The tour dims the window and highlights one part at a time, with a card beside it that says what the part is for. The highlighted part is the real one: click it, and the card says so when you have done the step. **Show me** does the step for you, such as opening the menu or the tab. **Next** and **Back** move between stops, and the arrow keys do the same while the card has focus. **Close tour** or **Escape** ends it. Starting the walkthrough again while the tour runs returns to the stop you were on.
+
+The stops are the **WireZap** menu, the **Mode** box, **Sites**, **Quick Start**, **Request** and **Response**, **History**, **Alerts**, the **Adaptive Spider** tab, the **Report** menu, **Tools > Options** and the status bar. A stop whose part is not in the window, such as Quick Start after its add-on is removed, is skipped, and the step count leaves it out. If **Show me** cannot do a step, the card says why and the tour carries on. Screen readers read the stop and any outcome as the description of **Next**, which has focus at each stop.
+
 ## Use the walkthrough
 
-Each step shows the menu location and one control inside the **Try this control** outline. If a long control name cannot fit on the button, the full name appears in the menu location and the button says **Try**. Activate it to change the **Sample preview** into a **Practice result**. Use **Next** or **Back** to move one step, or use the numbered list beside the step counter to jump straight to any of the 19 controls. Returning to a different step starts its sample again. Selecting the current step keeps your practice result visible. Use **Tab** or **Shift+Tab** to move between the controls and **Space** to activate a focused button. The menu location, instructions and samples are read-only text outside the Tab order. Screen readers read the step, menu location, instruction and sample as the description of the practice button, and the result as the description of **Next**. The walkthrough text is in the desktop's translation file with the rest of the interface.
+The practice window opens at its report redaction steps. Its numbered list also has the settings and History steps. Each step shows the menu location and one control inside the **Try this control** outline. If a long control name cannot fit on the button, the full name appears in the menu location and the button says **Try**. Activate it to change the **Sample preview** into a **Practice result**. Use **Next** or **Back** to move one step, or use the numbered list beside the step counter to jump straight to any of the 19 controls. Returning to a different step starts its sample again. Selecting the current step keeps your practice result visible. Use **Tab** or **Shift+Tab** to move between the controls and **Space** to activate a focused button. The menu location, instructions and samples are read-only text outside the Tab order. Screen readers read the step, menu location, instruction and sample as the description of the practice button, and the result as the description of **Next**. The walkthrough text is in the desktop's translation file with the rest of the interface.
 
-Choose **Close** or press **Escape** to leave at any point. At the last step, **Start over** returns to the beginning and **Finish** closes the guide. Reopening it from **Help** starts a new walkthrough.
+Choose **Close** or press **Escape** to leave at any point. At the last step, **Start over** returns to the beginning and **Finish** closes the practice window. Opening it again from the tour's last stop starts at the report redaction steps.
 
 ## Find your settings and History
 
