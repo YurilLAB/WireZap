@@ -7,9 +7,64 @@
 [![CodeQL](https://github.com/YurilLAB/WireZap/actions/workflows/codeql.yml/badge.svg?branch=main&event=push)](https://github.com/YurilLAB/WireZap/actions/workflows/codeql.yml?query=branch%3Amain+event%3Apush)
 [![Report platform compatibility](https://github.com/YurilLAB/WireZap/actions/workflows/report-platforms.yml/badge.svg?branch=main&event=push)](https://github.com/YurilLAB/WireZap/actions/workflows/report-platforms.yml?query=branch%3Amain+event%3Apush)
 
-**WireZap** is an open-source web application security scanner and intercepting HTTP/HTTPS proxy for authorized security assessments. It is a fork of [ZAP (Zed Attack Proxy)](https://www.zaproxy.org/), maintained by the WireZap Development Team under [YurilLAB](https://github.com/YurilLAB). It supports dynamic application security testing (DAST) on Windows and Linux and is licensed under [Apache-2.0](LICENSE).
+**WireZap is a free, open-source security scanner and intercepting proxy for web applications.** It sits between your browser and a web application, records the traffic, finds the application's pages and tests them for vulnerabilities such as SQL injection and cross-site scripting. Then it helps you share what it found without leaking secrets.
 
-WireZap extends ZAP with its own Adaptive Spider, crawl-coverage and assessment-evidence tools, selected bundled add-ons, a desktop walkthrough, and a report editor for redaction and PDF export. The Java core retains ZAP compatibility. The [Rust policy](docs/rust.md) requires Rust for new components, including test fixtures. Use WireZap only on applications you own or are authorized to assess.
+WireZap is a fork of [ZAP (Zed Attack Proxy)](https://www.zaproxy.org/), maintained by the WireZap Development Team under [YurilLAB](https://github.com/YurilLAB). It runs on Windows and Linux, supports dynamic application security testing (DAST), and is licensed under [Apache-2.0](LICENSE). **Use WireZap only on applications you own or are authorized to assess.**
+
+<p align="center"><img src="docs/images/wirezap-tour.png" width="860" alt="The WireZap desktop showing the Welcome to WireZap start page with Automated Scan, Manual Explore and Learn More. The guided tour has dimmed the window, outlined the Quick Start tab and explains it in a card below it: stop 5 of 14."></p>
+
+[Download](#download-wirezap) · [Your first scan](#your-first-scan) · [How WireZap works](docs/how-wirezap-works.md) · [All guides](docs/README.md) · [WireZap vs ZAP](#wirezap-compared-with-zap) · [Security reporting](SECURITY.md) · [Cite this software](CITATION.cff)
+
+## Why WireZap
+
+| | |
+| --- | --- |
+| **Finds more, with fewer false alarms** | On four OWASP Benchmark categories it found 711 of 777 vulnerable cases, against 547 to 548 for ZAP 2.17.1. On a seeded corpus it reported 4 false positives, against ZAP's 28. [The comparison](#wirezap-compared-with-zap) |
+| **A crawler that knows what not to click** | The opt-in [Adaptive Spider](docs/adaptive-spider.md) reads HTML, scripts and API definitions and crawls as each user you choose. It is read-only by default and refuses what looks like a sign-out, a deletion, a payment, a sign-in or a password change. |
+| **Safer sharing** | **Review and Redact Report** finds likely secrets in a report, lets you redact them, and saves a shareable copy or a PDF. [Report review](#report-review-and-sharing) |
+| **A guided desktop** | A WireZap start page, a tour that outlines each part of the window as it explains it, a **WireZap** menu with WireZap's own tools, and **Help > WireZap Help** for the guides. [The desktop](#the-desktop) |
+| **Private by default** | New profiles start with usage statistics turned off. [Privacy settings](docs/desktop-privacy.md) |
+| **Ready for pipelines** | The packaged scans name every failure with a `WZ-` code and can give each kind its own exit status. [Error codes](docs/error-codes.md) |
+| **Checked on every push** | Detection and crawl benchmarks fail a change that finds less or reaches fewer pages, alongside fuzzing, mutation and concurrency tests. [How it is tested](docs/how-wirezap-works.md#how-wirezap-is-tested) |
+
+### How it fits together
+
+```mermaid
+flowchart LR
+    browser["Your browser"] -- "traffic" --> wz
+    subgraph wz["WireZap"]
+        direction TB
+        explore["Explore<br>proxy and spiders"] --> passive["Passive scan<br>reads each response"]
+        explore --> active["Active scan<br>sends attacks"]
+        passive --> alerts["Alerts"]
+        active --> alerts
+        alerts --> review["Review and redact"]
+    end
+    wz -- "requests" --> app["The application<br>you may test"]
+    review --> share["A report or PDF<br>to share"]
+```
+
+[How WireZap works](docs/how-wirezap-works.md) follows a scan through each part, with diagrams of the active scan, the Adaptive Spider's choices, the packaged scans and report review.
+
+## Contents
+
+- [Download WireZap](#download-wirezap)
+- [Getting started](#getting-started)
+  - [Check your download](#check-your-download)
+  - [Install WireZap](#install-wirezap)
+  - [Your first scan](#your-first-scan)
+  - [Run the desktop from source](#run-the-desktop-from-source)
+  - [Basic commands](#basic-commands)
+- [WireZap compared with ZAP](#wirezap-compared-with-zap)
+- [What WireZap changes](#what-wirezap-changes)
+  - [Scanning and detection](#scanning-and-detection)
+  - [Spiders and coverage](#spiders-and-coverage)
+  - [Report review and sharing](#report-review-and-sharing)
+  - [The desktop](#the-desktop)
+- [Documentation](#documentation)
+- [Help and troubleshooting](#help-and-troubleshooting)
+- [Development](#development)
+- [License and copyright](#license-and-copyright)
 
 ## Download WireZap
 
@@ -27,40 +82,106 @@ The MSI and DEB include Java. The Linux archive requires Java 17 or 21. [Release
 
 <!-- /wirezap:downloads -->
 
-**Published benchmarks:** On 20 December 2026, WireZap found 711 of 777 vulnerable cases in four selected OWASP Benchmark Java categories, versus 547–548 for ZAP 2.17.1. In a separate 584-case simulated application benchmark, it detected 197–198 of 265 vulnerabilities and reported 18 false positives, compared with 163–164 and 30 for stock ZAP. These are project-run tests of specific revisions and configurations, not independent certification or results for the entire OWASP Benchmark. The methods, limitations and recorded results are available for review.
+## Getting started
 
-[Getting started](#getting-started) · [WireZap vs ZAP benchmark](docs/zap-comparison.md) · [Application benchmark](docs/app-benchmark.md) · [Project roadmap](docs/roadmap.md) · [Security reporting](SECURITY.md) · [Cite this software](CITATION.cff)
+### Check your download
 
-## Table of contents
+<!-- wirezap:instructions -->
 
-- [WireZap compared with ZAP](#wirezap-compared-with-zap)
-  - [Results at a glance](#results-at-a-glance)
-  - [Vulnerabilities found](#vulnerabilities-found)
-  - [False positives and accuracy](#false-positives-and-accuracy)
-  - [Speed, CPU and memory](#speed-cpu-and-memory)
-  - [Reliability](#reliability)
-  - [How it was measured](#how-it-was-measured)
-  - [The application benchmark](#the-application-benchmark)
-- [Getting started](#getting-started)
-  - [Check your download](#check-your-download)
-  - [Install WireZap](#install-wirezap)
-  - [Run the desktop](#run-the-desktop)
-  - [Basic commands](#basic-commands)
-- [What WireZap changes](#what-wirezap-changes)
-  - [Scanning and detection](#scanning-and-detection)
-  - [Spiders and coverage](#spiders-and-coverage)
-  - [Report review and sharing](#report-review-and-sharing)
-- [Help and troubleshooting](#help-and-troubleshooting)
-  - [Find a guide](#find-a-guide)
-  - [Report a problem](#report-a-problem)
-- [Development](#development)
-  - [Languages](#languages)
-  - [Where the changes live](#where-the-changes-live)
-  - [Roadmap and validation](#roadmap-and-validation)
+Open a terminal in the folder where you saved the [1.0.0 download](#download-wirezap). Copy the command for your file and keep the original filename. It reads the file locally and compares its SHA-256 with the published value. **Only install if you see `OK`.** If the check fails, verify the filename and version, then download a fresh copy from the release page.
+
+**Windows x64 installer · PowerShell**
+
+```powershell
+& {
+    $file = 'WireZap_1.0.0_Windows_x64.msi'
+    $expected = 'f5abf4be3d5a520546cac41948ea70f306a8dc401a5b1a8eec8fb2cf1d8bec8f'
+    $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
+    if ($actual -ne $expected) { throw 'SHA-256 mismatch. Do not install this file.' }
+    "$file OK"
+}
+```
+
+**Debian or Ubuntu installer · Terminal**
+
+```sh
+printf '%s\n' 'fc4734e396563e9f5a9c7684dd9c497d734f86f28b82641349895a8e3f968309  WireZap_1.0.0_Linux_amd64.deb' | sha256sum --check --strict -
+```
+
+**Linux archive · Terminal**
+
+```sh
+printf '%s\n' 'b52a2ef32b729055d461be8e781bd75017820ca28cf81abe3c81c7e616cec280  WireZap_1.0.0_Linux_x86_64.tar.gz' | sha256sum --check --strict -
+```
+
+**Verify the build origin** (optional). A matching checksum confirms the file matches the bytes listed here. To check GitHub's signed record of which workflow and source commit produced the download, install the [GitHub CLI](https://cli.github.com/) and replace `FILE` below with the name of the MSI, DEB or archive.
+
+```sh
+gh attestation verify FILE --repo YurilLAB/WireZap --source-digest a407a94b66e3799bdea55080714cfe9da048596c --signer-workflow YurilLAB/WireZap/.github/workflows/ci.yml --deny-self-hosted-runners
+```
+
+The Windows MSI has no Authenticode signature. Windows may still show an unknown publisher warning.
+
+### Install WireZap
+
+After [checking the file](#check-your-download), install it for your platform.
+
+| Platform | Download | Launch |
+| --- | --- | --- |
+| Windows x64 | Open `WireZap_1.0.0_Windows_x64.msi`. | **Start → WireZap** |
+| Ubuntu or Debian amd64 | Run `sudo apt install ./WireZap_1.0.0_Linux_amd64.deb` in the download folder. | Applications menu or `/opt/wirezap/bin/WireZap` |
+| Other Linux x86-64 | Extract `WireZap_1.0.0_Linux_x86_64.tar.gz` and install Java 17 or 21. | Run `./zap.sh` from the extracted directory. |
+
+<!-- /wirezap:instructions -->
+
+The Debian package is tested on Ubuntu 24.04. Use the archive if your system lacks the required libraries.
+
+The desktop displays the WireZap release version. The API, add-ons and `-version` command use the compatible ZAP core version. See the [release guide](RELEASING.md) for the full verification procedure.
+
+### Your first scan
+
+<p align="center"><img src="docs/images/wirezap-automated-scan.png" width="760" alt="The Automated Scan page of the WireZap desktop: URL to attack, Scan Policy, the traditional spider check box, and Use modern spider set to Adaptive Spider (WireZap, read only), with the Attack button below."></p>
+
+1. **Start WireZap.** The start page, **Welcome to WireZap**, offers three ways in. If the window is new to you, choose **WireZap > WireZap Walkthrough...** first: the tour dims the window and outlines each part as it explains it, and **Show me** does each step for you.
+2. **Choose Automated Scan.** Enter the address of an application you may test in **URL to attack** and select **Attack**. WireZap crawls the site, then actively scans what it found. To add WireZap's own crawler, pick **Adaptive Spider (WireZap, read only)** under **Use modern spider** and set it to **Always**.
+3. **Watch it work.** Requests fill **History**, addresses fill the **Sites** tree, and **Progress** shows each stage.
+4. **Read the alerts.** The **Alerts** tab groups the findings by risk. Select one to see what was found, the evidence, and how to fix it; its request and response open in the **Request** and **Response** tabs.
+5. **Share the results.** **Report > Review and Redact Report...** shows the findings in plain language, highlights likely secrets, and saves a redacted copy or a PDF.
+
+> [!WARNING]
+> **Automated Scan sends attacks** and can change data on the site. To look around without attacking, choose **Manual Explore**: it opens a browser whose traffic goes through WireZap, which records it and checks it passively.
+
+[Desktop walkthrough](docs/desktop-walkthrough.md) · [A scan, step by step](docs/how-wirezap-works.md#a-scan-step-by-step) · [Request volume](docs/request-volume.md)
+
+### Run the desktop from source
+
+WireZap supports Linux and Windows. macOS is not supported. From the root of this checkout, use JDK 17 or 21 (both run in CI). On Linux, run the Gradle wrapper.
+
+```sh
+./gradlew :zap:run
+```
+
+On Windows, run `gradlew.bat :zap:run` in Command Prompt or `.\gradlew.bat :zap:run` in PowerShell. The first build downloads dependencies, verifies the pinned add-on hashes and stages the desktop in `zap/build/run/`.
+
+Once the window opens, choose **Help > WireZap Walkthrough...** to practice on a sample session. To inspect your own traffic, open **Quick Start > Manual Explore**, enter your application’s URL, choose a browser and select **Launch Browser**. Select a request in **History** to see what the browser sent and what the server returned. [Desktop walkthrough](docs/desktop-walkthrough.md) · [ZAP getting started](https://www.zaproxy.org/getting-started/)
+
+### Basic commands
+
+Run these from the repository root. The offline tools use Python 3.12. To try the summary command, save the [example assessment record](docs/assessment-evidence.md#example-assessment-record) as `assessment.json` in that directory.
+
+| What you want to do | Command |
+| --- | --- |
+| Prepare the desktop without opening a window | `./gradlew :zap:prepareRun` |
+| List assessment inputs and output options | `python3 -m tools.wirezap --help` |
+| Write a team summary from the example record | `python3 -m tools.wirezap assessment.json > team-summary.json` |
+| Run the desktop build checks | `./gradlew check` |
+| Run the offline evidence tests | `python3 -m unittest discover -s tests -p "test_wirezap_*.py"` |
 
 ## WireZap compared with ZAP
 
 On 20 December 2026 WireZap (`cc64afa`) and the official ZAP 2.17.1 release scanned three targets with the same settings on the same machine, twice each: the command injection, SQL injection, cross-site scripting and path traversal sections of the [OWASP Benchmark](https://owasp.org/www-project-benchmark/) 1.2, an outside answer key of 1,478 test cases; WireZap's seeded detection corpus; and [DVWA](https://github.com/digininja/DVWA), a vulnerable application neither project wrote. Each product ran with the add-ons it ships. In the charts WireZap is blue and ZAP gray.
+
+**In short:** On 20 December 2026, WireZap found 711 of 777 vulnerable cases in four selected OWASP Benchmark Java categories, versus 547–548 for ZAP 2.17.1. In a separate 584-case simulated application benchmark, it detected 197–198 of 265 vulnerabilities and reported 18 false positives, compared with 163–164 and 30 for stock ZAP. These are project-run tests of specific revisions and configurations, not independent certification or results for the entire OWASP Benchmark. The methods, limitations and recorded results are available for review.
 
 ### Results at a glance
 
@@ -134,86 +255,6 @@ Crawling the same site, WireZap's Adaptive Spider, sending changes, reached 463 
 
 <p align="center"><img src="docs/images/appbench/appbench-crawl.svg" width="900" alt="Bar charts of the share of entries each spider reached, overall and by the way an entry is found."></p>
 
-## Getting started
-
-### Check your download
-
-<!-- wirezap:instructions -->
-
-Open a terminal in the folder where you saved the [1.0.0 download](#download-wirezap). Copy the command for your file and keep the original filename. It reads the file locally and compares its SHA-256 with the published value. **Only install if you see `OK`.** If the check fails, verify the filename and version, then download a fresh copy from the release page.
-
-**Windows x64 installer · PowerShell**
-
-```powershell
-& {
-    $file = 'WireZap_1.0.0_Windows_x64.msi'
-    $expected = 'f5abf4be3d5a520546cac41948ea70f306a8dc401a5b1a8eec8fb2cf1d8bec8f'
-    $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
-    if ($actual -ne $expected) { throw 'SHA-256 mismatch. Do not install this file.' }
-    "$file OK"
-}
-```
-
-**Debian or Ubuntu installer · Terminal**
-
-```sh
-printf '%s\n' 'fc4734e396563e9f5a9c7684dd9c497d734f86f28b82641349895a8e3f968309  WireZap_1.0.0_Linux_amd64.deb' | sha256sum --check --strict -
-```
-
-**Linux archive · Terminal**
-
-```sh
-printf '%s\n' 'b52a2ef32b729055d461be8e781bd75017820ca28cf81abe3c81c7e616cec280  WireZap_1.0.0_Linux_x86_64.tar.gz' | sha256sum --check --strict -
-```
-
-**Verify the build origin** (optional). A matching checksum confirms the file matches the bytes listed here. To check GitHub's signed record of which workflow and source commit produced the download, install the [GitHub CLI](https://cli.github.com/) and replace `FILE` below with the name of the MSI, DEB or archive.
-
-```sh
-gh attestation verify FILE --repo YurilLAB/WireZap --source-digest a407a94b66e3799bdea55080714cfe9da048596c --signer-workflow YurilLAB/WireZap/.github/workflows/ci.yml --deny-self-hosted-runners
-```
-
-The Windows MSI has no Authenticode signature. Windows may still show an unknown publisher warning.
-
-### Install WireZap
-
-After [checking the file](#check-your-download), install it for your platform.
-
-| Platform | Download | Launch |
-| --- | --- | --- |
-| Windows x64 | Open `WireZap_1.0.0_Windows_x64.msi`. | **Start → WireZap** |
-| Ubuntu or Debian amd64 | Run `sudo apt install ./WireZap_1.0.0_Linux_amd64.deb` in the download folder. | Applications menu or `/opt/wirezap/bin/WireZap` |
-| Other Linux x86-64 | Extract `WireZap_1.0.0_Linux_x86_64.tar.gz` and install Java 17 or 21. | Run `./zap.sh` from the extracted directory. |
-
-<!-- /wirezap:instructions -->
-
-The Debian package is tested on Ubuntu 24.04. Use the archive if your system lacks the required libraries.
-
-The desktop displays the WireZap release version. The API, add-ons and `-version` command use the compatible ZAP core version. See the [release guide](RELEASING.md) for the full verification procedure.
-
-### Run the desktop
-
-WireZap supports Linux and Windows. macOS is not supported. From the root of this checkout, use JDK 17 or 21 (both run in CI). On Linux, run the Gradle wrapper.
-
-```sh
-./gradlew :zap:run
-```
-
-On Windows, run `gradlew.bat :zap:run` in Command Prompt or `.\gradlew.bat :zap:run` in PowerShell. The first build downloads dependencies, verifies the pinned add-on hashes and stages the desktop in `zap/build/run/`.
-
-Once the window opens, choose **Help > WireZap Walkthrough...** to practice on a sample session. To inspect your own traffic, open **Quick Start > Manual Explore**, enter your application’s URL, choose a browser and select **Launch Browser**. Select a request in **History** to see what the browser sent and what the server returned. [Desktop walkthrough](docs/desktop-walkthrough.md) · [ZAP getting started](https://www.zaproxy.org/getting-started/)
-
-### Basic commands
-
-Run these from the repository root. The offline tools use Python 3.12. To try the summary command, save the [example assessment record](docs/assessment-evidence.md#example-assessment-record) as `assessment.json` in that directory.
-
-| What you want to do | Command |
-| --- | --- |
-| Prepare the desktop without opening a window | `./gradlew :zap:prepareRun` |
-| List assessment inputs and output options | `python3 -m tools.wirezap --help` |
-| Write a team summary from the example record | `python3 -m tools.wirezap assessment.json > team-summary.json` |
-| Run the desktop build checks | `./gradlew check` |
-| Run the offline evidence tests | `python3 -m unittest discover -s tests -p "test_wirezap_*.py"` |
-
 ## What WireZap changes
 
 ### Scanning and detection
@@ -234,6 +275,8 @@ WireZap changes how ZAP's active scan reaches and checks an application. Each ch
 
 ### Spiders and coverage
 
+WireZap's own **Adaptive Spider** reads HTML, header fields, scripts, sitemaps and OpenAPI definitions, can load pages in a headless browser to find what only their scripts show, and crawls as the guest and then as each user you choose. It sorts every link and form into one of seven classes before sending it, and is read-only by default. It is opt-in: start it from the **WireZap** menu, **Tools > Adaptive Spider...**, **Attack > Adaptive Spider...** on a site's right-click menu, or Quick Start. No baseline, full or packaged scan runs it. [Adaptive Spider](docs/adaptive-spider.md) · [How it decides what to send](docs/how-wirezap-works.md#how-the-adaptive-spider-decides-what-to-send)
+
 The standard bundle includes ZAP’s **Traditional Spider**, which follows references in HTTP responses, and **Client Spider**, which drives a browser and can see navigation created by JavaScript. Native **AJAX Spider** is optional. In the packaged baseline, Traditional and the selected browser spider share a session and Sites tree. Both start from the target, so the same URL can appear twice in History. A later visit can provide the first evidence that a browser opened that page. [Bundled add-ons](docs/default-addons.md) · [Measured shared-session behavior](docs/browser-evidence-plan.md#museum-coverage-and-shared-session-history)
 
 WireZap’s offline tools check recorded observations against the routes you expected. A link seen on a page, a successful HTTP request and a screen visibly rendered are different observations. Keeping them separate lets you tell which evidence is missing when a run stops early. [HTTP route evidence](docs/assessment-evidence.md#route-evidence-from-a-recorded-har) · [Browser-state evidence](docs/assessment-evidence.md#read-a-recorded-browser-state-map) · [Compare two runs](docs/assessment-evidence.md#compare-two-assessment-runs)
@@ -242,12 +285,40 @@ WireZap’s offline tools check recorded observations against the routes you exp
 
 Open **Report > Review and Redact Report...** to read a plain-language findings report of the session, or to review text, JSON or a WireZap recipient ZIP. Likely secrets are listed and highlighted; redact them one at a time or all at once, then read the preview before choosing **Save Shareable Copy...** or **Save PDF...**. **Email PDF...** prepares a draft for you to review and send. If you need to recover the original later, choose **Protect Original...** *before* editing and keep the recovery file and password separate from the recipient copy. [Report review and export](docs/desktop-walkthrough.md#open-and-redact-a-report) · [Recovery guide](docs/assessment-evidence.md#recover-a-protected-original)
 
+### The desktop
+
+| Change | What you see | Details |
+| --- | --- | --- |
+| Start page | **Welcome to WireZap**, with WireZap's own icons for Automated Scan, Manual Explore and Learn More | [Quick Start](docs/desktop-appearance.md#quick-start) |
+| Guided tour | **Help > WireZap Walkthrough...** dims the window and outlines 14 parts in turn; **Show me** does each step for you | [Desktop walkthrough](docs/desktop-walkthrough.md) |
+| WireZap menu | The Adaptive Spider, report review, the redacted alert summary, the tour and the guides in one place | [Starting the spider](docs/adaptive-spider.md#starting-it-from-the-desktop) |
+| WireZap Help | **Help > WireZap Help** opens each of WireZap's guides | [Find WireZap's guides](docs/desktop-walkthrough.md#find-wirezaps-guides) |
+| Start-up screen | WireZap's name and version, a progress bar and a tip while it loads | [Start-up screen](docs/desktop-appearance.md#start-up-screen) |
+| Themes | WireZap Light and WireZap Dark | [Light and dark themes](docs/desktop-appearance.md#light-and-dark-themes) |
+| Privacy | Usage statistics off for new profiles, and private profile folders | [Privacy settings](docs/desktop-privacy.md) |
+| About | WireZap's copyright and licence, with credit to ZAP and Paros | [License and copyright](#license-and-copyright) |
+
+## Documentation
+
+The [documentation index](docs/README.md) lists every guide by task, with a glossary and answers to common questions. The guides most people need:
+
+| Guide | Read it to |
+| --- | --- |
+| [How WireZap works](docs/how-wirezap-works.md) | See the parts of WireZap, a scan step by step and where your data stays, in diagrams |
+| [Desktop walkthrough](docs/desktop-walkthrough.md) | Learn the window, and fix common problems |
+| [Adaptive Spider](docs/adaptive-spider.md) | Crawl a site, signed in, without sending what you should not |
+| [Assessment evidence](docs/assessment-evidence.md) | Review, redact and share findings |
+| [Error codes](docs/error-codes.md) | Run packaged scans in a CI pipeline and act on their failures |
+| [Comparison with ZAP](docs/zap-comparison.md) | Check the measurements behind WireZap's results |
+
 ## Help and troubleshooting
 
 ### Find a guide
 
 | When you need help with… | Start here |
 | --- | --- |
+| What WireZap is made of and what happens in a scan | [How WireZap works](docs/how-wirezap-works.md) |
+| A word in the desktop or the guides | [Glossary](docs/README.md#glossary) · [Questions people ask](docs/README.md#questions-people-ask) |
 | An empty History tab, an incomplete summary or an email draft that will not open | [Troubleshoot common problems](docs/desktop-walkthrough.md#troubleshoot-common-problems) |
 | Proxy setup, browser configuration or a standard ZAP desktop control | [ZAP getting started](https://www.zaproxy.org/getting-started/) · [Desktop user guide](https://www.zaproxy.org/docs/desktop/) |
 | Installed add-ons, themes or telemetry preferences | [Installed add-ons](docs/desktop-walkthrough.md#find-the-bundled-add-ons) · [Appearance](docs/desktop-appearance.md) · [Privacy settings](docs/desktop-privacy.md) |
@@ -283,5 +354,9 @@ New code and components are written in Rust, from tools and parsers to benchmark
 ### Roadmap and validation
 
 The [roadmap](docs/roadmap.md) explains the priorities. The [status tracker](docs/roadmap-status.md) records what has shipped, which checks passed and what remains open. For the reasoning behind the fork, read the [research notes](docs/fork-research.md) and [Burp Suite Professional comparison](docs/burp-professional-comparison.md). [Fuzzing, mutation and concurrency testing](docs/continuous-testing.md) describes the Jazzer, Atheris, PIT and jcstress checks that run on every push and every night.
+
+## License and copyright
+
+WireZap is licensed under the [Apache License 2.0](LICENSE). WireZap's own code and its changes to ZAP are copyright the WireZap Development Team. WireZap is based on ZAP, whose code remains copyright the ZAP Development Team, and ZAP is based on Paros Proxy. Source files that come from ZAP keep ZAP's notice, and those WireZap has changed say so under it. The About dialog shows the same notice, and [LEGALNOTICE.md](LEGALNOTICE.md) lists it with every bundled component's licence.
 
 [Build and test](BUILDING.md) · [Contribute](CONTRIBUTING.md) · [Prepare a release](RELEASING.md) · [License](LICENSE) · [Third-party notices](LEGALNOTICE.md)

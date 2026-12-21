@@ -2,6 +2,8 @@
 
 The Adaptive Spider is WireZap's own HTTP crawler. It runs alongside the Traditional, AJAX and Client spiders and does not replace them. It is opt-in. No scan, plan or packaged script starts it. You start it yourself, from the desktop or with `adaptiveSpider/action/scan`.
 
+In short: it finds pages, sorts every link and form by what it would do, and sends only reads unless you allow changes. [How WireZap works](how-wirezap-works.md#how-the-adaptive-spider-decides-what-to-send) shows that decision as a diagram.
+
 ## Starting it from the desktop
 
 Since 21 December 2026 the desktop offers it in several places:
