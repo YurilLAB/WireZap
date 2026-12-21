@@ -156,7 +156,10 @@ class _Markup(HTMLParser):
 
 def injected_markup(body):
     parser = _Markup()
-    parser.feed(body)
+    # A browser ends a comment at "--!>" as at "-->" (HTML5). Python's parser does only with its 2025
+    # security fixes, which some builds have (Ubuntu's 3.12) and others not (3.12.10, 3.13.5): read
+    # every body the browser's way, whichever Python runs the test.
+    parser.feed(body.replace("--!>", "-->"))
     return MARK in parser.tags or MARK in parser.attributes
 
 
