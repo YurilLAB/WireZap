@@ -88,8 +88,8 @@ release executable separately in `rust/target/linux-package` and puts it in the 
 ./gradlew :zap:distLinux -PbundleRust=true
 ```
 
-The Windows installers are built on Linux, so their programs are cross-compiled there, one for the 64-bit
-installer and one for the 32-bit one. That needs the MinGW-w64 linkers and the two Windows targets:
+The Windows Rust programs are cross-compiled on Linux. The public MSI uses x64. The install4j builds
+also support 32-bit Windows. Building both requires the MinGW-w64 linkers and both Windows targets.
 
 ```bash
 sudo apt-get install gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
@@ -173,7 +173,38 @@ Build the release archive with `./gradlew :zap:distLinux -PbundleRust=true` on L
 in `_Linux.tar.gz`. Omitting the flag produces a development archive ending in `_Linux-no-rust.tar.gz`.
 
 ## Installers
-The installers for Linux and Windows are built with [install4j]. The Windows executable is built with the [launch4j], invoked with Gradle plugin [gradle-launch4j].
+
+### Public Windows and Linux downloads
+
+[Java CI](.github/workflows/ci.yml) uses JDK 17 [jpackage](https://docs.oracle.com/en/java/javase/17/docs/specs/man/jpackage.html) on each target OS. Both installers include a private runtime. The release workflow takes the exact tested artifacts from Java CI. See [Releasing WireZap](RELEASING.md) for verification and publication.
+
+For the Windows x64 MSI, build the x64 Rust program above on Linux. With JDK 17 and `SOURCE_DATE_EPOCH` set to the commit time, run the following in the repository root.
+
+```bash
+./gradlew :zap:prepareCommonInstallerData :zap:prepareWin64InstallerData -PbundleRust=true
+mkdir windows-input
+cp -a zap/build/installerData/common/. windows-input/
+rm windows-input/zap.sh
+cp -a zap/build/installerData/win64/{plugin,tools} windows-input/
+```
+
+Copy `windows-input` to a Windows x64 checkout at the same revision, or download the `wirezap-windows-input` CI artifact into that directory. Set `JAVA_HOME` to a 64-bit JDK 17. Put [WiX 3.14.1](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm) on `PATH`. Java CI pins the SHA-256 of `wix314-binaries.zip`.
+
+```powershell
+.\.github\scripts\windows-msi.ps1 -Payload .\windows-input -OutputDir .\packages
+```
+
+For the Debian package, start from the verified archive in a Linux x86-64 checkout with JDK 17, `dpkg-dev`, `fakeroot` and `xdg-utils` installed.
+
+```bash
+mkdir linux-input
+tar -xzf zap/build/distributions/ZAP_*_Linux.tar.gz -C linux-input --strip-components=1
+bash .github/scripts/linux-deb.sh "$PWD/linux-input" "$PWD/packages"
+```
+
+### Legacy install4j packages
+
+The separate [install4j] build for Linux and Windows uses [launch4j] through [gradle-launch4j] to produce its Windows executable.
 
 To build the installers run the task `:zap:installers`. With `-PbundleRust=true` the Windows installers carry the
 [Rust components](#rust-components), built beforehand.

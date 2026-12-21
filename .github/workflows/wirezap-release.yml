@@ -1,0 +1,142 @@
+name: Prepare WireZap release
+
+on:
+  workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: 'Successful Java CI push run for the current main commit'
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: wirezap-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'YurilLAB/WireZap' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+      attestations: write
+      id-token: write
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      sums: ${{ steps.assets.outputs.sums }}
+    steps:
+      # Neither job checks out or executes code from the repository or its artifacts.
+      - name: Require the tested revision and a successful main build
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.ci_run_id }}
+        run: |
+          [[ $RUN_ID =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid Java CI run ID'; exit 1; }
+          repo="repos/$GITHUB_REPOSITORY"
+          [[ $(gh api "$repo/commits/main" --jq .sha) == "$GITHUB_SHA" ]]
+          gh api "$repo/actions/runs/$RUN_ID" | jq -e '
+            .event == "push" and .path == ".github/workflows/ci.yml" and
+            .head_repository.full_name == env.GITHUB_REPOSITORY and .head_branch == "main" and
+            .head_sha == env.GITHUB_SHA and .conclusion == "success"'
+          gh api "$repo/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" | jq -e '
+            .total_count == (.jobs | length) and (.jobs | length > 0) and
+            all(.jobs[]; .conclusion == "success")'
+          gh api "$repo/actions/runs?head_sha=$GITHUB_SHA&event=push&per_page=100" | jq -e '
+            .workflow_runs | any(.[]; .path == ".github/workflows/codeql.yml") and
+            all(.[]; .conclusion == "success")'
+          version=$(gh api -H 'Accept: application/vnd.github.raw+json' "$repo/contents/gradle.properties?ref=$GITHUB_SHA" |
+            sed -n 's/^wirezapVersion=//p')
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Verify the original downloads and their provenance
+        id: assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.ci_run_id }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          for name in linux-package linux-deb windows-msi reproducible-digests; do
+            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "wirezap-$name" --dir "$name"
+          done
+          archives=(linux-package/ZAP_*_Linux.tar.gz)
+          [[ ${#archives[@]} -eq 1 && -f "${archives[0]}" ]]
+          digest=$(sha256sum < "${archives[0]}" | cut -d' ' -f1)
+          grep -Fx "$digest  ${archives[0]##*/}" reproducible-digests/wirezap.sha256
+          inventory=wirezap-linux.cdx.json
+          jq -e --arg sha "$digest" 'any(.metadata.component.hashes[]; .alg == "SHA-256" and .content == $sha)' \
+            "reproducible-digests/$inventory"
+          msi="WireZap_${VERSION}_Windows_x64.msi"
+          deb="WireZap_${VERSION}_Linux_amd64.deb"
+          archive="WireZap_${VERSION}_Linux_x86_64.tar.gz"
+          mkdir assets
+          mv "${archives[0]}" "assets/$archive"
+          mv "windows-msi/$msi" "linux-deb/$deb" "reproducible-digests/$inventory" assets/
+          cd assets
+          flags=(--repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" --source-ref refs/heads/main
+                 --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" --deny-self-hosted-runners)
+          for asset in "$msi" "$deb" "$archive" "$inventory"; do
+            gh attestation verify "$asset" "${flags[@]}"
+          done
+          gh attestation verify "$archive" "${flags[@]}" --predicate-type https://cyclonedx.org/bom
+          sha256sum "$msi" "$deb" "$archive" "$inventory" > SHA256SUMS
+          echo "sums=$(sha256sum < SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Attest the release checksums
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-release
+          path: assets/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  draft:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-release
+          path: assets
+      - name: Create a new draft without overwriting an existing tag or release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          SUMS: ${{ needs.verify.outputs.sums }}
+          RUN_ID: ${{ inputs.ci_run_id }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          tag="wirezap-v$VERSION"
+          [[ $(gh api "$repo/commits/main" --jq .sha) == "$GITHUB_SHA" ]]
+          gh api "$repo/git/matching-refs/tags/$tag" | jq -e --arg tag "refs/tags/$tag" 'all(.[]; .ref != $tag)'
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "$repo/contents/docs/releases/$VERSION.md?ref=$GITHUB_SHA" > notes.md
+          test -s notes.md
+          printf '\n[Source commit](%s/%s/commit/%s) · [Build and tests](%s/%s/actions/runs/%s)\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$RUN_ID" >> notes.md
+          cd assets
+          echo "$SUMS  SHA256SUMS" | sha256sum --check --strict
+          sha256sum --check --strict SHA256SUMS
+          [[ $(find . -mindepth 1 -maxdepth 1 | wc -l) -eq 5 ]]
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --draft --title "WireZap $VERSION" --notes-file ../notes.md \
+            SHA256SUMS wirezap-linux.cdx.json "WireZap_${VERSION}_Windows_x64.msi" \
+            "WireZap_${VERSION}_Linux_amd64.deb" "WireZap_${VERSION}_Linux_x86_64.tar.gz"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir ../check
+          cd ../check
+          echo "$SUMS  SHA256SUMS" | sha256sum --check --strict
+          sha256sum --check --strict SHA256SUMS
+          echo "Verified draft $tag at $GITHUB_SHA. Review the draft before publishing." >> "$GITHUB_STEP_SUMMARY"

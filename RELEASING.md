@@ -1,6 +1,8 @@
-# Preparing a WireZap preview
+# Releasing WireZap
 
-WireZap’s reproducible package checks cover the Rust-enabled Linux preview. On pushes to `main`, CI signs the package only after the application benchmark passes and its archive digest matches the reproducible build (step 6). [Release status](docs/roadmap-status.md)
+WireZap publishes a Windows x64 MSI, a Debian amd64 package, the reproducible Linux x86-64 archive, its CycloneDX inventory and `SHA256SUMS` on [GitHub Releases](https://github.com/YurilLAB/WireZap/releases). Both installers bundle Java. [Java CI](.github/workflows/ci.yml) tests the installed applications and signs the downloads. [Prepare WireZap release](.github/workflows/wirezap-release.yml) verifies and stages the tested files without rebuilding them.
+
+Set `wirezapVersion` in [gradle.properties](gradle.properties) to the three-part release number and write `docs/releases/<version>.md`. Keep the upstream core version in `zap/gradle.properties` for add-on compatibility. Use `wirezap-v<version>` tags for this distribution. The older install4j jobs remain separate. [Build the installers](BUILDING.md#installers)
 
 1. Record the source commit and review changes to the pinned add-on manifest, the dependency checksums in `gradle/verification-metadata.xml` and bundled license notices. [Default add-ons](docs/default-addons.md) · [Bundled source and licenses](zap/src/main/dist/third-party-addons/README.md)
 2. Build and check the same checkout with the wrapper from the repository root.
@@ -53,7 +55,7 @@ WireZap’s reproducible package checks cover the Rust-enabled Linux preview. On
 
    `SOURCE_DATE_EPOCH` sets the `Create-Date` in the JAR manifest; without it a build on another day differs there. The core JAR's `bom.json` is written in the CycloneDX reproducible mode: no build timestamp, the property `cdx:reproducible=enabled`, and a serial number derived from the BOM's own contents (a name-based UUID of `org.zaproxy:zap:<version>` and the SHA-256 of the BOM), so the same contents always get the same serial number and any change gets a new one. The checker works the serial number out again on its own, and names every member that differs when two archives do. Temurin 17.0.21.1+2 and Ubuntu's OpenJDK 17.0.21.1 give the same class files; another release of `javac` may not.
 
-6. Check the signed provenance. For each push to `main`, Java CI's `provenance` job signs, with GitHub artifact attestations (Sigstore, keyless: the signing certificate names the workflow, the repository and the commit), the SHA-256 of the reproducible build's Linux archive and core JAR, and attaches the Linux file inventory to the archive as a signed CycloneDX SBOM (the inventory's serial number is a name-based UUID of the archive's SHA-256, so the same archive always gets the same one). The job that signs only downloads the digests and the inventory that the `reproducible-build` job recorded after its two builds matched; it checks out nothing and builds nothing. Build the commit as in step 5 and check the archive against the attestation, which needs only the GitHub CLI:
+6. Check the signed provenance. On pushes to `main`, the signing job requires two identical Linux builds, an identical application benchmark archive, a matching Windows core JAR and successful native install tests. It has no source checkout. It attests the archive and core JAR digests, both installers and the Linux file inventory. The Linux archive also carries the inventory as a signed CycloneDX predicate. Rebuild the archive as in step 5 to check it with the [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify).
 
    ```sh
    gh attestation verify zap/build/distributions/ZAP_*_Linux.tar.gz --repo YurilLAB/WireZap \
@@ -65,10 +67,35 @@ WireZap’s reproducible package checks cover the Rust-enabled Linux preview. On
    A pass means you built, from that commit, the bytes CI signed. On 13 December 2026 a rebuild of `cb78165` on another machine, in Docker with Temurin 17.0.21.1+2 or with Ubuntu's OpenJDK 17.0.21.1 (the two give the same bytes), matched CI's archive and core JAR byte for byte, and both commands above passed. The first rebuilds differed in one file, the core JAR: the CycloneDX plugin wrote the checkout's `git remote` URL into its `bom.json`. The build now always records `https://github.com/YurilLAB/WireZap` there, and the `reproducible-build` job's second build uses a fork's SSH remote, so a build that depends on where it was cloned from fails that job. Commits before the fix give CI's bytes only from a checkout whose `origin` is `https://github.com/YurilLAB/WireZap`. Without a rebuild, `gh api repos/YurilLAB/WireZap/attestations/sha256:<digest>` lists the commits CI built a digest from (one archive is signed again for each commit that changes no shipped file).
 
    The attestations are public: they go to the Sigstore transparency log, which keeps them. They hold what the public repository and its Actions runs already show: the repository, workflow, branch, commit and run, the owner account's URL and IDs, the runner type, and each shipped file's name and SHA-256. The signing certificate names the same workflow, commit and owner; neither holds a secret or an email address.
-7. Check the Java CI results for that commit. Download `wirezap-linux-inventory` and `wirezap-embedded-sboms` from the run’s **Artifacts** section. The Linux job checks installed add-ons, exported HTTP evidence and both packaged spiders. Record the archive filename, SHA-256 and workflow run alongside the preview. [Java CI](.github/workflows/ci.yml)
-8. For Windows, run [Windows packaging](.github/workflows/windows-installer.yml) on the release revision with
-   `require_installers` enabled. Confirm both `Verify installers` jobs passed. This requires the
-   `INSTALL4J_LICENSE` repository secret. An `assembled-folders` result covers only the staged files.
-9. Before publishing, confirm the WireZap destination, whether the attestations above (what they hold: step 6) are the signing you want for published files, and supported platforms. The inherited upstream publishing workflows are repository-guarded.
+7. Wait for the push checks at the intended commit to pass. Review the Java 17 and 21 jobs, the installed-file, launcher and uninstall checks on Windows and Ubuntu, and the `wirezap-embedded-sboms` report. Each installer includes the checked Rust program. Native installer bytes can vary between builds. Only the core JAR and Linux archive have a byte-for-byte reproducibility check.
 
-For other package formats and their platform requirements, see [Building WireZap](BUILDING.md).
+8. Run **Prepare WireZap release** from `main` with the successful Java CI push run ID, within seven days of that build. The workflow rejects stale revisions, failed or incomplete checks, mismatched digests and unverified provenance. It also rejects existing tags. It creates a draft and compares the uploaded files with the attested checksums.
+
+   ```sh
+   gh workflow run wirezap-release.yml --ref main -f ci_run_id="$RUN_ID"
+   ```
+
+9. Review the draft's version, commit, release notes and five uploaded files. In an empty directory download and verify the draft. Supply the full reviewed commit SHA as `COMMIT` and the release tag as `TAG`.
+
+   ```bash
+   set -euo pipefail
+   repo=YurilLAB/WireZap
+   gh release download "$TAG" --repo "$repo"
+   flags=(--repo "$repo" --source-digest "$COMMIT" --source-ref refs/heads/main --deny-self-hosted-runners)
+   gh attestation verify SHA256SUMS "${flags[@]}" --signer-workflow "$repo/.github/workflows/wirezap-release.yml"
+   sha256sum --check --strict SHA256SUMS
+   for file in WireZap_*.msi WireZap_*.deb WireZap_*.tar.gz wirezap-linux.cdx.json; do
+       gh attestation verify "$file" "${flags[@]}" --signer-workflow "$repo/.github/workflows/ci.yml"
+   done
+   gh attestation verify WireZap_*.tar.gz "${flags[@]}" --predicate-type https://cyclonedx.org/bom
+   ```
+
+10. Confirm the draft still points at the reviewed commit and `main` has not moved. Publish it and verify the public downloads in a fresh directory.
+
+    ```bash
+    [[ $(gh api "repos/$repo/commits/main" --jq .sha) == "$COMMIT" ]]
+    [[ $(gh release view "$TAG" --repo "$repo" --json targetCommitish --jq .targetCommitish) == "$COMMIT" ]]
+    gh release edit "$TAG" --repo "$repo" --draft=false --latest
+    ```
+
+    GitHub attestations bind the artifacts to the repository, workflow and revision. The MSI does not include a Windows Authenticode certificate. If verification fails, keep the release in draft. Preserve published tags and assets and use a new patch version for corrections.

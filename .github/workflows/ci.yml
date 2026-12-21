@@ -262,10 +262,10 @@ jobs:
             program="rust/target/$triple/release/wirezap-js-calls.exe"
             needed=$(x86_64-w64-mingw32-objdump -p "$program" | awk '/DLL Name:/ {print tolower($3)}' | sort -u)
             [[ -n "$needed" ]]
-            echo "$triple needs:" $needed
+            echo "$triple needs: $needed"
             other=$(grep -Evx '(kernel32|ntdll|msvcrt|advapi32|bcrypt|bcryptprimitives|userenv|ws2_32)\.dll|api-ms-win-[a-z0-9-]+\.dll' <<< "$needed" || true)
             if [[ -n "$other" ]]; then
-              echo "::error::$program needs libraries Windows does not have:" $other
+              echo "::error::$program needs libraries Windows does not have: $other"
               exit 1
             fi
           done
@@ -274,10 +274,26 @@ jobs:
         # program in the 64-bit installer's folder and the 32-bit one in the other's.
         shell: bash
         run: |
-          .github/scripts/gradle-retry.sh :zap:prepareWin64InstallerData :zap:prepareWin32InstallerData -PbundleRust=true
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" .github/scripts/gradle-retry.sh \
+            :zap:prepareCommonInstallerData :zap:prepareWin64InstallerData :zap:prepareWin32InstallerData -PbundleRust=true
           cmp rust/target/x86_64-pc-windows-gnu/release/wirezap-js-calls.exe zap/build/installerData/win64/tools/wirezap-js-calls.exe
           cmp rust/target/i686-pc-windows-gnu/release/wirezap-js-calls.exe zap/build/installerData/win32/tools/wirezap-js-calls.exe
           [[ -f zap/build/installerData/win64/ZAP.exe && -d zap/build/installerData/win64/plugin ]]
+          # The native MSI supplies its own launcher. Use the same application and Windows add-ons.
+          cd zap/build/installerData
+          dest="$RUNNER_TEMP/windows-input"
+          mkdir "$dest"
+          for item in common/*; do
+            if [[ $item != common/zap.sh ]]; then cp -a "$item" "$dest/"; fi
+          done
+          cp -a win64/plugin win64/tools "$dest/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wirezap-windows-input
+          path: ${{ runner.temp }}/windows-input/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
       - name: Upload the programs as the installers would carry them
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -333,6 +349,102 @@ jobs:
               throw "Expected one executed crawl through the $folder program."
             }
           }
+
+  windows-msi:
+    name: Install and remove the Windows x64 MSI
+    needs: windows-tools-build
+    runs-on: windows-latest
+    timeout-minutes: 25
+    outputs:
+      core_sha256: ${{ steps.payload.outputs.core_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          architecture: x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wirezap-windows-input
+          path: ${{ runner.temp }}/windows-input
+      - name: Package WireZap with a private Java runtime
+        id: payload
+        shell: pwsh
+        run: |
+          $payload = "$env:RUNNER_TEMP\windows-input"
+          $jar = Get-Item "$payload\zap-*.jar"
+          "core_sha256=$((Get-FileHash $jar.FullName).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          $zip = "$env:RUNNER_TEMP\wix314-binaries.zip"
+          Invoke-WebRequest https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne '6AC824E1642D6F7277D0ED7EA09411A508F6116BA6FAE0AA5F2C7DAA2FF43D31') {
+            throw 'WiX 3.14.1 checksum mismatch'
+          }
+          Expand-Archive $zip "$env:RUNNER_TEMP\wix"
+          $env:PATH = "$env:RUNNER_TEMP\wix;$env:PATH"
+          .\.github\scripts\windows-msi.ps1 $payload "$env:RUNNER_TEMP\packages"
+      - name: Verify installed files, Start menu, private runtime and uninstall
+        shell: pwsh
+        run: |
+          $payload = "$env:RUNNER_TEMP\windows-input"
+          $app = "$env:RUNNER_TEMP\Installed WireZap"
+          $msi = (Get-Item "$env:RUNNER_TEMP\packages\*.msi").FullName
+          $profileDir = "$env:RUNNER_TEMP\WireZap profile"
+          $cliDir = "$env:RUNNER_TEMP\CLI profile"
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'WireZap\WireZap.lnk'
+          $core = (Get-Item "$payload\zap-*.jar").BaseName.Substring(4)
+          New-Item -ItemType Directory $profileDir, $cliDir | Out-Null
+          $install = '/i "' + $msi + '" /qn /norestart INSTALLDIR="' + $app + '" /L*v "' + $env:RUNNER_TEMP + '\install.log"'
+          $remove = '/x "' + $msi + '" /qn /norestart /L*v "' + $env:RUNNER_TEMP + '\remove.log"'
+          $result = Start-Process msiexec.exe -WindowStyle Hidden -Wait -PassThru -ArgumentList $install
+          if ($result.ExitCode) { throw "Install failed with $($result.ExitCode)" }
+          try {
+            if (!(Test-Path $shortcut)) { throw 'Missing Start menu entry' }
+            foreach ($f in Get-ChildItem $payload -Recurse -File) {
+              $path = Join-Path "$app\app" $f.FullName.Substring($payload.Length + 1)
+              if ((Get-FileHash $f.FullName).Hash -ne (Get-FileHash -LiteralPath $path).Hash) {
+                throw "Incorrect installed file: $path"
+              }
+            }
+            $env:JAVA_HOME = 'C:\No system JDK'
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+            $argsList = '-silent -dir "' + $profileDir + '" -version'
+            $desktop = Start-Process "$app\WireZap.exe" -WindowStyle Hidden -Wait -PassThru -ArgumentList $argsList
+            if ($desktop.ExitCode -or !(Test-Path "$profileDir\config.xml")) { throw 'Desktop startup failed' }
+            $output = & "$app\app\zap.bat" -silent -dir $cliDir -version
+            if ($LASTEXITCODE -or $output -notcontains $core) { throw "CLI startup failed: $output" }
+            $broken = New-Item -ItemType Directory "$env:RUNNER_TEMP\Missing runtime\app"
+            Copy-Item "$app\app\zap.bat", "$app\app\WireZap.cfg" $broken
+            $message = "$env:RUNNER_TEMP\missing.log"
+            $failed = Start-Process $env:ComSpec -WorkingDirectory $broken -WindowStyle Hidden -Wait -PassThru -ArgumentList '/d /c zap.bat -version' -RedirectStandardError $message
+            if ($failed.ExitCode -ne 1 -or !(Select-String -Quiet -Path $message -SimpleMatch 'Repair or reinstall WireZap')) {
+              throw 'The damaged installation did not report its missing runtime'
+            }
+          } finally {
+            $result = Start-Process msiexec.exe -WindowStyle Hidden -Wait -PassThru -ArgumentList $remove
+            if ($result.ExitCode) { throw "Removal failed with $($result.ExitCode)" }
+          }
+          if ((Test-Path "$app\WireZap.exe") -or (Test-Path $shortcut) -or !(Test-Path "$profileDir\config.xml")) {
+            throw 'Removal left a launcher behind or removed profile data'
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: windows-msi-logs
+          path: |
+            ${{ runner.temp }}/install.log
+            ${{ runner.temp }}/remove.log
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wirezap-windows-msi
+          path: ${{ runner.temp }}/packages/*.msi
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
 
   appbench:
     name: Application benchmark detection and crawl coverage
@@ -751,6 +863,17 @@ jobs:
           python3 tests/check_wirezap_package_inventory.py "${archives[0]}" "$signed/wirezap-linux.cdx.json" \
             "$(sha256sum < "${archives[0]}" | cut -d ' ' -f 1)"
           cat "$signed/wirezap.sha256"
+          version=$(sed -n 's/^wirezapVersion=//p' gradle.properties)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          unzip -p "${jars[0]}" META-INF/MANIFEST.MF | tr -d '\r' | grep -Fx "WireZap-Version: $version"
+      - name: Keep the exact archive for installation and release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wirezap-linux-package
+          path: first/zap/build/distributions/ZAP_*_Linux.tar.gz
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
       - name: Upload the digests and the inventory to sign
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -765,11 +888,74 @@ jobs:
           path: ${{ runner.temp }}/reproducible.json
           if-no-files-found: ignore
 
+  linux-deb:
+    name: Install and remove the Linux amd64 Debian package
+    needs: reproducible-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wirezap-linux-package
+          path: ${{ runner.temp }}/linux
+      - name: Package the reproducible archive with its own Java runtime
+        run: |
+          sudo -n apt-get update
+          sudo -n apt-get install --yes --no-install-recommends fakeroot dpkg-dev xdg-utils xvfb xauth xdotool
+          mkdir "$RUNNER_TEMP/input"
+          tar -xzf "$RUNNER_TEMP"/linux/ZAP_*_Linux.tar.gz -C "$RUNNER_TEMP/input" --strip-components=1
+          bash .github/scripts/linux-deb.sh "$RUNNER_TEMP/input" "$RUNNER_TEMP/packages"
+      - name: Verify every installed application file, start WireZap and remove it
+        shell: bash
+        run: |
+          sudo -n apt-get install --yes --no-install-recommends "$RUNNER_TEMP"/packages/*.deb
+          app=/opt/wirezap
+          (cd "$RUNNER_TEMP/input" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$RUNNER_TEMP/files"
+          (cd "$app/lib/app" && sha256sum --check --quiet "$RUNNER_TEMP/files")
+          test -x "$app/lib/app/tools/wirezap-js-calls"
+          test -x "$app/lib/runtime/bin/java"
+          grep -F '/opt/wirezap/bin/WireZap' /usr/share/applications/wirezap-WireZap.desktop
+          profile="$RUNNER_TEMP/WireZap profile"
+          mkdir "$profile"
+          jar=("$app"/lib/app/zap-*.jar)
+          core=$(basename "${jar[0]}" .jar)
+          env -u JAVA_HOME timeout 120 "$app/bin/WireZap" -silent -dir "$profile" -version > "$RUNNER_TEMP/version.log"
+          grep -Fx "${core#zap-}" "$RUNNER_TEMP/version.log"
+          test -s "$profile/config.xml"
+          # Check the installed desktop title too. Keep the GUI and its session on this runner.
+          VERSION=$(sed -n 's/^wirezapVersion=//p' gradle.properties)
+          [[ $(dpkg-deb -f "$RUNNER_TEMP"/packages/*.deb Version) == "$VERSION-1" ]]
+          export VERSION
+          xvfb-run -a bash -euc '
+            /opt/wirezap/bin/WireZap -silent -dir "$RUNNER_TEMP/WireZap profile" -host 127.0.0.1 \
+              -newsession "$RUNNER_TEMP/desktop-test" > "$RUNNER_TEMP/desktop.log" 2>&1 &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true" EXIT
+            timeout 120 xdotool search --onlyvisible --sync --name "WireZap $VERSION" getwindowname |
+              grep -F "WireZap $VERSION"
+          '
+          sudo -n apt-get purge --yes wirezap
+          [[ ! -e "$app/bin/WireZap" && ! -e /usr/share/applications/wirezap-WireZap.desktop && -s "$profile/config.xml" ]]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wirezap-linux-deb
+          path: ${{ runner.temp }}/packages/*.deb
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
   provenance:
-    name: Signed provenance of the reproducible build
+    name: Signed provenance of the reproducible archive and installed packages
     # Pushes to main only: an attestation says this workflow built these bytes from this commit.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [reproducible-build, appbench]
+    needs: [reproducible-build, appbench, linux-deb, windows-msi, windows-tools]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Only this job can sign, and it runs no code from the repository.
@@ -785,6 +971,7 @@ jobs:
       - name: Check the recorded digests
         env:
           BENCHMARK_SHA256: ${{ needs.appbench.outputs.archive_sha256 }}
+          WINDOWS_CORE_SHA256: ${{ needs.windows-msi.outputs.core_sha256 }}
         run: |
           digests="$RUNNER_TEMP/signed/wirezap.sha256"
           [[ $(wc -l < "$digests") -eq 2 ]]
@@ -794,6 +981,25 @@ jobs:
             echo "::error::The reproducible Linux archive differs from the application benchmark archive."
             exit 1
           fi
+          if [[ $(awk 'NR == 2 {print $1}' "$digests") != "$WINDOWS_CORE_SHA256" ]]; then
+            echo "::error::The Windows installer differs from the reproducible core JAR."
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wirezap-linux-deb
+          path: ${{ runner.temp }}/packages
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wirezap-windows-msi
+          path: ${{ runner.temp }}/packages
+      - name: Sign the tested installers and Linux inventory
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/packages/*.msi
+            ${{ runner.temp }}/packages/*.deb
+            ${{ runner.temp }}/signed/wirezap-linux.cdx.json
       - name: Sign the build provenance of the Linux package and the core JAR
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -836,6 +1042,8 @@ jobs:
         run: |
           installations=("$RUNNER_TEMP"/wirezap/*/)
           [[ ${#installations[@]} -eq 1 ]]
+          # The runner owns the report and reads it again in the next step.
+          exec > "$RUNNER_TEMP/wirezap-upgrade.json"
           sudo -n /usr/bin/unshare --net -- /bin/sh -ec '
             /usr/sbin/ip link set lo up
             exec "$@"
@@ -844,7 +1052,7 @@ jobs:
             PATH="$JAVA_HOME/bin:/usr/bin:/bin" LANG=C.UTF-8 /usr/bin/python3 tests/with_loopback_only.py \
             --inside "$(readlink /proc/self/ns/net)" /usr/bin/python3 tests/check_wirezap_upgrade.py \
             --stock "$RUNNER_TEMP/stock/ZAP_2.17.1" --wirezap "${installations[0]}" \
-            --work "$RUNNER_TEMP/upgrade" > "$RUNNER_TEMP/wirezap-upgrade.json"
+            --work "$RUNNER_TEMP/upgrade"
       - name: Summarise the checks
         if: always()
         shell: bash

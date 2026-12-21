@@ -83,7 +83,10 @@ requires the entire archive to match the one that passed the application benchma
 The development build without Rust has a separate `_Linux-no-rust.tar.gz` suffix.
 CodeQL includes Rust. The separate fuzz workspace forbids unsafe code and has its own CI checks.
 
-The Windows installers carry it too (since 20 December 2026). They are built on Linux, so the component is
+The public Windows MSI carries the x64 program in `app/tools`. The Debian installer carries the Linux program
+in `lib/app/tools`. Java CI checks their installed bytes against the staged files and starts both packages.
+
+For the separate install4j builds, the component is
 cross-compiled there for `x86_64-pc-windows-gnu` and `i686-pc-windows-gnu`, and `./gradlew :zap:installers
 -PbundleRust=true` puts each program in its installer's `tools` folder
 ([build steps](../BUILDING.md#rust-components)). Java CI checks every push in two jobs:
@@ -93,9 +96,9 @@ cross-compiled there for `x86_64-pc-windows-gnu` and `i686-pc-windows-gnu`, and 
 - On Windows, it sends those two files the same scripts and compares every answer with a build made on that
   machine (`tests/shipped.rs`). It then runs a crawl through each with the Java adapter.
 
-The [Windows installer workflow](../.github/workflows/windows-installer.yml) goes further. It runs weekly, on
-demand, and on pushes that change the components, the installer build or the Adaptive Spider. It builds what a
-release ships and installs it on Windows, a 64-bit installation on a 64-bit Java and a 32-bit one on a 32-bit Java.
+The [install4j workflow](../.github/workflows/windows-installer.yml) runs weekly, on
+demand, and on pushes that change the components, the installer build or the Adaptive Spider. It checks a
+64-bit installation on a 64-bit Java and a 32-bit one on a 32-bit Java.
 It checks that the installed program is the one built for that Windows and that it runs. Then it starts the
 installed WireZap and crawls a small site whose only link to one page is built by a script: the crawl must request
 that page, and must not once the `tools` folder is renamed

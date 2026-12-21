@@ -11,7 +11,7 @@
 
 WireZap extends ZAP with its own Adaptive Spider, crawl-coverage and assessment-evidence tools, selected bundled add-ons, a desktop walkthrough, and a report editor for redaction and PDF export. The Java core retains ZAP compatibility. The [Rust policy](docs/rust.md) requires Rust for new components, including test fixtures. Use WireZap only on applications you own or are authorized to assess.
 
-**Project status:** Early active development. Build and run from source using the [getting-started guide](#getting-started). Check the [roadmap and validation status](docs/roadmap-status.md) before relying on a feature in production.
+**[Download WireZap for Windows and Linux](https://github.com/YurilLAB/WireZap/releases/latest)** · [Installation and verification](#getting-started) · [Roadmap and validation](docs/roadmap-status.md)
 
 **Published benchmarks:** On 20 December 2026, WireZap found 711 of 777 vulnerable cases in four selected OWASP Benchmark Java categories, versus 547–548 for ZAP 2.17.1. In a separate 584-case simulated application benchmark, it detected 197–198 of 265 vulnerabilities and reported 18 false positives, compared with 163–164 and 30 for stock ZAP. These are project-run tests of specific revisions and configurations, not independent certification or results for the entire OWASP Benchmark. The methods, limitations and recorded results are available for review.
 
@@ -120,6 +120,22 @@ Crawling the same site, WireZap's Adaptive Spider, sending changes, reached 463 
 
 ## Getting started
 
+### Install WireZap
+
+Choose a file from the [latest release](https://github.com/YurilLAB/WireZap/releases/latest). Both installers include a private Java runtime.
+
+| Platform | Download | Launch |
+| --- | --- | --- |
+| Windows x64 | Open the `_Windows_x64.msi` installer. | **Start → WireZap** |
+| Ubuntu or Debian amd64 | Run `sudo apt install ./WireZap_1.0.0_Linux_amd64.deb` in the download folder. | Applications menu or `/opt/wirezap/bin/WireZap` |
+| Other Linux x86-64 | Extract `_Linux_x86_64.tar.gz` and install Java 17 or 21. | Run `./zap.sh` from the extracted directory. |
+
+The Debian package is tested on Ubuntu 24.04. Use the archive if your system lacks the required libraries.
+
+Compare the SHA-256 digest from `Get-FileHash` in PowerShell or `sha256sum` on Linux against `SHA256SUMS`. To check the build origin, run `gh attestation verify FILE --repo YurilLAB/WireZap` with the name of your file. The Windows package uses GitHub attestations and has no Authenticode publisher signature.
+
+The desktop displays the WireZap release version. The API, add-ons and `-version` command use the compatible ZAP core version. See the [release guide](RELEASING.md) for the full verification procedure.
+
 ### Run the desktop
 
 WireZap supports Linux and Windows. macOS is not supported. From the root of this checkout, use JDK 17 or 21 (both run in CI). On Linux, run the Gradle wrapper.
@@ -207,11 +223,11 @@ New code and components are written in Rust, from tools and parsers to benchmark
 | Packaged spider sequence and shared-session benchmark | [Baseline wrapper](docker/zap-baseline.py) · [Museum benchmark](tests/benchmark_wirezap_museum_session.py) |
 | Offline HTTP coverage and browser-state checks | [HAR reader](tools/wirezap/har.py) · [Browser map](tools/wirezap/browser_map.py) |
 | Manual ticket handoff and reviewer study | [Handoff command](tools/wirezap/handoff.py) · [Reviewer study instructions](docs/burp-professional-comparison.md#run-the-reviewer-study) |
-| Linux preview dependency inventory | [Inventory command](tools/wirezap/package_inventory.py) · [Release checks](RELEASING.md) |
+| Linux archive file inventory | [Inventory command](tools/wirezap/package_inventory.py) · [Release checks](RELEASING.md) |
 | Desktop walkthrough and report editor | [Walkthrough dialog](zap/src/main/java/org/zaproxy/zap/extension/help/WireZapWalkthroughDialog.java) · [Report review dialog](zap/src/main/java/org/zaproxy/zap/extension/alert/ReportReviewDialog.java) |
 
 ### Roadmap and validation
 
 The [roadmap](docs/roadmap.md) explains the priorities. The [status tracker](docs/roadmap-status.md) records what has shipped, which checks passed and what remains open. For the reasoning behind the fork, read the [research notes](docs/fork-research.md) and [Burp Suite Professional comparison](docs/burp-professional-comparison.md). [Fuzzing, mutation and concurrency testing](docs/continuous-testing.md) describes the Jazzer, Atheris, PIT and jcstress checks that run on every push and every night.
 
-[Build and test](BUILDING.md) · [Contribute](CONTRIBUTING.md) · [Prepare a preview](RELEASING.md) · [License](LICENSE) · [Third-party notices](LEGALNOTICE.md)
+[Build and test](BUILDING.md) · [Contribute](CONTRIBUTING.md) · [Prepare a release](RELEASING.md) · [License](LICENSE) · [Third-party notices](LEGALNOTICE.md)
