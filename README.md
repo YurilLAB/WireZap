@@ -70,15 +70,15 @@ flowchart LR
 
 <!-- wirezap:downloads -->
 
-**[Latest release · 1.0.0](https://github.com/YurilLAB/WireZap/releases/latest)** · [Check your download](#check-your-download) · [Installation](#install-wirezap) · [SHA256SUMS](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v1.0.0/SHA256SUMS)
+**[Latest release · 1.0.1](https://github.com/YurilLAB/WireZap/releases/latest)** · [Check your download](#check-your-download) · [Installation](#install-wirezap) · [SHA256SUMS](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v1.0.1/SHA256SUMS)
 
-| Download for 1.0.0 | SHA-256 |
+| Download for 1.0.1 | SHA-256 |
 | --- | --- |
-| [Windows x64 · MSI](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v1.0.0/WireZap_1.0.0_Windows_x64.msi) | `f5abf4be3d5a520546cac41948ea70f306a8dc401a5b1a8eec8fb2cf1d8bec8f` |
-| [Debian / Ubuntu · DEB](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v1.0.0/WireZap_1.0.0_Linux_amd64.deb) | `fc4734e396563e9f5a9c7684dd9c497d734f86f28b82641349895a8e3f968309` |
-| [Linux x86-64 · tar.gz](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v1.0.0/WireZap_1.0.0_Linux_x86_64.tar.gz) | `b52a2ef32b729055d461be8e781bd75017820ca28cf81abe3c81c7e616cec280` |
+| [Windows x64 · MSI](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v1.0.1/WireZap_1.0.1_Windows_x64.msi) | `22fb29d1a6733d54089a1ea1131b5facb05a08ded12469b062b648f7d79ec7ae` |
+| [Debian / Ubuntu · DEB](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v1.0.1/WireZap_1.0.1_Linux_amd64.deb) | `051f1aaef80c9add478deefaa1a6f631c634850abede0c0e270525ec7e7e607c` |
+| [Linux x86-64 · tar.gz](https://github.com/YurilLAB/WireZap/releases/download/wirezap-v1.0.1/WireZap_1.0.1_Linux_x86_64.tar.gz) | `f4f5351fb37316afd98d118b198871515448f9062af63a90c322ea5523af29a6` |
 
-The MSI and DEB include Java. The Linux archive requires Java 17 or 21. [Release notes](https://github.com/YurilLAB/WireZap/releases/tag/wirezap-v1.0.0) · [GitHub build attestations](https://github.com/YurilLAB/WireZap/attestations) · [Roadmap and validation](docs/roadmap-status.md)
+The MSI and DEB include Java. The Linux archive requires Java 17 or 21. [Release notes](https://github.com/YurilLAB/WireZap/releases/tag/wirezap-v1.0.1) · [GitHub build attestations](https://github.com/YurilLAB/WireZap/attestations) · [Roadmap and validation](docs/roadmap-status.md)
 
 <!-- /wirezap:downloads -->
 
@@ -88,14 +88,14 @@ The MSI and DEB include Java. The Linux archive requires Java 17 or 21. [Release
 
 <!-- wirezap:instructions -->
 
-Open a terminal in the folder where you saved the [1.0.0 download](#download-wirezap). Copy the command for your file and keep the original filename. It reads the file locally and compares its SHA-256 with the published value. **Only install if you see `OK`.** If the check fails, verify the filename and version, then download a fresh copy from the release page.
+Open a terminal in the folder where you saved the [1.0.1 download](#download-wirezap). Copy the command for your file and keep the original filename. It reads the file locally and compares its SHA-256 with the published value. **Only install if you see `OK`.** If the check fails, verify the filename and version, then download a fresh copy from the release page.
 
 **Windows x64 installer · PowerShell**
 
 ```powershell
 & {
-    $file = 'WireZap_1.0.0_Windows_x64.msi'
-    $expected = 'f5abf4be3d5a520546cac41948ea70f306a8dc401a5b1a8eec8fb2cf1d8bec8f'
+    $file = 'WireZap_1.0.1_Windows_x64.msi'
+    $expected = '22fb29d1a6733d54089a1ea1131b5facb05a08ded12469b062b648f7d79ec7ae'
     $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
     if ($actual -ne $expected) { throw 'SHA-256 mismatch. Do not install this file.' }
     "$file OK"
@@ -105,19 +105,19 @@ Open a terminal in the folder where you saved the [1.0.0 download](#download-wir
 **Debian or Ubuntu installer · Terminal**
 
 ```sh
-printf '%s\n' 'fc4734e396563e9f5a9c7684dd9c497d734f86f28b82641349895a8e3f968309  WireZap_1.0.0_Linux_amd64.deb' | sha256sum --check --strict -
+printf '%s\n' '051f1aaef80c9add478deefaa1a6f631c634850abede0c0e270525ec7e7e607c  WireZap_1.0.1_Linux_amd64.deb' | sha256sum --check --strict -
 ```
 
 **Linux archive · Terminal**
 
 ```sh
-printf '%s\n' 'b52a2ef32b729055d461be8e781bd75017820ca28cf81abe3c81c7e616cec280  WireZap_1.0.0_Linux_x86_64.tar.gz' | sha256sum --check --strict -
+printf '%s\n' 'f4f5351fb37316afd98d118b198871515448f9062af63a90c322ea5523af29a6  WireZap_1.0.1_Linux_x86_64.tar.gz' | sha256sum --check --strict -
 ```
 
 **Verify the build origin** (optional). A matching checksum confirms the file matches the bytes listed here. To check GitHub's signed record of which workflow and source commit produced the download, install the [GitHub CLI](https://cli.github.com/) and replace `FILE` below with the name of the MSI, DEB or archive.
 
 ```sh
-gh attestation verify FILE --repo YurilLAB/WireZap --source-digest a407a94b66e3799bdea55080714cfe9da048596c --signer-workflow YurilLAB/WireZap/.github/workflows/ci.yml --deny-self-hosted-runners
+gh attestation verify FILE --repo YurilLAB/WireZap --source-digest 25148fba3f3204fc6e4539acb9841b167f32c12f --signer-workflow YurilLAB/WireZap/.github/workflows/ci.yml --deny-self-hosted-runners
 ```
 
 The Windows MSI has no Authenticode signature. Windows may still show an unknown publisher warning.
@@ -128,9 +128,9 @@ After [checking the file](#check-your-download), install it for your platform.
 
 | Platform | Download | Launch |
 | --- | --- | --- |
-| Windows x64 | Open `WireZap_1.0.0_Windows_x64.msi`. | **Start → WireZap** |
-| Ubuntu or Debian amd64 | Run `sudo apt install ./WireZap_1.0.0_Linux_amd64.deb` in the download folder. | Applications menu or `/opt/wirezap/bin/WireZap` |
-| Other Linux x86-64 | Extract `WireZap_1.0.0_Linux_x86_64.tar.gz` and install Java 17 or 21. | Run `./zap.sh` from the extracted directory. |
+| Windows x64 | Open `WireZap_1.0.1_Windows_x64.msi`. | **Start → WireZap** |
+| Ubuntu or Debian amd64 | Run `sudo apt install ./WireZap_1.0.1_Linux_amd64.deb` in the download folder. | Applications menu or `/opt/wirezap/bin/WireZap` |
+| Other Linux x86-64 | Extract `WireZap_1.0.1_Linux_x86_64.tar.gz` and install Java 17 or 21. | Run `./zap.sh` from the extracted directory. |
 
 <!-- /wirezap:instructions -->
 
