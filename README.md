@@ -194,7 +194,7 @@ Run these from the repository root. The offline tools use Python 3.12. To try th
 
 On 20 December 2026 WireZap (`cc64afa`) and the official ZAP 2.17.1 release scanned three targets with the same settings on the same machine, twice each: the command injection, SQL injection, cross-site scripting and path traversal sections of the [OWASP Benchmark](https://owasp.org/www-project-benchmark/) 1.2, an outside answer key of 1,478 test cases; WireZap's seeded detection corpus; and [DVWA](https://github.com/digininja/DVWA), a vulnerable application neither project wrote. Each product ran with the add-ons it ships. In the charts WireZap is blue and ZAP gray.
 
-**In short:** On 20 December 2026, WireZap found 711 of 777 vulnerable cases in four selected OWASP Benchmark Java categories, versus 547–548 for ZAP 2.17.1. In a separate 584-case simulated application benchmark, it detected 197–198 of 265 vulnerabilities and reported 18 false positives, compared with 163–164 and 30 for stock ZAP. These are project-run tests of specific revisions and configurations, not independent certification or results for the entire OWASP Benchmark. The methods, limitations and recorded results are available for review.
+**In short:** On 20 December 2026, WireZap found 711 of 777 vulnerable cases in four selected OWASP Benchmark Java categories, versus 547–548 for ZAP 2.17.1. In a separate 584-case simulated application benchmark, run again on 21 December, it detected 198 of 265 vulnerabilities and reported 8 false positives, compared with 161–164 and 30 for stock ZAP. These are project-run tests of specific revisions and configurations, not independent certification or results for the entire OWASP Benchmark. The methods, limitations and recorded results are available for review.
 
 ### Results at a glance
 
@@ -254,17 +254,17 @@ WireZap now finds almost every case in the OWASP Benchmark sections above, and t
 
 | Measure | ZAP 2.17.1 | WireZap |
 | --- | ---: | ---: |
-| Bugs found, of 265 | 163 to 164 | **197 to 198** |
-| Bugs found where both ran the same rules, of 169 | 133 to 134 | **137 to 138** |
-| False positives | 30 | **18** |
-| False positives where both ran the same rules | 28 | **14** |
-| Precision, every class | 0.845 | **0.916 to 0.917** |
-| Entries the best spider reached in 5 minutes, of 496 | 273 | **463 to 464** |
-| Scan time in seconds | 204 to 208 | **152 to 158** |
+| Bugs found, of 265 | 161 to 164 | **198** |
+| Bugs found where both ran the same rules, of 169 | 131 to 134 | **138** |
+| False positives | 30 | **8** |
+| False positives where both ran the same rules | 28 | **6** |
+| Precision, every class | 0.843 to 0.845 | **0.961** |
+| Entries the best spider reached in 5 minutes, of 496 | 273 | **463** |
+| Scan time in seconds | 208 | **162** |
 
-WireZap found 34 more bugs, mostly through rules it bundles that ZAP's archive does not ship. Where both ran the same rules it found about as many, 137 to 138 against 133 to 134, with half the false positives. Its 18 false positives are the 14 decoys both products report and 4 on fixed twins. Two bundled beta rules had reported 30 more on pages with no bug; they now check each alert against a control request. The out-of-band detections the OAST add-on lost under a concurrent scan are no longer lost. Both products missed the same modern variants: SQL injection in an ORDER BY clause, MongoDB operators in JSON, XPath and LDAP injection, XSS through Markdown links and `iframe srcdoc`, CORS and open-redirect bypasses. Those are the next work this benchmark points to. [Results, method and every case](docs/app-benchmark.md)
+Two rounds of each on 21 December 2026, WireZap on the build with the reader of scripts in Rust. WireZap found 34 to 37 more bugs, mostly through rules it bundles that ZAP's archive does not ship. Where both ran the same rules it found a few more, 138 against 131 to 134, with a fifth of the false positives. Its 8 false positives are decoys ZAP reports too: two theme cookies, a public price list shared with any origin and a payment page's test card numbers, which take knowing what the data means to tell from bugs. Five kinds of alert are now checked against a control or the alert's own response, which removed 10 more on fixed twins and decoys. Two bundled beta rules had reported 30 more on pages with no bug; they now check each alert against a control request. The out-of-band detections the OAST add-on lost under a concurrent scan are no longer lost. Both products missed the same modern variants: SQL injection in an ORDER BY clause, MongoDB operators in JSON, XPath and LDAP injection, XSS through Markdown links and `iframe srcdoc`, CORS and open-redirect bypasses. Those are the next work this benchmark points to. [Results, method and every case](docs/app-benchmark.md)
 
-Crawling the same site, WireZap's Adaptive Spider, sending changes, reached 463 of 496 entries in 5 to 6 seconds without a browser, and 463 to 464 with its own Chrome. The HTTP spider both products ship reached 273, and ZAP's AJAX spider 207 to 208 in five minutes. The Adaptive Spider now reaches every entry that only an OpenAPI description lists. It also reaches every call the single-page console's scripts build, without running them: `wirezap-js-calls`, WireZap's first component in Rust, evaluates them. Read-only, its default, it reached 314, since it does not submit POST forms or other writes.
+Crawling the same site, WireZap's Adaptive Spider, sending changes, reached 463 of 496 entries in 3 seconds without a browser, and 445 to 463 with its own Chrome, where a run sometimes misses some of the console's script chunks, with the earlier Java reader too. The HTTP spider both products ship reached 273, and ZAP's AJAX spider 239 to 242 in five minutes, more than on 20 December because this machine let it send three times the requests. The Adaptive Spider now reaches every entry that only an OpenAPI description lists. It also reaches every call the single-page console's scripts build, without running them: `wirezap-js-calls`, WireZap's first component in Rust, evaluates them. Read-only, its default, it reached 314, since it does not submit POST forms or other writes.
 
 <p align="center"><img src="docs/images/appbench/appbench-crawl.svg" width="900" alt="Bar charts of the share of entries each spider reached, overall and by the way an entry is found."></p>
 
@@ -289,6 +289,14 @@ WireZap changes how ZAP's active scan reaches and checks an application. Each ch
 ### Spiders and coverage
 
 WireZap's own **Adaptive Spider** reads HTML, header fields, scripts, sitemaps and OpenAPI definitions, can load pages in a headless browser to find what only their scripts show, and crawls as the guest and then as each user you choose. It sorts every link and form into one of seven classes before sending it, and is read-only by default. It is opt-in: start it from the **WireZap** menu, **Tools > Adaptive Spider...**, **Attack > Adaptive Spider...** on a site's right-click menu, or Quick Start. No baseline, full or packaged scan runs it. [Adaptive Spider](docs/adaptive-spider.md) · [How it decides what to send](docs/how-wirezap-works.md#how-the-adaptive-spider-decides-what-to-send)
+
+The Adaptive Spider reads every script it fetches, and every inline script and event handler, with **`wirezap-js-calls`, a program in Rust** that replaced the Java reader on 21 December 2026. On every build Java CI checks that both readers make the same calls to the crawl on 20,000 generated pages, then times them: on Java 17, which the MSI and DEB carry, the Rust reader was 9 times faster once warm and left the JVM 40 times less garbage. [The comparison](docs/benchmarks/js-reader-2026-12-21.md) · [The reader](docs/adaptive-spider.md#the-reader-of-scripts)
+
+<p align="center"><img src="docs/images/js-reader/js-reader-java17.svg" width="900" alt="Bar charts of the reader of scripts in Rust against the Java reader it replaced, on Java 17 in Java CI: warm pass 32.4 against 304 milliseconds, first pass 193 against 595, garbage in the JVM 1.30 against 51.4 megabytes, one small page 79 against 1,053 microseconds."></p>
+
+In whole desktop assessments of the application benchmark (crawl, passive and active scan, report; three rounds of each build, alternating), the build with the Rust reader reached the same 463 entries and finished in 241 seconds against 251. The JVM and the Rust programs together peaked at about 2 GiB with either build, almost all of it the JVM's heap; the reader added 3.3 MiB.
+
+<p align="center"><img src="docs/images/js-reader/assessment-before-after.svg" width="900" alt="Bar charts of whole desktop assessments, median of three rounds each: the whole assessment 241 seconds with the Rust reader against 251 with the Java reader; peak memory of the JVM and the Rust programs together 2,044 against 2,129 MiB; processor time 463 against 468 seconds; the same 463 entries reached."></p>
 
 The standard bundle includes ZAP’s **Traditional Spider**, which follows references in HTTP responses, and **Client Spider**, which drives a browser and can see navigation created by JavaScript. Native **AJAX Spider** is optional. In the packaged baseline, Traditional and the selected browser spider share a session and Sites tree. Both start from the target, so the same URL can appear twice in History. A later visit can provide the first evidence that a browser opened that page. [Bundled add-ons](docs/default-addons.md) · [Measured shared-session behavior](docs/browser-evidence-plan.md#museum-coverage-and-shared-session-history)
 

@@ -1,12 +1,19 @@
 """Check, summarize and chart recorded application benchmark runs of WireZap and ZAP.
 
     summarize_wirezap_appbench.py <rows.jsonl> [--rounds 2] [--charts DIR] [--markdown FILE] [--json FILE]
+    summarize_wirezap_appbench.py <rows.jsonl> --assess [--charts DIR] [--markdown FILE] [--json FILE]
 
 The rows are those ``benchmark_wirezap_appbench.py --output`` writes, labelled ``wirezap`` and ``stock``. Before
 anything is summarized every row is checked against the site the seed makes: a run recorded twice, a product or
 engine with more or fewer rounds than ``--rounds``, a run that did not complete, runs made on different sites or
 with mixed versions of one product, and a row whose counts do not add up to the site's cases are all refused, so
 a published comparison cannot include an incomplete or duplicated measurement.
+
+``--assess`` summarizes whole assessments (``--mode assess``) of two builds of WireZap instead, labelled
+``java-reader`` (the last build with the Java reader of scripts) and ``rust-reader``: the median of each phase's
+time, of the peak memory of the JVM, of the Rust programs and of both at once, of the processor time, and the
+findings, which must be the same for a comparison to stand. Both builds need the same number of rounds, on the
+same site, in the same way (desktop or daemon, spider).
 """
 
 import argparse
@@ -389,6 +396,111 @@ def charts(summary):
     return {"appbench-detection.svg": detection, "appbench-crawl.svg": crawl}
 
 
+ASSESS_LABELS = ("rust-reader", "java-reader")
+ASSESS_SERIES = [("rust-reader", "Rust reader (after)", "#257de0"), ("java-reader", "Java reader (before)", "#8a8a8a")]
+ASSESS_MEASURES = {
+    "crawl_seconds": ("phase_seconds", "crawl"), "active_seconds": ("phase_seconds", "active"),
+    "report_seconds": ("phase_seconds", "report"), "total_seconds": ("phase_seconds", "total"),
+    "java_mib": ("resources", "peak_mib", "java"), "rust_mib": ("resources", "peak_mib", "rust"),
+    "combined_mib": ("resources", "peak_mib", "combined"), "java_vmhwm_mib": ("java_vmhwm_mib",),
+    "java_cpu": ("resources", "cpu_seconds", "java"), "rust_cpu": ("resources", "cpu_seconds", "rust"),
+    "combined_cpu": ("resources", "cpu_seconds", "combined"), "reached": ("coverage", "reached"),
+    "detected": ("totals", "detected"), "false_positives": ("totals", "false_positives"),
+    "crawl_requests": ("crawl_requests",), "scan_requests": ("scan_requests",),
+    "rust_processes": ("resources", "rust_processes_at_once"),
+}
+
+
+def _field(row, path):
+    for part in path:
+        row = row[part]
+    return row
+
+
+def summarize_assessments(rows):
+    """Medians and ranges of each build's whole assessments; refuses rows that do not make one comparison."""
+    rows = [row for row in rows if row.get("mode") == "assess"]
+    runs = defaultdict(list)
+    for row in rows:
+        if row.get("label") not in ASSESS_LABELS:
+            raise ValueError(f"an assessment is labelled {row.get('label')!r}; expected {' or '.join(ASSESS_LABELS)}")
+        if row.get("status") != "measured":
+            raise ValueError(f"{row['label']}: an assessment did not complete ({row.get('reason')})")
+        runs[row["label"]].append(row)
+    if set(runs) != set(ASSESS_LABELS) or len({len(found) for found in runs.values()}) != 1:
+        raise ValueError("both builds need the same number of assessments: " +
+                         ", ".join(f"{label} {len(runs[label])}" for label in ASSESS_LABELS))
+    ways = {(row["seed"], row["copies"], row["desktop"], row["engine"], row["threads"]) for row in rows}
+    if len(ways) != 1:
+        raise ValueError(f"the assessments were not run the same way: {sorted(ways, key=str)}")
+    if len({row["run_id"] for row in rows}) != len(rows):
+        raise ValueError("an assessment is recorded twice")
+    summary = {"rounds": len(runs[ASSESS_LABELS[0]]), "desktop": rows[0]["desktop"], "engine": rows[0]["engine"],
+               "entries": rows[0]["entries"], "builds": {}}
+    for label, found in runs.items():
+        versions = {row["version"] for row in found}
+        values = {name: [_field(row, path) for row in found] for name, path in ASSESS_MEASURES.items()}
+        summary["builds"][label] = {
+            "version": versions.pop() if len(versions) == 1 else sorted(versions),
+            "median": {name: statistics.median(v) for name, v in values.items()},
+            "range": {name: [min(v), max(v)] for name, v in values.items()},
+        }
+    return summary
+
+
+def assessment_markdown(summary):
+    builds = summary["builds"]
+    names = {"crawl_seconds": "Crawl, seconds", "active_seconds": "Active scan, seconds",
+             "report_seconds": "Passive scan's end and report, seconds", "total_seconds": "Whole assessment, seconds",
+             "java_mib": "Peak memory of the JVM, MiB", "rust_mib": "Peak memory of the Rust programs together, MiB",
+             "combined_mib": "Peak memory of both at once, MiB", "java_vmhwm_mib": "The JVM's own peak (VmHWM), MiB",
+             "java_cpu": "Processor time of the JVM, seconds", "rust_cpu": "Processor time of the Rust programs, seconds",
+             "combined_cpu": "Processor time of both, seconds", "rust_processes": "Rust programs running at once, most",
+             "reached": f"Entries the crawl reached, of {summary['entries']}", "detected": "Bugs found",
+             "false_positives": "False positives", "crawl_requests": "Requests of the crawl",
+             "scan_requests": "Requests of the active scan"}
+    lines = [f"| Median of {summary['rounds']} rounds (range) | Java reader (before) | Rust reader (after) |",
+             "| --- | ---: | ---: |"]
+
+    def cell(label, name):
+        median, (low, high) = builds[label]["median"][name], builds[label]["range"][name]
+        form = (lambda v: f"{v:,.0f}") if all(float(v).is_integer() for v in (median, low, high)) else \
+            (lambda v: f"{v:,.1f}")
+        return form(median) if low == high else f"{form(median)} ({form(low)} to {form(high)})"
+    for name, title in names.items():
+        lines.append(f"| {title} | {cell('java-reader', name)} | {cell('rust-reader', name)} |")
+    return "\n".join(lines) + "\n"
+
+
+def assessment_charts(summary):
+    builds, rounds = summary["builds"], summary["rounds"]
+    median = lambda name: {label: builds[label]["median"][name] for label in ASSESS_LABELS}  # noqa: E731
+    time_rows = [("Crawl", median("crawl_seconds")), ("Active scan", median("active_seconds")),
+                 ("Report", median("report_seconds")), ("Whole assessment", median("total_seconds"))]
+    memory_rows = [("JVM", median("java_mib")), ("Rust programs", median("rust_mib")),
+                   ("Both at once", median("combined_mib"))]
+    cpu_rows = [("JVM", median("java_cpu")), ("Rust programs", median("rust_cpu")), ("Both", median("combined_cpu"))]
+    # False positives are in the table, not here: in a crawled assessment they swing from run to run in both
+    # builds alike (Java serialization alerts on pages without that bug), which says nothing of the reader.
+    outcome_rows = [(f"Entries reached, of {summary['entries']}", median("reached")),
+                    ("Bugs found", median("detected"))]
+    where = "in the desktop" if summary["desktop"] else "in the daemon"
+    every = [(label, values) for label, values in time_rows + memory_rows + cpu_rows + outcome_rows]
+    chart = figure(
+        "Whole assessments before and after the reader of scripts in Rust",
+        f"The application benchmark, {where}: Adaptive Spider crawl, passive and active scan, report; "
+        f"median of {rounds} rounds each, builds alternating.",
+        "Median of each build. " + "; ".join(
+            f"{label}: " + ", ".join(f"{name} {values[key]:,.1f}" for key, name, _ in ASSESS_SERIES)
+            for label, values in every),
+        [("Time", "Seconds. Lower is better.", time_rows, "", _count),
+         ("Peak memory", "MiB resident, sampled every 0.2 s. Lower is better.", memory_rows, "", _count),
+         ("Processor time", "Seconds of CPU, user and system. Lower is better.", cpu_rows, "", _count),
+         ("Outcome", "The same site, crawl and scan: the results should match.", outcome_rows, "", _count)],
+        columns=2, panel_width=520, series=ASSESS_SERIES)
+    return {"assessment-before-after.svg": chart}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("rows", type=Path)
@@ -396,13 +508,22 @@ def main(argv=None):
     parser.add_argument("--charts", type=Path, help="directory to write the SVG charts to")
     parser.add_argument("--markdown", type=Path, help="file to write the result tables to")
     parser.add_argument("--json", type=Path, help="file to write the summary to")
+    parser.add_argument("--assess", action="store_true", help="summarize whole assessments of two builds")
     args = parser.parse_args(argv)
+    if args.assess:
+        try:
+            summary = summarize_assessments(read_rows(args.rows))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"Assessment summary: {error}", file=sys.stderr)
+            return 2
+        text, drawn = assessment_markdown(summary), assessment_charts(summary)
     try:
-        summary = summarize(read_rows(args.rows), args.rounds)
+        if not args.assess:
+            summary = summarize(read_rows(args.rows), args.rounds)
+            text, drawn = markdown(summary), None
     except (OSError, ValueError, KeyError) as error:
         print(f"Application benchmark summary: {error}", file=sys.stderr)
         return 2
-    text = markdown(summary)
     if args.markdown:
         args.markdown.write_text(text, encoding="utf-8", newline="\n")
     else:
@@ -411,7 +532,7 @@ def main(argv=None):
         args.json.write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8", newline="\n")
     if args.charts:
         args.charts.mkdir(parents=True, exist_ok=True)
-        for name, svg in charts(summary).items():
+        for name, svg in (drawn or charts(summary)).items():
             (args.charts / name).write_text(svg, encoding="utf-8", newline="\n")
     return 0
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="576" viewBox="0 0 1120 576" font-family='system-ui, -apple-system, "Segoe UI", Roboto, sans-serif' role="img" aria-labelledby="t d">
 <title id="t">Application benchmark: bugs found and false positives</title>
-<desc id="d">Share of bugs found by category, and false positives by kind. Classes a rule covers (257): WireZap 76.8, ZAP 2.17.1 63.6; Classes with the same rules (169): WireZap 81.4, ZAP 2.17.1 79.0; Injection (81): WireZap 69.1, ZAP 2.17.1 63.6; Cross-site scripting (26): WireZap 75.0, ZAP 2.17.1 69.2; DOM, in the browser (8): WireZap 0.0, ZAP 2.17.1 0.0; Access and routing (44): WireZap 59.1, ZAP 2.17.1 22.7; Exposure (58): WireZap 82.8, ZAP 2.17.1 62.1; Configuration (30): WireZap 100.0, ZAP 2.17.1 100.0; Supply chain (18): WireZap 100.0, ZAP 2.17.1 100.0; On a fixed twin: WireZap 4.0, ZAP 2.17.1 10.0; On a decoy: WireZap 14.0, ZAP 2.17.1 14.0; On another parameter: WireZap 0.0, ZAP 2.17.1 0.0; On a page with no bug: WireZap 0.0, ZAP 2.17.1 6.0; All, in classes with the same rules: WireZap 14.0, ZAP 2.17.1 28.0</desc>
+<desc id="d">Share of bugs found by category, and false positives by kind. Classes a rule covers (257): WireZap 77.0, ZAP 2.17.1 63.2; Classes with the same rules (169): WireZap 81.7, ZAP 2.17.1 78.4; Injection (81): WireZap 69.1, ZAP 2.17.1 64.2; Cross-site scripting (26): WireZap 76.9, ZAP 2.17.1 63.5; DOM, in the browser (8): WireZap 0.0, ZAP 2.17.1 0.0; Access and routing (44): WireZap 59.1, ZAP 2.17.1 22.7; Exposure (58): WireZap 82.8, ZAP 2.17.1 62.1; Configuration (30): WireZap 100.0, ZAP 2.17.1 100.0; Supply chain (18): WireZap 100.0, ZAP 2.17.1 100.0; On a fixed twin: WireZap 0.0, ZAP 2.17.1 10.0; On a decoy: WireZap 8.0, ZAP 2.17.1 14.0; On another parameter: WireZap 0.0, ZAP 2.17.1 0.0; On a page with no bug: WireZap 0.0, ZAP 2.17.1 6.0; All, in classes with the same rules: WireZap 6.0, ZAP 2.17.1 28.0</desc>
 <rect width="100%" height="100%" rx="8" fill="#ffffff"/>
 <text x="24" y="40" font-size="17" font-weight="600" fill="#191919">Application benchmark: bugs found and false positives</text>
 <text x="24" y="60" font-size="12" fill="#666666">265 bugs, 265 fixed twins and 54 decoys; mean of 2 rounds.</text>
@@ -21,25 +21,25 @@
 <line x1="488.0" y1="138" x2="488.0" y2="528" stroke="#e7e7e7" stroke-width="1"/>
 <text x="488.0" y="544" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">100%</text>
 <text x="24" y="161.0" font-size="12" fill="#191919">Classes a rule covers (257)</text>
-<path d="M277.6,142.0h157.7a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-157.7z" fill="#257de0"><title>WireZap, Classes a rule covers (257): 77%</title></path>
-<text x="445.3" y="153" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">77%</text>
-<path d="M277.6,158.0h129.9a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-129.9z" fill="#8a8a8a"><title>ZAP 2.17.1, Classes a rule covers (257): 64%</title></path>
-<text x="417.5" y="169" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">64%</text>
+<path d="M277.6,142.0h158.1a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-158.1z" fill="#257de0"><title>WireZap, Classes a rule covers (257): 77%</title></path>
+<text x="445.7" y="153" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">77%</text>
+<path d="M277.6,158.0h129.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-129.0z" fill="#8a8a8a"><title>ZAP 2.17.1, Classes a rule covers (257): 63%</title></path>
+<text x="416.6" y="169" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">63%</text>
 <text x="24" y="205.0" font-size="12" fill="#191919">Classes with the same rules (169)</text>
-<path d="M277.6,186.0h167.2a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-167.2z" fill="#257de0"><title>WireZap, Classes with the same rules (169): 81%</title></path>
-<text x="454.8" y="197" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">81%</text>
-<path d="M277.6,202.0h162.2a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-162.2z" fill="#8a8a8a"><title>ZAP 2.17.1, Classes with the same rules (169): 79%</title></path>
-<text x="449.8" y="213" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">79%</text>
+<path d="M277.6,186.0h167.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-167.8z" fill="#257de0"><title>WireZap, Classes with the same rules (169): 82%</title></path>
+<text x="455.4" y="197" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">82%</text>
+<path d="M277.6,202.0h161.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-161.0z" fill="#8a8a8a"><title>ZAP 2.17.1, Classes with the same rules (169): 78%</title></path>
+<text x="448.6" y="213" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">78%</text>
 <text x="24" y="249.0" font-size="12" fill="#191919">Injection (81)</text>
 <path d="M277.6,230.0h141.5a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-141.5z" fill="#257de0"><title>WireZap, Injection (81): 69%</title></path>
 <text x="429.1" y="241" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">69%</text>
-<path d="M277.6,246.0h129.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-129.8z" fill="#8a8a8a"><title>ZAP 2.17.1, Injection (81): 64%</title></path>
-<text x="417.4" y="257" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">64%</text>
+<path d="M277.6,246.0h131.1a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-131.1z" fill="#8a8a8a"><title>ZAP 2.17.1, Injection (81): 64%</title></path>
+<text x="418.7" y="257" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">64%</text>
 <text x="24" y="293.0" font-size="12" fill="#191919">Cross-site scripting (26)</text>
-<path d="M277.6,274.0h153.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-153.8z" fill="#257de0"><title>WireZap, Cross-site scripting (26): 75%</title></path>
-<text x="441.4" y="285" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">75%</text>
-<path d="M277.6,290.0h141.7a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-141.7z" fill="#8a8a8a"><title>ZAP 2.17.1, Cross-site scripting (26): 69%</title></path>
-<text x="429.3" y="301" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">69%</text>
+<path d="M277.6,274.0h157.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-157.8z" fill="#257de0"><title>WireZap, Cross-site scripting (26): 77%</title></path>
+<text x="445.4" y="285" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">77%</text>
+<path d="M277.6,290.0h129.5a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-129.5z" fill="#8a8a8a"><title>ZAP 2.17.1, Cross-site scripting (26): 63%</title></path>
+<text x="417.1" y="301" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">63%</text>
 <text x="24" y="337.0" font-size="12" fill="#191919">DOM, in the browser (8)</text>
 <text x="283.6" y="329" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">0%</text>
 <text x="283.6" y="345" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">0%</text>
@@ -74,13 +74,12 @@
 <line x1="1040.0" y1="138" x2="1040.0" y2="352" stroke="#e7e7e7" stroke-width="1"/>
 <text x="1040.0" y="368" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">30</text>
 <text x="576" y="161.0" font-size="12" fill="#191919">On a fixed twin</text>
-<path d="M844.0,142.0h22.1a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-22.1z" fill="#257de0"><title>WireZap, On a fixed twin: 4</title></path>
-<text x="876.1" y="153" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">4</text>
+<text x="850.0" y="153" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">0</text>
 <path d="M844.0,158.0h61.3a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-61.3z" fill="#8a8a8a"><title>ZAP 2.17.1, On a fixed twin: 10</title></path>
 <text x="915.3" y="169" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">10</text>
 <text x="576" y="205.0" font-size="12" fill="#191919">On a decoy</text>
-<path d="M844.0,186.0h87.5a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-87.5z" fill="#257de0"><title>WireZap, On a decoy: 14</title></path>
-<text x="941.5" y="197" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">14</text>
+<path d="M844.0,186.0h48.3a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-48.3z" fill="#257de0"><title>WireZap, On a decoy: 8</title></path>
+<text x="902.3" y="197" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">8</text>
 <path d="M844.0,202.0h87.5a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-87.5z" fill="#8a8a8a"><title>ZAP 2.17.1, On a decoy: 14</title></path>
 <text x="941.5" y="213" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">14</text>
 <text x="576" y="249.0" font-size="12" fill="#191919">On another parameter</text>
@@ -91,8 +90,8 @@
 <path d="M844.0,290.0h35.2a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-35.2z" fill="#8a8a8a"><title>ZAP 2.17.1, On a page with no bug: 6</title></path>
 <text x="889.2" y="301" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">6</text>
 <text x="576" y="337.0" font-size="12" fill="#191919">All, in classes with the same rules</text>
-<path d="M844.0,318.0h87.5a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-87.5z" fill="#257de0"><title>WireZap, All, in classes with the same rules: 14</title></path>
-<text x="941.5" y="329" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">14</text>
+<path d="M844.0,318.0h35.2a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-35.2z" fill="#257de0"><title>WireZap, All, in classes with the same rules: 6</title></path>
+<text x="889.2" y="329" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">6</text>
 <path d="M844.0,334.0h178.9a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-178.9z" fill="#8a8a8a"><title>ZAP 2.17.1, All, in classes with the same rules: 28</title></path>
 <text x="1032.9" y="345" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">28</text>
 </svg>

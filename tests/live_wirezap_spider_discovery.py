@@ -468,10 +468,13 @@ def reserve_port():
         return reservation.getsockname()[1]
 
 
-def launch_daemon(installation, work, *, stdout=None, config=(), env=None):
-    """Start ZAP as a daemon on a free loopback port with a fresh API key; return (process, api)."""
+def launch_daemon(installation, work, *, stdout=None, config=(), env=None, desktop=False):
+    """Start ZAP as a daemon on a free loopback port with a fresh API key; return (process, api).
+
+    With ``desktop`` it starts the desktop window instead, on the display in ``DISPLAY``, served by the same API."""
     port, key = reserve_port(), secrets.token_hex(32)
-    command = [str(installation / "zap.sh"), "-daemon", "-silent", "-dir", str(work / "profile"),
+    command = [str(installation / "zap.sh"), *(() if desktop else ("-daemon",)), "-silent", "-dir",
+               str(work / "profile"),
                "-host", "127.0.0.1", "-port", str(port), "-config", f"api.key={key}",
                "-config", "start.checkForUpdates=false", "-config", "view.locale=en_GB",
                *(arg for option in config for arg in ("-config", option))]

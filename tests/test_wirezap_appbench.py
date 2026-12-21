@@ -3,9 +3,12 @@
 from collections import Counter, defaultdict
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
+import time
 import unittest
 from urllib.parse import quote, urlencode
 
@@ -523,6 +526,124 @@ class SummaryTest(unittest.TestCase):
         self.refuse(rows[:6] + [{**crawl, "coverage": coverage}] + rows[7:], "do not add up")
         coverage = {**crawl["coverage"], "missed": crawl["coverage"]["missed"] + crawl["coverage"]["missed"][:1]}
         self.refuse(rows[:6] + [{**crawl, "coverage": coverage}] + rows[7:], "listed twice")
+
+
+class AssessmentSummaryTest(unittest.TestCase):
+    """Whole assessments of two builds: summarized only as one comparison, the same way, round for round."""
+
+    def assessment(self, label, run, total=200.0, java=2000.0, rust=5.0, seed=app.SEED, status="measured"):
+        return {"record": "appbench", "mode": "assess", "label": label, "status": status, "run_id": run,
+                "seed": seed, "copies": None, "desktop": True, "engine": "adaptive-changes", "threads": 6,
+                "entries": 496, "version": "2.18.0-SNAPSHOT",
+                "phase_seconds": {"start": 12.0, "crawl": 3.0, "passive": 19.0, "active": total - 37.0,
+                                  "report": 3.0, "total": total},
+                "resources": {"peak_mib": {"java": java, "rust": rust, "other": 0.0, "combined": java + rust},
+                              "cpu_seconds": {"java": 460.0, "rust": 0.1, "other": 0.0, "combined": 460.1},
+                              "rust_processes_at_once": 2, "samples": 1000},
+                "java_vmhwm_mib": java, "coverage": {"reached": 463}, "totals": {"detected": 186,
+                                                                                  "false_positives": 90},
+                "crawl_requests": 1129, "scan_requests": 246700}
+
+    def rows(self):
+        return [self.assessment("java-reader", "j1", 250.0, 2100.0, 3.7),
+                self.assessment("rust-reader", "r1", 240.0, 2000.0, 7.0),
+                self.assessment("java-reader", "j2", 254.0, 2150.0, 3.8),
+                self.assessment("rust-reader", "r2", 242.0, 2200.0, 7.0),
+                self.assessment("java-reader", "j3", 248.0, 2120.0, 3.7),
+                self.assessment("rust-reader", "r3", 241.0, 1990.0, 6.9)]
+
+    def test_two_builds_are_summarized_by_median_and_range_and_charted(self):
+        summary = report.summarize_assessments(self.rows())
+        self.assertEqual(summary["rounds"], 3)
+        java, rust = summary["builds"]["java-reader"], summary["builds"]["rust-reader"]
+        self.assertEqual(java["median"]["total_seconds"], 250.0)
+        self.assertEqual(rust["range"]["total_seconds"], [240.0, 242.0])
+        self.assertEqual(rust["median"]["combined_mib"], 2007.0)
+        self.assertEqual(java["median"]["rust_mib"], 3.7)
+        table = report.assessment_markdown(summary)
+        self.assertIn("| Whole assessment, seconds | 250 (248 to 254) | 241 (240 to 242) |", table)
+        self.assertIn("| Entries the crawl reached, of 496 | 463 | 463 |", table)
+        charts = report.assessment_charts(summary)
+        self.assertEqual(list(charts), ["assessment-before-after.svg"])
+        svg = charts["assessment-before-after.svg"]
+        self.assertTrue(svg.startswith("<svg"))
+        self.assertIn("Rust reader (after)", svg)
+        self.assertIn("Java reader (before)", svg)
+        self.assertNotIn("False positives", svg)  # they swing between rounds of either build
+
+    def test_a_comparison_that_is_not_one_is_refused(self):
+        rows = self.rows()
+        cases = {
+            "the same number": rows[:-1],
+            "the same number of assessments": [r for r in rows if r["label"] == "java-reader"],
+            "not run the same way": rows[:-1] + [self.assessment("rust-reader", "r3", seed=1)],
+            "did not complete": rows[:-1] + [self.assessment("rust-reader", "r3", status="incomplete")],
+            "recorded twice": rows[:-1] + [self.assessment("rust-reader", "r2")],
+            "labelled": rows + [self.assessment("other", "o1")],
+        }
+        for message, dataset in cases.items():
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                report.summarize_assessments(dataset)
+
+    def test_rows_of_other_modes_are_left_out(self):
+        crawl = {"record": "appbench", "mode": "crawl", "label": "wirezap", "status": "measured"}
+        self.assertEqual(report.summarize_assessments(self.rows() + [crawl])["rounds"], 3)
+
+
+@unittest.skipUnless(hasattr(os, "sysconf"), "reads a Linux /proc")
+class GroupWatchTest(unittest.TestCase):
+    """The sampler of an assessment's processes, on a /proc written by the test."""
+
+    def setUp(self):
+        self.proc = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.proc)
+        self.page = os.sysconf("SC_PAGE_SIZE")
+        self.ticks = os.sysconf("SC_CLK_TCK")
+
+    def process(self, pid, name, group, pages, ticks, hwm_kib=None):
+        folder = self.proc / str(pid)
+        folder.mkdir(exist_ok=True)
+        # pid (comm) state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime ...
+        (folder / "stat").write_text(f"{pid} ({name}) S 1 {group} {group} 0 -1 0 0 0 0 0 {ticks} {ticks} 0 0 20",
+                                     encoding="ascii")
+        (folder / "statm").write_text(f"{pages * 4} {pages} 0 0 0 0 0", encoding="ascii")
+        if hwm_kib is not None:
+            (folder / "status").write_text(f"Name:\t{name}\nVmHWM:\t{hwm_kib} kB\n", encoding="ascii")
+
+    def test_each_kind_of_process_in_the_group_is_counted_apart_and_together(self):
+        self.process(100, "java", 100, 1000, 300, hwm_kib=8192)
+        self.process(101, "wirezap-js-call", 100, 10, 2)
+        self.process(102, "wirezap-js-call", 100, 20, 4)
+        self.process(103, "sh", 100, 5, 1)
+        self.process(200, "java", 200, 99999, 999)  # another group: not ZAP's
+        self.process(201, "odd) (name", 100, 1, 0)  # a name with parentheses is still read from the last one
+        (self.proc / "self").mkdir()
+        (self.proc / "300").mkdir()  # a process that ended between the listing and the read
+        watch = bench.GroupWatch(100, proc=self.proc)
+        watch.sample()
+        shutil.rmtree(self.proc / "102")  # one copy ends; its memory leaves the next sample's sum
+        self.process(101, "wirezap-js-call", 100, 15, 6)
+        watch.sample()
+        result = watch.result()
+        mib = lambda pages: round(pages * self.page / (1 << 20), 1)  # noqa: E731
+        self.assertEqual(result["peak_mib"]["java"], mib(1000))
+        self.assertEqual(result["peak_mib"]["rust"], mib(30))
+        self.assertEqual(result["peak_mib"]["other"], mib(6))
+        self.assertEqual(result["peak_mib"]["combined"], mib(1036))
+        self.assertEqual(result["rust_processes_at_once"], 2)
+        self.assertEqual(result["samples"], 2)
+        self.assertEqual(result["cpu_seconds"]["java"], round(600 / self.ticks, 1))
+        self.assertEqual(result["cpu_seconds"]["rust"], round((12 + 8) / self.ticks, 1))  # 102 as last seen
+        self.assertEqual(bench._java_peak_mib(100, proc=self.proc), 8.0)
+        self.assertIsNone(bench._java_peak_mib(999, proc=self.proc))
+
+    def test_the_sampler_runs_until_it_is_left(self):
+        self.process(100, "java", 100, 1000, 300)
+        with bench.GroupWatch(100, interval=0.01, proc=self.proc) as watch:
+            deadline = time.monotonic() + 5
+            while watch.samples < 3 and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertGreaterEqual(watch.result()["samples"], 4)  # and one more as it is left
 
 
 class DocumentTest(unittest.TestCase):

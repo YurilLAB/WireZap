@@ -306,8 +306,14 @@ def _bar_path(x, y, length, thickness):
             f"a{r},{r} 0 0 1 {-r},{r}h{-(length - r):.1f}z")
 
 
-def panel(x, y, width, title, subtitle, rows, unit, value_format):
+def _series(series):
+    """The bars of each row, in order: (key, name, colour); WireZap and ZAP 2.17.1 unless given."""
+    return series or [(product, NAMES[product], COLORS[product]) for product in PRODUCTS]
+
+
+def panel(x, y, width, title, subtitle, rows, unit, value_format, series=None):
     """One horizontal grouped-bar panel: ``rows`` is a list of (label, {product: value})."""
+    series = _series(series)
     parts = [f'<text x="{x}" y="{y + 14}" font-size="14" font-weight="600" fill="{INK}">{escape(title)}</text>',
              f'<text x="{x}" y="{y + 32}" font-size="12" fill="{INK_2}">{escape(subtitle)}</text>']
     top = y + 48
@@ -321,7 +327,7 @@ def panel(x, y, width, title, subtitle, rows, unit, value_format):
     else:
         ticks = _ticks(most)
     scale = plot_width / ticks[-1] if ticks[-1] else 0
-    band = 2 * BAR + PAIR_GAP + ROW_GAP
+    band = len(series) * (BAR + PAIR_GAP) - PAIR_GAP + ROW_GAP
     height = len(rows) * band
     for tick in ticks:
         tx = plot_x + tick * scale
@@ -335,7 +341,7 @@ def panel(x, y, width, title, subtitle, rows, unit, value_format):
         row_top = top + index * band
         parts.append(f'<text x="{x}" y="{row_top + BAR + PAIR_GAP / 2 + 4}" font-size="12" fill="{INK}">'
                      f'{escape(label)}</text>')
-        for offset, product in enumerate(PRODUCTS):
+        for offset, (product, name, colour) in enumerate(series):
             if product not in values:
                 continue
             value = values[product]
@@ -343,7 +349,7 @@ def panel(x, y, width, title, subtitle, rows, unit, value_format):
             length = value * scale
             path = _bar_path(plot_x, bar_y, length, BAR)
             if path:
-                parts.append(f'<path d="{path}" fill="{COLORS[product]}"><title>{escape(NAMES[product])}, '
+                parts.append(f'<path d="{path}" fill="{colour}"><title>{escape(name)}, '
                              f'{escape(label)}: {escape(value_format(value))}</title></path>')
             parts.append(f'<text x="{plot_x + max(length, 0) + 6:.1f}" y="{bar_y + BAR - 3}" font-size="11" '
                          f'fill="{INK}" style="font-variant-numeric: tabular-nums">'
@@ -351,17 +357,17 @@ def panel(x, y, width, title, subtitle, rows, unit, value_format):
     return "\n".join(parts), 48 + height - ROW_GAP + 28
 
 
-def legend(x, y):
+def legend(x, y, series=None):
     parts = []
     cursor = x
-    for product in PRODUCTS:
-        parts.append(f'<rect x="{cursor}" y="{y}" width="10" height="10" rx="2" fill="{COLORS[product]}"/>')
-        parts.append(f'<text x="{cursor + 16}" y="{y + 9}" font-size="12" fill="{INK}">{NAMES[product]}</text>')
-        cursor += 16 + _text_width(NAMES[product], 12) + 20
+    for _, name, colour in _series(series):
+        parts.append(f'<rect x="{cursor}" y="{y}" width="10" height="10" rx="2" fill="{colour}"/>')
+        parts.append(f'<text x="{cursor + 16}" y="{y + 9}" font-size="12" fill="{INK}">{escape(name)}</text>')
+        cursor += 16 + _text_width(name, 12) + 20
     return "\n".join(parts)
 
 
-def figure(title, subtitle, description, panels, columns=1, panel_width=640):
+def figure(title, subtitle, description, panels, columns=1, panel_width=640, series=None):
     """An SVG of panels laid out in ``columns``, with a title, a legend and a note."""
     margin = 24
     header = 70
@@ -372,7 +378,7 @@ def figure(title, subtitle, description, panels, columns=1, panel_width=640):
         line = index // columns
         while len(heights) <= line:
             heights.append(0)
-        _, height = panel(0, 0, panel_width, *spec)
+        _, height = panel(0, 0, panel_width, *spec, series=series)
         heights[line] = max(heights[line], height)
     y = margin + header
     for line in range(len(heights)):
@@ -381,7 +387,7 @@ def figure(title, subtitle, description, panels, columns=1, panel_width=640):
             if index >= len(panels):
                 break
             px = margin + column * (panel_width + 32)
-            svg, _ = panel(px, y, panel_width, *panels[index])
+            svg, _ = panel(px, y, panel_width, *panels[index], series=series)
             body.append(svg)
         y += heights[line] + 20
     width = margin * 2 + columns * panel_width + (columns - 1) * 32
@@ -394,7 +400,7 @@ def figure(title, subtitle, description, panels, columns=1, panel_width=640):
         f'<rect width="100%" height="100%" rx="8" fill="{SURFACE}"/>',
         f'<text x="{margin}" y="{margin + 16}" font-size="17" font-weight="600" fill="{INK}">{escape(title)}</text>',
         f'<text x="{margin}" y="{margin + 36}" font-size="12" fill="{INK_2}">{escape(subtitle)}</text>',
-        legend(margin, margin + 48),
+        legend(margin, margin + 48, series),
         *body,
         "</svg>",
     ]) + "\n"

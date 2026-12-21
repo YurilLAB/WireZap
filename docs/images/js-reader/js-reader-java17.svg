@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="404" viewBox="0 0 920 404" font-family='system-ui, -apple-system, "Segoe UI", Roboto, sans-serif' role="img" aria-labelledby="t d">
+<title id="t">The Adaptive Spider’s reader of scripts: Rust and the Java it replaced</title>
+<desc id="d">Warm pass: Rust 32.4 ms, Java 304 ms; first pass: Rust 193 ms, Java 595 ms; allocated in the JVM: Rust 1.30 MB, Java 51.4 MB; one small page: Rust 79.3 µs, Java 1053 µs.</desc>
+<rect width="100%" height="100%" rx="8" fill="#ffffff"/>
+<text x="24" y="40" font-size="17" font-weight="600" fill="#191919">The Adaptive Spider’s reader of scripts: Rust and the Java it replaced</text>
+<text x="24" y="60" font-size="12" fill="#666666">Java 17.0.21.1+2. 8 generated scripts of about 1 MiB, 16.1 MiB as UTF-16. Both gave the same 185,804 calls to the crawl on 20,000 cases.</text>
+<rect x="24" y="72" width="10" height="10" rx="2" fill="#257de0"/>
+<text x="40" y="81" font-size="12" fill="#191919">Rust (wirezap-js-calls extract)</text>
+<rect x="240" y="72" width="10" height="10" rx="2" fill="#8a8a8a"/>
+<text x="256" y="81" font-size="12" fill="#191919">Java (JsExtractor, before)</text>
+<text x="24" y="112" font-size="14" font-weight="600" fill="#191919">Warm pass: 9.4× faster</text>
+<text x="24" y="130" font-size="12" fill="#666666">Milliseconds, best of 5, once the JVM has compiled the code. Lower is better.</text>
+<line x1="88.0" y1="142" x2="88.0" y2="204" stroke="#c2c2c2" stroke-width="1"/>
+<text x="88.0" y="220" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="163.0" y1="142" x2="163.0" y2="204" stroke="#e7e7e7" stroke-width="1"/>
+<text x="163.0" y="220" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">100</text>
+<line x1="238.0" y1="142" x2="238.0" y2="204" stroke="#e7e7e7" stroke-width="1"/>
+<text x="238.0" y="220" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">200</text>
+<line x1="313.0" y1="142" x2="313.0" y2="204" stroke="#e7e7e7" stroke-width="1"/>
+<text x="313.0" y="220" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">300</text>
+<line x1="388.0" y1="142" x2="388.0" y2="204" stroke="#e7e7e7" stroke-width="1"/>
+<text x="388.0" y="220" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">400</text>
+<text x="24" y="161.0" font-size="12" fill="#191919">Rust</text>
+<path d="M88.0,148.0h20.3a4,4 0 0 1 4,4v10.0a4,4 0 0 1 -4,4h-20.3z" fill="#257de0"><title>Rust: 32.4</title></path>
+<text x="118.3" y="161.0" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">32.4</text>
+<text x="24" y="189.0" font-size="12" fill="#191919">Java</text>
+<path d="M88.0,176.0h224.1a4,4 0 0 1 4,4v10.0a4,4 0 0 1 -4,4h-224.1z" fill="#8a8a8a"><title>Java: 304</title></path>
+<text x="322.1" y="189.0" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">304</text>
+<text x="476" y="112" font-size="14" font-weight="600" fill="#191919">First pass: 3.1× faster</text>
+<text x="476" y="130" font-size="12" fill="#666666">Milliseconds in a fresh JVM, as at the start of a crawl. Lower is better.</text>
+<line x1="540.0" y1="142" x2="540.0" y2="204" stroke="#c2c2c2" stroke-width="1"/>
+<text x="540.0" y="220" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="640.0" y1="142" x2="640.0" y2="204" stroke="#e7e7e7" stroke-width="1"/>
+<text x="640.0" y="220" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">200</text>
+<line x1="740.0" y1="142" x2="740.0" y2="204" stroke="#e7e7e7" stroke-width="1"/>
+<text x="740.0" y="220" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">400</text>
+<line x1="840.0" y1="142" x2="840.0" y2="204" stroke="#e7e7e7" stroke-width="1"/>
+<text x="840.0" y="220" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">600</text>
+<text x="476" y="161.0" font-size="12" fill="#191919">Rust</text>
+<path d="M540.0,148.0h92.6a4,4 0 0 1 4,4v10.0a4,4 0 0 1 -4,4h-92.6z" fill="#257de0"><title>Rust: 193</title></path>
+<text x="642.6" y="161.0" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">193</text>
+<text x="476" y="189.0" font-size="12" fill="#191919">Java</text>
+<path d="M540.0,176.0h293.6a4,4 0 0 1 4,4v10.0a4,4 0 0 1 -4,4h-293.6z" fill="#8a8a8a"><title>Java: 595</title></path>
+<text x="843.6" y="189.0" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">595</text>
+<text x="24" y="262" font-size="14" font-weight="600" fill="#191919">Garbage in ZAP’s JVM: 40× less</text>
+<text x="24" y="280" font-size="12" fill="#666666">Megabytes allocated per pass, for the collector to free. Lower is better.</text>
+<line x1="88.0" y1="292" x2="88.0" y2="354" stroke="#c2c2c2" stroke-width="1"/>
+<text x="88.0" y="370" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="188.0" y1="292" x2="188.0" y2="354" stroke="#e7e7e7" stroke-width="1"/>
+<text x="188.0" y="370" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">20</text>
+<line x1="288.0" y1="292" x2="288.0" y2="354" stroke="#e7e7e7" stroke-width="1"/>
+<text x="288.0" y="370" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">40</text>
+<line x1="388.0" y1="292" x2="388.0" y2="354" stroke="#e7e7e7" stroke-width="1"/>
+<text x="388.0" y="370" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">60</text>
+<text x="24" y="311.0" font-size="12" fill="#191919">Rust</text>
+<path d="M88.0,298.0h2.5a4,4 0 0 1 4,4v10.0a4,4 0 0 1 -4,4h-2.5z" fill="#257de0"><title>Rust: 1.30</title></path>
+<text x="100.5" y="311.0" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">1.30</text>
+<text x="24" y="339.0" font-size="12" fill="#191919">Java</text>
+<path d="M88.0,326.0h252.8a4,4 0 0 1 4,4v10.0a4,4 0 0 1 -4,4h-252.8z" fill="#8a8a8a"><title>Java: 51.4</title></path>
+<text x="350.8" y="339.0" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">51.4</text>
+<text x="476" y="262" font-size="14" font-weight="600" fill="#191919">One small page: 13× faster</text>
+<text x="476" y="280" font-size="12" fill="#666666">Microseconds for 40 handlers and 2 scripts, median. Lower is better.</text>
+<line x1="540.0" y1="292" x2="540.0" y2="354" stroke="#c2c2c2" stroke-width="1"/>
+<text x="540.0" y="370" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="600.0" y1="292" x2="600.0" y2="354" stroke="#e7e7e7" stroke-width="1"/>
+<text x="600.0" y="370" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">250</text>
+<line x1="660.0" y1="292" x2="660.0" y2="354" stroke="#e7e7e7" stroke-width="1"/>
+<text x="660.0" y="370" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">500</text>
+<line x1="720.0" y1="292" x2="720.0" y2="354" stroke="#e7e7e7" stroke-width="1"/>
+<text x="720.0" y="370" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">750</text>
+<line x1="780.0" y1="292" x2="780.0" y2="354" stroke="#e7e7e7" stroke-width="1"/>
+<text x="780.0" y="370" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">1000</text>
+<line x1="840.0" y1="292" x2="840.0" y2="354" stroke="#e7e7e7" stroke-width="1"/>
+<text x="840.0" y="370" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">1250</text>
+<text x="476" y="311.0" font-size="12" fill="#191919">Rust</text>
+<path d="M540.0,298.0h15.0a4,4 0 0 1 4,4v10.0a4,4 0 0 1 -4,4h-15.0z" fill="#257de0"><title>Rust: 79.3</title></path>
+<text x="565.0" y="311.0" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">79.3</text>
+<text x="476" y="339.0" font-size="12" fill="#191919">Java</text>
+<path d="M540.0,326.0h248.7a4,4 0 0 1 4,4v10.0a4,4 0 0 1 -4,4h-248.7z" fill="#8a8a8a"><title>Java: 1053</title></path>
+<text x="798.7" y="339.0" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">1053</text>
+</svg>

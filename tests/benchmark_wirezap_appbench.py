@@ -5,6 +5,7 @@
         [--threads 6] [--scan-minutes 90] [--label TEXT] [--output rows.jsonl] [--keep DIR]
     benchmark_wirezap_appbench.py <installation> --mode crawl --engine spider|ajax|client|adaptive[-changes|-browser]
         [--minutes 5] [--anonymous] [--browser PATH --chrome] ...
+    benchmark_wirezap_appbench.py <installation> --mode assess [--desktop] [--engine adaptive-changes] ...
 
 The site is ``fixture_wirezap_appbench``: 576 cases at the default size, every bug with a fixed twin that
 takes the same request, and decoys that look like bugs. Run it in a loopback-only network namespace
@@ -28,6 +29,13 @@ parameter the bug reads where the request names parameters:
 ``crawl``: one spider crawls the site from its home page, signed in unless ``--anonymous`` (a replacer rule
 adds the session cookie to every request, the same way for every engine). The server's own log says which
 case entries the crawl made, by discovery mechanism. No scan runs.
+
+``assess``: a whole assessment, as a user runs one: signed in, one spider (the Adaptive Spider sending changes by
+default) crawls the site, the passive scan reads what it found, an active scan runs the scored rules over the
+crawled site, and an HTML report is written. With ``--desktop`` it runs in the desktop window, on the display in
+``DISPLAY`` (Xvfb in a lab), rather than the daemon. The row records each phase's time, the findings, and every
+0.2 s the memory and processor time of ZAP's process group: the JVM, and the Rust programs it starts
+(``wirezap-js-calls``), each kind apart and both together.
 """
 
 import argparse
@@ -42,6 +50,7 @@ import re
 import shutil
 import sys
 from tempfile import TemporaryDirectory
+import threading
 import time
 from urllib.parse import urlsplit
 import uuid
@@ -237,8 +246,8 @@ def browser_config(browser, chrome):
     return options
 
 
-def _daemon(installation, work, config, out):
-    process, api = launch_daemon(installation, work, stdout=out, config=config)
+def _daemon(installation, work, config, out, desktop=False):
+    process, api = launch_daemon(installation, work, stdout=out, config=config, desktop=desktop)
     if not wait_for_api(api, process, time.monotonic() + 180):
         _stop_daemon(process, api)
         raise RuntimeError("api_unavailable")
@@ -451,10 +460,182 @@ def measure_crawl(installation, engine, *, seed=SEED, copies=None, browser=None,
     return row
 
 
+class GroupWatch:
+    """Samples the memory and processor time of a process group every ``interval`` seconds, by kind.
+
+    ZAP starts as a group of its own, so the group is its JVM and the programs the JVM starts. A process is
+    ``rust`` when it runs ``wirezap-js-calls``, ``java`` for the JVM, and ``other`` for the rest (the shell that
+    started the JVM execs it). Peaks are of the resident set summed over the kind's live processes at one sample;
+    processor time is each process's own user and system time, as last seen."""
+
+    KINDS = ("java", "rust", "other")
+
+    def __init__(self, group, interval=0.2, proc=Path("/proc")):
+        self.group, self.interval, self.proc = group, interval, proc
+        self.peaks = {kind: 0 for kind in (*self.KINDS, "combined")}
+        self.cpu = {}
+        self.most_rust = 0
+        self.samples = 0
+        self._ticks = os.sysconf("SC_CLK_TCK")
+        self._page = os.sysconf("SC_PAGE_SIZE")
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="appbench-watch", daemon=True)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self._stop.set()
+        self._thread.join()
+        self.sample()
+
+    def _run(self):
+        while not self._stop.wait(self.interval):
+            self.sample()
+
+    def sample(self):
+        resident = {kind: 0 for kind in self.KINDS}
+        rust = 0
+        for entry in self.proc.iterdir() if self.proc.is_dir() else ():
+            if not entry.name.isdigit():
+                continue
+            try:
+                stat = (entry / "stat").read_text(encoding="ascii", errors="replace")
+                fields = stat[stat.rindex(")") + 2:].split()
+                if int(fields[2]) != self.group:
+                    continue
+                name = stat[stat.index("(") + 1:stat.rindex(")")]
+                kind = "rust" if name.startswith("wirezap-js-cal") else "java" if name == "java" else "other"
+                pages = int((entry / "statm").read_text(encoding="ascii").split()[1])
+            except (OSError, ValueError, IndexError):
+                continue
+            resident[kind] += pages * self._page
+            rust += kind == "rust"
+            # utime and stime: the 14th and 15th fields of stat, the 12th and 13th after the state.
+            self.cpu[int(entry.name)] = (kind, (int(fields[11]) + int(fields[12])) / self._ticks)
+        for kind in self.KINDS:
+            self.peaks[kind] = max(self.peaks[kind], resident[kind])
+        self.peaks["combined"] = max(self.peaks["combined"], sum(resident.values()))
+        self.most_rust = max(self.most_rust, rust)
+        self.samples += 1
+
+    def result(self):
+        mib = lambda n: round(n / (1 << 20), 1)  # noqa: E731
+        seconds = {kind: round(sum(s for k, s in self.cpu.values() if k == kind), 1) for kind in self.KINDS}
+        return {"peak_mib": {kind: mib(value) for kind, value in self.peaks.items()},
+                "cpu_seconds": {**seconds, "combined": round(sum(seconds.values()), 1)},
+                "rust_processes_at_once": self.most_rust, "samples": self.samples}
+
+
+def _java_peak_mib(group, proc=Path("/proc")):
+    """The JVM's own peak resident set (VmHWM), which sampling can miss the top of, in MiB."""
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        with suppress(OSError, ValueError, IndexError):
+            stat = (entry / "stat").read_text(encoding="ascii", errors="replace")
+            if int(stat[stat.rindex(")") + 2:].split()[2]) == group and "(java)" in stat:
+                for line in (entry / "status").read_text(encoding="ascii").splitlines():
+                    if line.startswith("VmHWM:"):
+                        return round(int(line.split()[1]) / 1024, 1)
+    return None
+
+
+def measure_assessment(installation, *, engine="adaptive-changes", desktop=False, seed=SEED, copies=None,
+                       threads=6, scan_minutes=90, minutes=5, config=(), label="", keep=None):
+    started = time.monotonic()
+    row = {"record": RECORD, **_identity(), "mode": "assess", "engine": engine, "desktop": desktop, "label": label,
+           "seed": seed, "copies": copies, "threads": threads, "scan_minutes": scan_minutes, "minutes": minutes,
+           "config": sorted(config)}
+    if engine not in ("spider", *ADAPTIVE) or engine == "adaptive-browser":
+        return {**row, "status": "incomplete", "reason": "an assessment crawls without a browser"}
+    if desktop and not os.environ.get("DISPLAY"):
+        return {**row, "status": "incomplete", "reason": "the desktop needs a display: set DISPLAY"}
+    settings = [f"scanner.threadPerHost={threads}", f"scanner.maxScanDurationInMins={scan_minutes}",
+                f"spider.maxDuration={minutes}", "alert.systemicLimit=0", *OAST,
+                *(("database.newsessionprompt=false", "start.checkAddonUpdates=false") if desktop else ()),
+                *config]
+    with app_site(seed, copies) as site, TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        with (work / "zap.out").open("wb") as out:
+            launched = time.monotonic()
+            try:
+                process, api = _daemon(installation, work, settings, out, desktop=desktop)
+            except RuntimeError as error:
+                return {**row, "status": "incomplete", "reason": str(error)}
+            phases = {"start": round(time.monotonic() - launched, 1)}
+            try:
+                with GroupWatch(process.pid) as watch:
+                    row["version"] = unwrap(api.call("core", "view", "version"), "version")
+                    context = _context(api, site)
+                    session = site.app.issue_session("ada@acme.test")
+                    api.call("replacer", "action", "addRule", description="appbench session", enabled="true",
+                             matchType="REQ_HEADER", matchRegex="false", matchString="Cookie",
+                             replacement=f"{SESSION_COOKIE}={session}", initiators="")
+                    mark = site.mark()
+                    began = time.monotonic()
+                    row["runner_stop"] = _crawl(api, process, engine, site, context, minutes, None)
+                    phases["crawl"] = round(time.monotonic() - began, 1)
+                    crawled = site.since(mark)
+                    row["coverage"] = coverage(site.cases, crawled)
+                    row["entries"] = len(crawlable(site.cases))
+                    row["crawl_requests"] = len(crawled)
+                    began = time.monotonic()
+                    row["passive_done"] = _wait_passive(api, time.monotonic() + 600)
+                    phases["passive"] = round(time.monotonic() - began, 1)
+                    enabled, missing, _ = _policy(api, "appbench", dom=False)
+                    row.update(rules_enabled=enabled, rules_missing=missing)
+                    mark = site.mark()
+                    began = time.monotonic()
+                    scan = str(unwrap(api.call("ascan", "action", "scan", recurse="true", contextId=context,
+                                               scanPolicyName="appbench"), "scan"))
+                    deadline = time.monotonic() + 60 * scan_minutes + 300
+                    finished = False
+                    while time.monotonic() < deadline and process.poll() is None:
+                        if int(unwrap(api.call("ascan", "view", "status", scanId=scan), "status")) >= 100:
+                            finished = True
+                            break
+                        time.sleep(1)
+                    phases["active"] = round(time.monotonic() - began, 1)
+                    row["scan_finished"] = finished
+                    row["scan_requests"] = len(site.since(mark))
+                    began = time.monotonic()
+                    _wait_passive(api, time.monotonic() + 300)
+                    alerts = unwrap(api.call("alert", "view", "alerts", start="0", count="1000000"), "alerts")
+                    report = work / "report"
+                    report.mkdir()
+                    api.call("reports", "action", "generate", title="Acme Workspace", template="traditional-html",
+                             reportDir=str(report), reportFileName="assessment.html")
+                    row["report_bytes"] = sum(f.stat().st_size for f in report.rglob("*") if f.is_file())
+                    phases["report"] = round(time.monotonic() - began, 1)
+                    row["java_vmhwm_mib"] = _java_peak_mib(process.pid)
+                row["resources"] = watch.result()
+            except (OSError, HTTPException, ZapApiError, ValueError, KeyError, TypeError, AttributeError) as error:
+                print(f"appbench: {error!r}", file=sys.stderr)
+                return {**row, "status": "incomplete", "reason": repr(error)[:300],
+                        "exit_code": _stop_daemon(process, api)}
+            row["exit_code"] = _stop_daemon(process, api)
+        if keep is not None:
+            keep.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(work / "zap.out", keep / f"assess-{label or 'run'}-{int(time.time())}-zap.out")
+        row["alerts"] = len(alerts)
+        row.update(score(site.cases, alerts, site.bases))
+    phases["total"] = round(sum(phases.values()), 1)
+    row["phase_seconds"] = phases
+    row["elapsed_seconds"] = round(time.monotonic() - started)
+    finished_crawl = row["runner_stop"] in ("finished", "time_limit")
+    row["status"] = "measured" if finished_crawl and row["scan_finished"] and row["report_bytes"] else "incomplete"
+    if row["status"] != "measured":
+        row["reason"] = "scan_unfinished" if not row["scan_finished"] else "crawl_or_report"
+    return row
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("installation", type=Path)
-    parser.add_argument("--mode", choices=("detect", "crawl"), required=True)
+    parser.add_argument("--mode", choices=("detect", "crawl", "assess"), required=True)
+    parser.add_argument("--desktop", action="store_true", help="assess in the desktop window, on DISPLAY")
     parser.add_argument("--engine", choices=ENGINES, action="append")
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--copies", type=int, choices=range(1, 6), metavar="1-5")
@@ -480,6 +661,12 @@ def main(argv=None):
         rows.append(measure_detection(args.installation.resolve(), seed=args.seed, copies=args.copies, browser=browser,
                                       chrome=args.chrome, threads=args.threads, scan_minutes=args.scan_minutes,
                                       config=tuple(args.config), label=args.label, keep=args.keep))
+    elif args.mode == "assess":
+        for engine in args.engine or ("adaptive-changes",):
+            rows.append(measure_assessment(args.installation.resolve(), engine=engine, desktop=args.desktop,
+                                           seed=args.seed, copies=args.copies, threads=args.threads,
+                                           scan_minutes=args.scan_minutes, minutes=args.minutes,
+                                           config=tuple(args.config), label=args.label, keep=args.keep))
     else:
         for engine in args.engine or ("spider",):
             rows.append(measure_crawl(args.installation.resolve(), engine, seed=args.seed, copies=args.copies,

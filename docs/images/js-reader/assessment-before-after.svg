@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="570" viewBox="0 0 1120 570" font-family='system-ui, -apple-system, "Segoe UI", Roboto, sans-serif' role="img" aria-labelledby="t d">
+<title id="t">Whole assessments before and after the reader of scripts in Rust</title>
+<desc id="d">Median of each build. Crawl: Rust reader (after) 4.1, Java reader (before) 3.0; Active scan: Rust reader (after) 204.0, Java reader (before) 212.9; Report: Rust reader (after) 2.2, Java reader (before) 2.8; Whole assessment: Rust reader (after) 241.4, Java reader (before) 250.6; JVM: Rust reader (after) 2,037.4, Java reader (before) 2,125.4; Rust programs: Rust reader (after) 7.0, Java reader (before) 3.7; Both at once: Rust reader (after) 2,044.4, Java reader (before) 2,129.2; JVM: Rust reader (after) 462.6, Java reader (before) 468.1; Rust programs: Rust reader (after) 0.0, Java reader (before) 0.0; Both: Rust reader (after) 462.6, Java reader (before) 468.1; Entries reached, of 496: Rust reader (after) 463.0, Java reader (before) 463.0; Bugs found: Rust reader (after) 184.0, Java reader (before) 186.0</desc>
+<rect width="100%" height="100%" rx="8" fill="#ffffff"/>
+<text x="24" y="40" font-size="17" font-weight="600" fill="#191919">Whole assessments before and after the reader of scripts in Rust</text>
+<text x="24" y="60" font-size="12" fill="#666666">The application benchmark, in the desktop: Adaptive Spider crawl, passive and active scan, report; median of 3 rounds each, builds alternating.</text>
+<rect x="24" y="72" width="10" height="10" rx="2" fill="#257de0"/>
+<text x="40" y="81" font-size="12" fill="#191919">Rust reader (after)</text>
+<rect x="196.79999999999998" y="72" width="10" height="10" rx="2" fill="#8a8a8a"/>
+<text x="212.79999999999998" y="81" font-size="12" fill="#191919">Java reader (before)</text>
+<text x="24" y="108" font-size="14" font-weight="600" fill="#191919">Time</text>
+<text x="24" y="126" font-size="12" fill="#666666">Seconds. Lower is better.</text>
+<line x1="155.2" y1="138" x2="155.2" y2="308" stroke="#c2c2c2" stroke-width="1"/>
+<text x="155.2" y="324" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="266.1" y1="138" x2="266.1" y2="308" stroke="#e7e7e7" stroke-width="1"/>
+<text x="266.1" y="324" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">100</text>
+<line x1="377.1" y1="138" x2="377.1" y2="308" stroke="#e7e7e7" stroke-width="1"/>
+<text x="377.1" y="324" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">200</text>
+<line x1="488.0" y1="138" x2="488.0" y2="308" stroke="#e7e7e7" stroke-width="1"/>
+<text x="488.0" y="324" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">300</text>
+<text x="24" y="161.0" font-size="12" fill="#191919">Crawl</text>
+<path d="M155.2,142.0h0.5a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-0.5z" fill="#257de0"><title>Rust reader (after), Crawl: 4.1</title></path>
+<text x="165.7" y="153" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">4.1</text>
+<path d="M155.2,158.0h0.0a3.328,3.328 0 0 1 3.328,3.328v7.3a3.328,3.328 0 0 1 -3.328,3.328h-0.0z" fill="#8a8a8a"><title>Java reader (before), Crawl: 3</title></path>
+<text x="164.5" y="169" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">3</text>
+<text x="24" y="205.0" font-size="12" fill="#191919">Active scan</text>
+<path d="M155.2,186.0h222.3a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-222.3z" fill="#257de0"><title>Rust reader (after), Active scan: 204</title></path>
+<text x="387.5" y="197" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">204</text>
+<path d="M155.2,202.0h232.2a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-232.2z" fill="#8a8a8a"><title>Java reader (before), Active scan: 213</title></path>
+<text x="397.4" y="213" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">213</text>
+<text x="24" y="249.0" font-size="12" fill="#191919">Report</text>
+<path d="M155.2,230.0h0.0a2.440533333333333,2.440533333333333 0 0 1 2.440533333333333,2.440533333333333v9.1a2.440533333333333,2.440533333333333 0 0 1 -2.440533333333333,2.440533333333333h-0.0z" fill="#257de0"><title>Rust reader (after), Report: 2.2</title></path>
+<text x="163.6" y="241" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">2.2</text>
+<path d="M155.2,246.0h0.0a3.106133333333333,3.106133333333333 0 0 1 3.106133333333333,3.106133333333333v7.8a3.106133333333333,3.106133333333333 0 0 1 -3.106133333333333,3.106133333333333h-0.0z" fill="#8a8a8a"><title>Java reader (before), Report: 2.8</title></path>
+<text x="164.3" y="257" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">2.8</text>
+<text x="24" y="293.0" font-size="12" fill="#191919">Whole assessment</text>
+<path d="M155.2,274.0h263.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-263.8z" fill="#257de0"><title>Rust reader (after), Whole assessment: 241</title></path>
+<text x="429.0" y="285" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">241</text>
+<path d="M155.2,290.0h274.0a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-274.0z" fill="#8a8a8a"><title>Java reader (before), Whole assessment: 251</title></path>
+<text x="439.2" y="301" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">251</text>
+<text x="576" y="108" font-size="14" font-weight="600" fill="#191919">Peak memory</text>
+<text x="576" y="126" font-size="12" fill="#666666">MiB resident, sampled every 0.2 s. Lower is better.</text>
+<line x1="685.6" y1="138" x2="685.6" y2="264" stroke="#c2c2c2" stroke-width="1"/>
+<text x="685.6" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="756.5" y1="138" x2="756.5" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="756.5" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">500</text>
+<line x1="827.4" y1="138" x2="827.4" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="827.4" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">1,000</text>
+<line x1="898.2" y1="138" x2="898.2" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="898.2" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">1,500</text>
+<line x1="969.1" y1="138" x2="969.1" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="969.1" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">2,000</text>
+<line x1="1040.0" y1="138" x2="1040.0" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="1040.0" y="280" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">2,500</text>
+<text x="576" y="161.0" font-size="12" fill="#191919">JVM</text>
+<path d="M685.6,142.0h284.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-284.8z" fill="#257de0"><title>Rust reader (after), JVM: 2,037</title></path>
+<text x="980.4" y="153" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">2,037</text>
+<path d="M685.6,158.0h297.3a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-297.3z" fill="#8a8a8a"><title>Java reader (before), JVM: 2,125</title></path>
+<text x="992.9" y="169" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">2,125</text>
+<text x="576" y="205.0" font-size="12" fill="#191919">Rust programs</text>
+<path d="M685.6,186.0h0.0a0.99232,0.99232 0 0 1 0.99232,0.99232v12.0a0.99232,0.99232 0 0 1 -0.99232,0.99232h-0.0z" fill="#257de0"><title>Rust reader (after), Rust programs: 7</title></path>
+<text x="692.6" y="197" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">7</text>
+<path d="M685.6,202.0h0.0a0.524512,0.524512 0 0 1 0.524512,0.524512v13.0a0.524512,0.524512 0 0 1 -0.524512,0.524512h-0.0z" fill="#8a8a8a"><title>Java reader (before), Rust programs: 3.7</title></path>
+<text x="692.1" y="213" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">3.7</text>
+<text x="576" y="249.0" font-size="12" fill="#191919">Both at once</text>
+<path d="M685.6,230.0h285.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-285.8z" fill="#257de0"><title>Rust reader (after), Both at once: 2,044</title></path>
+<text x="981.4" y="241" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">2,044</text>
+<path d="M685.6,246.0h297.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-297.8z" fill="#8a8a8a"><title>Java reader (before), Both at once: 2,129</title></path>
+<text x="993.4" y="257" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">2,129</text>
+<text x="24" y="366" font-size="14" font-weight="600" fill="#191919">Processor time</text>
+<text x="24" y="384" font-size="12" fill="#666666">Seconds of CPU, user and system. Lower is better.</text>
+<line x1="133.6" y1="396" x2="133.6" y2="522" stroke="#c2c2c2" stroke-width="1"/>
+<text x="133.6" y="538" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="204.5" y1="396" x2="204.5" y2="522" stroke="#e7e7e7" stroke-width="1"/>
+<text x="204.5" y="538" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">100</text>
+<line x1="275.4" y1="396" x2="275.4" y2="522" stroke="#e7e7e7" stroke-width="1"/>
+<text x="275.4" y="538" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">200</text>
+<line x1="346.2" y1="396" x2="346.2" y2="522" stroke="#e7e7e7" stroke-width="1"/>
+<text x="346.2" y="538" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">300</text>
+<line x1="417.1" y1="396" x2="417.1" y2="522" stroke="#e7e7e7" stroke-width="1"/>
+<text x="417.1" y="538" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">400</text>
+<line x1="488.0" y1="396" x2="488.0" y2="522" stroke="#e7e7e7" stroke-width="1"/>
+<text x="488.0" y="538" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">500</text>
+<text x="24" y="419.0" font-size="12" fill="#191919">JVM</text>
+<path d="M133.6,400.0h323.9a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-323.9z" fill="#257de0"><title>Rust reader (after), JVM: 463</title></path>
+<text x="467.5" y="411" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">463</text>
+<path d="M133.6,416.0h327.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-327.8z" fill="#8a8a8a"><title>Java reader (before), JVM: 468</title></path>
+<text x="471.4" y="427" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">468</text>
+<text x="24" y="463.0" font-size="12" fill="#191919">Rust programs</text>
+<text x="139.6" y="455" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">0</text>
+<text x="139.6" y="471" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">0</text>
+<text x="24" y="507.0" font-size="12" fill="#191919">Both</text>
+<path d="M133.6,488.0h323.9a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-323.9z" fill="#257de0"><title>Rust reader (after), Both: 463</title></path>
+<text x="467.5" y="499" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">463</text>
+<path d="M133.6,504.0h327.8a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-327.8z" fill="#8a8a8a"><title>Java reader (before), Both: 468</title></path>
+<text x="471.4" y="515" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">468</text>
+<text x="576" y="366" font-size="14" font-weight="600" fill="#191919">Outcome</text>
+<text x="576" y="384" font-size="12" fill="#666666">The same site, crawl and scan: the results should match.</text>
+<line x1="757.6" y1="396" x2="757.6" y2="478" stroke="#c2c2c2" stroke-width="1"/>
+<text x="757.6" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="814.1" y1="396" x2="814.1" y2="478" stroke="#e7e7e7" stroke-width="1"/>
+<text x="814.1" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">100</text>
+<line x1="870.6" y1="396" x2="870.6" y2="478" stroke="#e7e7e7" stroke-width="1"/>
+<text x="870.6" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">200</text>
+<line x1="927.0" y1="396" x2="927.0" y2="478" stroke="#e7e7e7" stroke-width="1"/>
+<text x="927.0" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">300</text>
+<line x1="983.5" y1="396" x2="983.5" y2="478" stroke="#e7e7e7" stroke-width="1"/>
+<text x="983.5" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">400</text>
+<line x1="1040.0" y1="396" x2="1040.0" y2="478" stroke="#e7e7e7" stroke-width="1"/>
+<text x="1040.0" y="494" font-size="11" fill="#666666" text-anchor="middle" style="font-variant-numeric: tabular-nums">500</text>
+<text x="576" y="419.0" font-size="12" fill="#191919">Entries reached, of 496</text>
+<path d="M757.6,400.0h257.5a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-257.5z" fill="#257de0"><title>Rust reader (after), Entries reached, of 496: 463</title></path>
+<text x="1025.1" y="411" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">463</text>
+<path d="M757.6,416.0h257.5a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-257.5z" fill="#8a8a8a"><title>Java reader (before), Entries reached, of 496: 463</title></path>
+<text x="1025.1" y="427" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">463</text>
+<text x="576" y="463.0" font-size="12" fill="#191919">Bugs found</text>
+<path d="M757.6,444.0h99.9a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-99.9z" fill="#257de0"><title>Rust reader (after), Bugs found: 184</title></path>
+<text x="867.5" y="455" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">184</text>
+<path d="M757.6,460.0h101.1a4,4 0 0 1 4,4v6.0a4,4 0 0 1 -4,4h-101.1z" fill="#8a8a8a"><title>Java reader (before), Bugs found: 186</title></path>
+<text x="868.7" y="471" font-size="11" fill="#191919" style="font-variant-numeric: tabular-nums">186</text>
+</svg>
