@@ -380,10 +380,12 @@ The same site and seed as on 20 December, on a machine with three times the proc
 - **ZAP found 161 to 164 bugs instead of 163 to 164.** It found 4 of the 6 stored XSS bugs in one round and 1 in
   the other.
 - **The scans took 162 seconds (WireZap) and 208 (ZAP)**, against 152 to 158 and 204 to 208.
-- **WireZap's Adaptive Spider with its own Chrome reached 445 and 463**, against 463 to 464. A build with the Java
-  reader of scripts falls short at times too ([crawls with the Adaptive Spider's own
-  Chrome](benchmarks/js-reader-2026-12-21.md#crawls-with-the-adaptive-spiders-own-chrome)); the cause is not yet
-  known. Without a browser it reached 463 in every run.
+- **WireZap's Adaptive Spider with its own Chrome reached 445 and 463**, against 463 to 464. A crawl that read the
+  console's chunks before the bundle defining the wrappers they call through lost the calls made through them,
+  which depended only on the crawl's seed, with either reader of scripts. Since 22 December 2026 such scripts are
+  read again once their wrappers are known ([crawls with the Adaptive Spider's own
+  Chrome](benchmarks/js-reader-2026-12-21.md#crawls-with-the-adaptive-spiders-own-chrome)). Without a browser it
+  reached 463 in every run.
 
 ### What the results show
 

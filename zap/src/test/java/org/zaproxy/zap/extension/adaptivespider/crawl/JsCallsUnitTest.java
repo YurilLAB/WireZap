@@ -434,4 +434,360 @@ class JsCallsUnitTest extends CrawlTestBase {
         assertThat(post.body, is("{\"name\":\"x\",\"qty\":2}"));
         assertThat(post.headers.get("content-type"), is("application/json"));
     }
+
+    /**
+     * A stand-in for the program: a script is lines of {@code define NAME} (it teaches the site the
+     * wrapper NAME), {@code define NAME if OTHER} (only once OTHER is known) and {@code call NAME
+     * URL} (a POST through NAME, found once NAME is known).
+     */
+    private static final class Reader implements HttpSources.ScriptCalls.Analyser {
+        final List<String> read = new ArrayList<>();
+
+        @Override
+        public synchronized JsCalls.Result analyse(String source, List<String> known) {
+            read.add(source.lines().findFirst().orElse(""));
+            List<JsCalls.Call> calls = new ArrayList<>();
+            List<String> summaries = new ArrayList<>();
+            for (String line : source.split("\n")) {
+                String[] w = line.trim().split(" ");
+                if ("define".equals(w[0])
+                        && (w.length == 2 || w.length == 4 && knows(known, w[3]))) {
+                    summaries.add("{\"name\":\"" + w[1] + "\"}");
+                } else if (w.length == 3 && "call".equals(w[0]) && knows(known, w[1])) {
+                    calls.add(new JsCalls.Call("fetch", "POST", w[2], "application/json", "{}"));
+                }
+            }
+            return new JsCalls.Result(calls, List.of(), summaries, false);
+        }
+
+        private static boolean knows(List<String> known, String name) {
+            return known.stream().anyMatch(s -> s.contains("\"" + name + "\""));
+        }
+    }
+
+    /** What the scripts reported: each POST, and each gap. */
+    private static DiscoverySource.Sink recorder(List<String> found) {
+        return new DiscoverySource.Sink() {
+            @Override
+            public void link(
+                    CanonicalUrl base,
+                    String reference,
+                    String source,
+                    String text,
+                    String labels) {
+                found.add("GET " + reference);
+            }
+
+            @Override
+            public void form(CanonicalUrl base, FormModel form, String source) {}
+
+            @Override
+            public void note(
+                    CanonicalUrl base,
+                    String reference,
+                    String method,
+                    String source,
+                    String reason) {
+                found.add("NOTE " + reference);
+            }
+
+            @Override
+            public void operation(
+                    CanonicalUrl base,
+                    String reference,
+                    String method,
+                    String source,
+                    String reason,
+                    String text,
+                    String contentType,
+                    String body) {
+                found.add(method + " " + base.getPath() + " " + reference);
+            }
+
+            @Override
+            public void gap(String kind, String target, String reason) {
+                found.add("GAP " + reason);
+            }
+        };
+    }
+
+    private static HttpSources.ScriptCalls calls(Reader reader) {
+        return new HttpSources.ScriptCalls(reader, 1000, 2000, 10_000);
+    }
+
+    @Test
+    void scriptsReadBeforeTheirWrappersAreReadAgainOnceTheSiteLearnsThem() {
+        Reader reader = new Reader();
+        HttpSources.ScriptCalls calls = calls(reader);
+        List<String> found = new ArrayList<>();
+        DiscoverySource.Sink sink = recorder(found);
+        calls.script(url("http://site.test/js/chunk.1.js"), "call api /api/one", sink);
+        calls.script(url("http://site.test/js/chunk.2.js"), "call api /api/two", sink);
+        assertThat(found, is(empty()));
+        calls.script(url("http://site.test/js/bundle.js"), "define api", sink);
+        // Each chunk was read again with the wrapper, its call resolved against the chunk.
+        assertThat(found, contains("POST /js/chunk.1.js /api/one", "POST /js/chunk.2.js /api/two"));
+        assertThat(
+                reader.read,
+                contains(
+                        "call api /api/one",
+                        "call api /api/two",
+                        "define api",
+                        "call api /api/one",
+                        "call api /api/two"));
+        // Read again once: a script that teaches nothing new, or the same wrapper again, reads
+        // nothing again; a chunk read now knows the wrapper the first time.
+        calls.script(url("http://site.test/js/other.js"), "var x", sink);
+        calls.script(url("http://site.test/js/bundle.2.js"), "define api", sink);
+        calls.script(url("http://site.test/js/chunk.3.js"), "call api /api/three", sink);
+        assertThat(reader.read, hasSize(8));
+        assertThat(found, hasItem("POST /js/chunk.3.js /api/three"));
+        // Another site's wrappers say nothing of this site's scripts.
+        calls.script(url("http://other.test/js/chunk.js"), "call web /x", sink);
+        calls.script(url("http://site.test/js/web.js"), "define web", sink);
+        assertThat(found, not(hasItem("POST /js/chunk.js /x")));
+    }
+
+    @Test
+    void aWrapperLearnedOnReadingAgainHasTheScriptsBeforeItReadAgainToo() {
+        Reader reader = new Reader();
+        HttpSources.ScriptCalls calls = calls(reader);
+        List<String> found = new ArrayList<>();
+        DiscoverySource.Sink sink = recorder(found);
+        // The chunk calls through http, which the middle script defines only once api is known.
+        calls.script(url("http://site.test/js/chunk.js"), "call http /api/deep", sink);
+        calls.script(url("http://site.test/js/middle.js"), "define http if api", sink);
+        assertThat(found, is(empty()));
+        calls.script(url("http://site.test/js/base.js"), "define api", sink);
+        // Read again with api, the middle script teaches http: a second round reads again what was
+        // read before http was known, the chunk a third time and the base script a second.
+        assertThat(found, contains("POST /js/chunk.js /api/deep"));
+        assertThat(
+                reader.read,
+                contains(
+                        "call http /api/deep",
+                        "define http if api",
+                        "define api",
+                        "call http /api/deep",
+                        "define http if api",
+                        "call http /api/deep",
+                        "define api"));
+    }
+
+    @Test
+    void aPagesInlineScriptsAreKeptOnceForAllThePagesOfATemplate() {
+        Reader reader = new Reader();
+        HttpSources.ScriptCalls calls = calls(reader);
+        List<String> found = new ArrayList<>();
+        DiscoverySource.Sink sink = recorder(found);
+        for (int i = 1; i <= 3; i++) {
+            CanonicalUrl page = url("http://site.test/orders/" + i);
+            HtmlPage html =
+                    HtmlPage.parse(
+                            "<html><body><script>call api /api/orders</script></body></html>");
+            calls.page(
+                    new DiscoverySource.Page() {
+                        @Override
+                        public CanonicalUrl getUrl() {
+                            return page;
+                        }
+
+                        @Override
+                        public int getStatus() {
+                            return 200;
+                        }
+
+                        @Override
+                        public String getIdentityName() {
+                            return "guest";
+                        }
+
+                        @Override
+                        public String getMediaType() {
+                            return "text/html";
+                        }
+
+                        @Override
+                        public HtmlPage getHtml() {
+                            return html;
+                        }
+
+                        @Override
+                        public String getBody() {
+                            return "";
+                        }
+                    },
+                    page,
+                    html,
+                    sink);
+        }
+        calls.script(url("http://site.test/js/bundle.js"), "define api", sink);
+        // The three pages share one script: it is read again once.
+        assertThat(found, contains("POST /orders/1 /api/orders"));
+        assertThat(reader.read, hasSize(5));
+    }
+
+    @Test
+    void theScriptTextKeptAndReadAgainIsBounded() {
+        Reader reader = new Reader();
+        HttpSources.ScriptCalls calls = calls(reader);
+        List<String> found = new ArrayList<>();
+        DiscoverySource.Sink sink = recorder(found);
+        String pad = "\n" + "x".repeat(400);
+        calls.script(url("http://site.test/js/a.js"), "call api /api/a" + pad, sink);
+        calls.script(url("http://site.test/js/b.js"), "call api /api/b" + pad, sink);
+        // Over the site's 1,000 characters: not kept, and a gap says so, once.
+        calls.script(url("http://site.test/js/c.js"), "call api /api/c" + pad, sink);
+        calls.script(url("http://site.test/js/d.js"), "call api /api/d" + pad, sink);
+        assertThat(
+                found.stream()
+                        .filter(f -> f.startsWith("GAP scripts: more than can be kept"))
+                        .count(),
+                is(1L));
+        found.clear();
+        calls.script(url("http://site.test/js/bundle.js"), "define api", sink);
+        assertThat(found, contains("POST /js/a.js /api/a", "POST /js/b.js /api/b"));
+        // Over all sites' 1,300 characters: another site keeps less.
+        calls = new HttpSources.ScriptCalls(reader, 1000, 1300, 10_000);
+        calls.script(url("http://site.test/js/a.js"), "call api /api/a" + pad, sink);
+        calls.script(url("http://site.test/js/b.js"), "call api /api/b" + pad, sink);
+        found.clear();
+        calls.script(url("http://two.test/js/a.js"), "call api /api/a" + pad, sink);
+        calls.script(url("http://two.test/js/b.js"), "call api /api/b" + pad, sink);
+        calls.script(url("http://two.test/js/bundle.js"), "define api", sink);
+        assertThat(found, hasItem("POST /js/a.js /api/a"));
+        assertThat(found, not(hasItem("POST /js/b.js /api/b")));
+        // Read again up to 10,000 characters a site: then a gap, once, and no more.
+        Reader small = new Reader();
+        HttpSources.ScriptCalls limited =
+                new HttpSources.ScriptCalls(small, 100_000, 100_000, 1000);
+        List<String> seen = new ArrayList<>();
+        DiscoverySource.Sink out = recorder(seen);
+        for (int i = 0; i < 4; i++) {
+            limited.script(
+                    url("http://site.test/js/" + i + ".js"), "call api /api/" + i + pad, out);
+        }
+        limited.script(url("http://site.test/js/bundle.js"), "define api", out);
+        limited.script(url("http://site.test/js/bundle.2.js"), "define api\ndefine more", out);
+        assertThat(seen.stream().filter(f -> f.startsWith("POST")).count(), is(2L));
+        assertThat(
+                seen.stream()
+                        .filter(f -> f.startsWith("GAP scripts: read again up to 1000"))
+                        .count(),
+                is(1L));
+    }
+
+    /** A bundle that defines the wrappers a site's chunks call through. */
+    private static final String WRAPPERS =
+            "var api = {\n"
+                    + "  get: function (u, p) { return fetch(u + (p ? '?' + new URLSearchParams(p) : '')); },\n"
+                    + "  json: function (u, b) { return fetch(u, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(b)}); }\n"
+                    + "};\n";
+
+    private static final String CHUNK =
+            "(function () { api.get('/api/orders', {q: 'lamp'}); api.json('/api/projects', {name: 'x'}); })();";
+
+    @Test
+    void liveAScriptReadBeforeTheWrappersItCallsIsReadAgainOnceTheyAreKnown() {
+        JsCalls program = live();
+        started.add(program);
+        HttpSources.ScriptCalls calls = new HttpSources.ScriptCalls(program);
+        List<String> found = new ArrayList<>();
+        DiscoverySource.Sink sink =
+                new DiscoverySource.Sink() {
+                    @Override
+                    public void link(
+                            CanonicalUrl base,
+                            String reference,
+                            String source,
+                            String text,
+                            String labels) {
+                        found.add("GET " + reference);
+                    }
+
+                    @Override
+                    public void form(CanonicalUrl base, FormModel form, String source) {}
+
+                    @Override
+                    public void note(
+                            CanonicalUrl base,
+                            String reference,
+                            String method,
+                            String source,
+                            String reason) {
+                        found.add("NOTE " + method + " " + reference);
+                    }
+
+                    @Override
+                    public void operation(
+                            CanonicalUrl base,
+                            String reference,
+                            String method,
+                            String source,
+                            String reason,
+                            String text,
+                            String contentType,
+                            String body) {
+                        found.add(method + " " + reference + " " + body);
+                    }
+                };
+        // The chunk first, as when the browser source fetched it before the bundle was read.
+        calls.script(url("http://site.test/static/chunk.1.js"), CHUNK, sink);
+        assertThat(found, not(hasItem("POST /api/projects {\"name\":\"x\"}")));
+        calls.script(url("http://site.test/static/console.js"), WRAPPERS, sink);
+        assertThat(found, hasItem("GET /api/orders?q=lamp"));
+        assertThat(found, hasItem("POST /api/projects {\"name\":\"x\"}"));
+        // A script that teaches nothing new reads nothing again.
+        List<String> before = new ArrayList<>(found);
+        calls.script(url("http://site.test/static/other.js"), "var x = 1;", sink);
+        assertThat(found, is(before));
+        // Nor does one of another site.
+        calls.script(url("http://other.test/static/console.js"), WRAPPERS, sink);
+        assertThat(found, is(before));
+    }
+
+    @Test
+    void liveAChunkCrawledBeforeItsBundleHasItsCallsFoundWhateverTheOrder() {
+        JsCalls program = live();
+        started.add(program);
+        // The page names the chunk before the bundle: which the crawl reads first depends on its
+        // seed (with the browser source, on which script the browser fetched first).
+        for (long seed = 1; seed <= 12; seed++) {
+            FixtureSite site =
+                    new FixtureSite()
+                            .route(
+                                    "site.test/",
+                                    r ->
+                                            page(
+                                                    "Console",
+                                                    "<script src=\"/static/chunk.1.js\"></script>"
+                                                            + "<script src=\"/static/console.js\"></script>"))
+                            .route(
+                                    "site.test/static/console.js",
+                                    r -> typed("application/javascript", WRAPPERS))
+                            .route(
+                                    "site.test/static/chunk.1.js",
+                                    r -> typed("application/javascript", CHUNK))
+                            .prefix(
+                                    "site.test/api/",
+                                    r -> typed("application/json", "{\"ok\":true}"));
+            crawl(
+                    site,
+                    HOST + "/",
+                    config().jsCalls(program),
+                    ScopePolicy.origin(url(HOST + "/")),
+                    seed);
+            assertThat(
+                    "seed " + seed,
+                    site.arrivals(),
+                    hasItem("GET http://site.test/api/orders?q=lamp"));
+            assertThat(
+                    "seed " + seed,
+                    site.requests().stream()
+                            .filter(r -> "POST".equals(r.method))
+                            .map(r -> r.path + " " + r.body)
+                            .collect(Collectors.toList()),
+                    contains("/api/projects {\"name\":\"x\"}"));
+        }
+    }
 }

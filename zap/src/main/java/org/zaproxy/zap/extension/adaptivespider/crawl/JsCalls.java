@@ -458,19 +458,26 @@ final class JsCalls {
             return m == null ? List.of() : new ArrayList<>(m.values());
         }
 
-        synchronized void add(String origin, List<String> summaries) {
+        /**
+         * Keeps a site's summaries by name, within the limits.
+         *
+         * @return whether one was new or changed: the site's scripts read before it may make calls
+         *     through it.
+         */
+        synchronized boolean add(String origin, List<String> summaries) {
             if (summaries.isEmpty()) {
-                return;
+                return false;
             }
             Map<String, String> m = byOrigin.get(origin);
             if (m == null) {
                 if (byOrigin.size() >= MAX_ORIGINS) {
-                    return;
+                    return false;
                 }
                 m = new LinkedHashMap<>();
                 byOrigin.put(origin, m);
             }
             int chars = m.values().stream().mapToInt(String::length).sum();
+            boolean changed = false;
             for (String s : summaries) {
                 String name;
                 try {
@@ -482,6 +489,9 @@ final class JsCalls {
                     continue;
                 }
                 String before = m.get(name);
+                if (s.equals(before)) {
+                    continue;
+                }
                 int grown = chars - (before == null ? 0 : before.length()) + s.length();
                 if ((before == null && m.size() >= MAX_PER_ORIGIN)
                         || grown > MAX_CHARS_PER_ORIGIN) {
@@ -489,7 +499,9 @@ final class JsCalls {
                 }
                 m.put(name, s);
                 chars = grown;
+                changed = true;
             }
+            return changed;
         }
     }
 }

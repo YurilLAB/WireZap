@@ -514,18 +514,48 @@ public final class HttpSources {
 
     /**
      * The requests scripts build, as {@code wirezap-js-calls} finds them, for one crawl: what it
-     * learns of a site's wrappers from one script (their summaries) it uses on the site's next
+     * learns of a site's wrappers from one script (their summaries) it uses on the site's other
      * scripts, and the templates of handlers that read data attributes are filled in from the
      * elements of the pages that follow.
+     *
+     * <p>The order the crawl reads a site's scripts in is not the order the browser runs them: a
+     * chunk that calls {@code api.json(...)} can be read before the bundle that defines {@code
+     * api}, when the browser source fetched the chunk first. So the scripts read before the site's
+     * wrappers grew are read again with them, within limits.
      */
     static final class ScriptCalls {
         static final int MAX_TEMPLATES_PER_ORIGIN = 100;
         static final int MAX_ELEMENTS_PER_ORIGIN = 2000;
         static final int MAX_FILLED_PER_ORIGIN = 5000;
 
-        private final JsCalls analyser;
+        /** The most script text of one site kept to read again, in characters. */
+        static final int MAX_KEPT_CHARS_PER_ORIGIN = 4 * 1024 * 1024;
+
+        /** The most script text kept to read again over all sites, in characters. */
+        static final long MAX_KEPT_CHARS = 16L * 1024 * 1024;
+
+        /** The most script text of one site read again over the crawl, in characters. */
+        static final long MAX_REREAD_CHARS_PER_ORIGIN = 32L * 1024 * 1024;
+
+        /** Rounds of reading again after one script: each can teach more wrappers. */
+        static final int MAX_REREAD_ROUNDS = 3;
+
+        /** What reads one script with what the site's other scripts taught: the program. */
+        interface Analyser {
+            JsCalls.Result analyse(String source, List<String> known);
+        }
+
+        private final Analyser analyser;
+        private final int maxKeptCharsPerOrigin;
+        private final long maxKeptChars;
+        private final long maxRereadCharsPerOrigin;
         private final JsCalls.Known known = new JsCalls.Known();
         private final Map<String, Site> sites = new LinkedHashMap<>();
+
+        /** Guards {@link #keptChars}, taken inside a site's lock. */
+        private final Object keptLock = new Object();
+
+        private long keptChars;
 
         /** What one site's scripts and pages gave: templates, elements and what was filled in. */
         private static final class Site {
@@ -533,13 +563,61 @@ public final class HttpSources {
             final List<Placed> elements = new ArrayList<>();
             final Set<String> elementKeys = new HashSet<>();
             final Set<String> filled = new HashSet<>();
+
+            /** The site's scripts read so far, to read again when its wrappers grow. */
+            final List<Kept> kept = new ArrayList<>();
+
+            /** Their sources: a page template's inline script is kept once, not for every page. */
+            final Set<String> keptSources = new HashSet<>();
+
+            long keptChars;
+            long rereadChars;
+
+            /**
+             * How often the site's wrappers grew; a script read before the last time is read again.
+             */
+            int learned;
+
+            boolean keptCapped;
+            boolean rereadCapped;
+        }
+
+        /** A script (or a page's scripts and handlers) and the time its site's wrappers it knew. */
+        private static final class Kept {
+            final CanonicalUrl at;
+            final CanonicalUrl base;
+            final String source;
+            int readAt;
+
+            Kept(CanonicalUrl at, CanonicalUrl base, String source, int readAt) {
+                this.at = at;
+                this.base = base;
+                this.source = source;
+                this.readAt = readAt;
+            }
         }
 
         /** An element with data attributes, with the address its page resolves against. */
         private record Placed(CanonicalUrl base, HtmlPage.DataElement element) {}
 
         ScriptCalls(JsCalls analyser) {
+            this(
+                    analyser::analyse,
+                    MAX_KEPT_CHARS_PER_ORIGIN,
+                    MAX_KEPT_CHARS,
+                    MAX_REREAD_CHARS_PER_ORIGIN);
+        }
+
+        /** With other limits on the script text kept and read again (tests). */
+        ScriptCalls(
+                Analyser analyser,
+                int maxKeptCharsPerOrigin,
+                long maxKeptChars,
+                long maxRereadCharsPerOrigin) {
             this.analyser = analyser;
+            this.maxKeptCharsPerOrigin = maxKeptCharsPerOrigin;
+            this.maxKeptChars = maxKeptChars;
+            this.maxRereadCharsPerOrigin = maxRereadCharsPerOrigin;
         }
 
         private Site site(String origin) {
@@ -633,18 +711,156 @@ public final class HttpSources {
         private List<JsCalls.Template> analyse(
                 CanonicalUrl at, CanonicalUrl base, String source, DiscoverySource.Sink sink) {
             String origin = at.getOrigin();
+            Site site = site(origin);
+            int knew;
+            synchronized (site) {
+                knew = site.learned;
+            }
             JsCalls.Result r = analyser.analyse(source, known.get(origin));
             if (r == null) {
                 return List.of();
             }
-            known.add(origin, r.summaries());
+            boolean grew = known.add(origin, r.summaries());
             for (JsCalls.Call c : r.calls()) {
                 report(base, c.kind(), c.method(), c.url(), c.contentType(), c.body(), "", sink);
             }
             if (r.truncated()) {
                 sink.gap("cap", at.getRequestUrl(), "script analysis ended at its limits");
             }
-            return r.templates();
+            if (!keep(site, origin, at, base, source, knew, grew, sink)) {
+                return r.templates();
+            }
+            List<JsCalls.Template> templates = new ArrayList<>(r.templates());
+            templates.addAll(readAgain(site, origin, sink));
+            return templates;
+        }
+
+        /**
+         * Keeps a script to read again, within the limits; when its own wrappers are new, the site
+         * has learned once more, and the script knew them as it was read.
+         *
+         * @return whether the site's scripts are due to be read again: its wrappers grew with this
+         *     script, or while it was read.
+         */
+        private boolean keep(
+                Site site,
+                String origin,
+                CanonicalUrl at,
+                CanonicalUrl base,
+                String source,
+                int knew,
+                boolean grew,
+                DiscoverySource.Sink sink) {
+            boolean registered;
+            synchronized (sites) {
+                // Past the most sites, a site is not kept: neither are its scripts.
+                registered = sites.get(origin) == site;
+            }
+            boolean capped = false;
+            boolean due;
+            synchronized (site) {
+                if (grew) {
+                    site.learned++;
+                }
+                int readAt = grew ? site.learned : knew;
+                due = grew || readAt < site.learned;
+                if (registered && !site.keptSources.contains(source)) {
+                    synchronized (keptLock) {
+                        if (site.keptChars + source.length() <= maxKeptCharsPerOrigin
+                                && keptChars + source.length() <= maxKeptChars) {
+                            site.kept.add(new Kept(at, base, source, readAt));
+                            site.keptSources.add(source);
+                            site.keptChars += source.length();
+                            keptChars += source.length();
+                        } else if (!site.keptCapped) {
+                            site.keptCapped = true;
+                            capped = true;
+                        }
+                    }
+                }
+            }
+            if (capped) {
+                sink.gap(
+                        "cap",
+                        at.getRequestUrl(),
+                        "scripts: more than can be kept to read again once the site's wrappers"
+                                + " are known; calls through wrappers defined later may be missed");
+            }
+            return due;
+        }
+
+        /**
+         * Reads again the site's scripts read before its wrappers last grew: their calls through
+         * those wrappers are found now, and are reported for the script that taught them.
+         */
+        private List<JsCalls.Template> readAgain(
+                Site site, String origin, DiscoverySource.Sink sink) {
+            List<JsCalls.Template> templates = new ArrayList<>();
+            for (int round = 0; round < MAX_REREAD_ROUNDS; round++) {
+                List<Kept> due = new ArrayList<>();
+                synchronized (site) {
+                    for (Kept k : site.kept) {
+                        if (k.readAt < site.learned) {
+                            // Taken by this thread: another one does not read it again too.
+                            k.readAt = site.learned;
+                            due.add(k);
+                        }
+                    }
+                }
+                boolean grew = false;
+                for (Kept k : due) {
+                    boolean over;
+                    boolean capped = false;
+                    synchronized (site) {
+                        over = site.rereadChars + k.source.length() > maxRereadCharsPerOrigin;
+                        if (over) {
+                            capped = !site.rereadCapped;
+                            site.rereadCapped = true;
+                        } else {
+                            site.rereadChars += k.source.length();
+                        }
+                    }
+                    if (over) {
+                        if (capped) {
+                            sink.gap(
+                                    "cap",
+                                    k.at.getRequestUrl(),
+                                    "scripts: read again up to "
+                                            + maxRereadCharsPerOrigin
+                                            + " characters once the site's wrappers were known,"
+                                            + " no more");
+                        }
+                        return templates;
+                    }
+                    JsCalls.Result r = analyser.analyse(k.source, known.get(origin));
+                    if (r == null) {
+                        continue;
+                    }
+                    if (known.add(origin, r.summaries())) {
+                        synchronized (site) {
+                            site.learned++;
+                            k.readAt = site.learned;
+                        }
+                        grew = true;
+                    }
+                    for (JsCalls.Call c : r.calls()) {
+                        report(
+                                k.base,
+                                c.kind(),
+                                c.method(),
+                                c.url(),
+                                c.contentType(),
+                                c.body(),
+                                "",
+                                sink);
+                    }
+                    templates.addAll(r.templates());
+                }
+                if (!grew) {
+                    break;
+                }
+            }
+            return templates;
         }
 
         private static void fill(

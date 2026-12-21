@@ -57,7 +57,15 @@ that parses the script and evaluates those expressions without running anything
   requests per site. The element's text is the request's label, so a "Delete account" button is classed as a
   deletion.
 - **Summaries** of the functions a script names (what `api.get` does with its parameters) are kept for the site,
-  up to 200, and given with the site's next scripts, so a bundle's wrappers are followed in its chunks.
+  up to 200, and given with the site's other scripts, so a bundle's wrappers are followed in its chunks. The crawl
+  does not always read a bundle before its chunks: with the browser source, the browser fetches the chunks as it
+  runs the page, and the crawl may take them first. Since 22 December 2026, when a script teaches the site a new
+  or changed wrapper, the site's scripts read before it (and its pages' inline scripts and handlers) are read again
+  with it, and the calls they make through it are crawled. Up to 4 Mi characters of script are kept per site and
+  16 Mi in all, a template's inline script once, and up to 32 Mi characters per site are read again over a crawl;
+  past those limits a gap says so. Before, a chunk read first lost every call it made through the bundle's wrappers:
+  on the application benchmark 7 of 30 crawls with the browser lost 7 to 30 of the 51 calls in the console's chunks,
+  their POST requests among them, and which crawls did depended only on the crawl's seed.
 
 The spider starts the program once and gives it each script with a 5-second limit. The limit covers writing the
 script as well as the answer, so a program that stops reading cannot hold the crawl. An answer over 32 MiB is not
