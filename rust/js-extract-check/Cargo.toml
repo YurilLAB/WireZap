@@ -1,0 +1,11 @@
+[package]
+name = "wirezap-js-extract-check"
+version = "0.1.0"
+description = "Checks the Adaptive Spider's reader of scripts in Rust against the Java reader it replaced, and times both"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -8,19 +8,39 @@ plugins {
 
 val fixtureExe = if (System.getProperty("os.name").startsWith("Windows")) ".exe" else ""
 val fixture = rootProject.file("rust/target/debug/wirezap-js-calls-fixture$fixtureExe")
-val buildJsCallsFixture by tasks.registering(Exec::class) {
+// The Adaptive Spider reads scripts with wirezap-js-calls extract: every test that crawls runs it.
+val jsReader = rootProject.file("rust/target/debug/wirezap-js-calls$fixtureExe")
+val buildRustTestPrograms by tasks.registering(Exec::class) {
     workingDir(rootProject.file("rust"))
-    commandLine("cargo", "build", "--locked", "-p", "wirezap-js-calls-fixture", "--target-dir", "target")
+    commandLine(
+        "cargo", "build", "--locked", "-p", "wirezap-js-calls", "-p", "wirezap-js-calls-fixture",
+        "--target-dir", "target",
+    )
+    // Tests that never crawl also run where Rust is not installed: without cargo, or when the
+    // build fails, the tests that crawl record that scripts were not read, and fail.
+    val cargo = if (fixtureExe.isEmpty()) "cargo" else "cargo.exe"
+    onlyIf("cargo is installed") {
+        System.getenv("PATH").orEmpty().split(File.pathSeparator).any { File(it, cargo).canExecute() }
+    }
+    isIgnoreExitValue = true
+    doLast {
+        val code = executionResult.get().exitValue
+        if (code != 0) {
+            logger.warn("cargo build failed ($code): the tests that crawl cannot read scripts.")
+        }
+    }
 }
 
 tasks.test {
-    dependsOn(buildJsCallsFixture)
-    inputs.file(fixture)
+    inputs.files(fixture)
     systemProperty("wirezap.test.jsCallsFixture", fixture.absolutePath)
 }
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    dependsOn(buildRustTestPrograms)
+    inputs.files(jsReader)
+    systemProperty("wirezap.jsExtract", jsReader.absolutePath)
     // The Rust analyser of scripts (rust/js-calls), when it has been built: the tests that run it
     // for real use it, the others skip. -Pwirezap.jsCalls=PATH names another build.
     val exe = if (System.getProperty("os.name").lowercase().contains("win")) ".exe" else ""

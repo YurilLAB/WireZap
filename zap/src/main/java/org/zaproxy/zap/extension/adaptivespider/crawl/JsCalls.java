@@ -46,9 +46,10 @@ import org.parosproxy.paros.Constant;
  * use of them is {@link HttpSources}'.
  *
  * <p>The program is looked for at the path in the system property {@value #PROPERTY}, then in the
- * {@code tools} folder of the installation. Without it, or after it failed {@value #MAX_FAILURES}
- * times in a row (it stopped, did not answer within {@value #TIMEOUT_MILLIS} ms, or answered what
- * could not be read), the crawl reads scripts with {@link JsExtractor} alone.
+ * {@code tools} folder of the installation. After it failed {@value #MAX_FAILURES} times in a row
+ * (it stopped, did not answer within {@value #TIMEOUT_MILLIS} ms, or answered what could not be
+ * read), the crawl reads scripts with {@link JsExtractor} alone, which runs the same program's
+ * {@code extract} mode.
  *
  * <p>Nothing the program does can hold a crawl or fill the heap: the script is written by a thread
  * of its own, so the time limit covers writing it, reading it and answering; an answer longer than
@@ -142,7 +143,7 @@ final class JsCalls {
         }
         synchronized (JsCalls.class) {
             if (shared == null) {
-                File program = locate();
+                File program = locate(PROPERTY);
                 if (program == null) {
                     LOGGER.debug(
                             "Adaptive Spider: wirezap-js-calls not found, scripts are read as text");
@@ -161,12 +162,18 @@ final class JsCalls {
         }
     }
 
-    private static File locate() {
+    /**
+     * The program {@code wirezap-js-calls}: at the path in the system property {@code property}, if
+     * set, else in the {@code tools} folder of the installation.
+     *
+     * @return the program, or {@code null} if it is not there.
+     */
+    static File locate(String property) {
         String name =
                 System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")
                         ? "wirezap-js-calls.exe"
                         : "wirezap-js-calls";
-        String configured = System.getProperty(PROPERTY);
+        String configured = System.getProperty(property);
         if (configured != null && !configured.isBlank()) {
             File f = new File(configured);
             return f.canExecute() ? f : null;

@@ -22,7 +22,7 @@ The fuzz tests are in `zap/src/testFuzz`. Each `@FuzzTest` method is one target:
 
 | Target | Code under test | What must hold for every input |
 | --- | --- | --- |
-| `SpiderInputFuzzTest.scripts` | `JsExtractor` | Every reference found is non-blank and no longer than the script. |
+| `SpiderInputFuzzTest.scripts` | `JsExtractor` and the reader of scripts it starts (`wirezap-js-calls extract`) | Every reference found is non-blank and no longer than the script. |
 | `SpiderInputFuzzTest.pages` | `HtmlPage` | No more forms than `<form` tags; every form's method is GET or POST. |
 | `SpiderInputFuzzTest.addresses` | `Canonicalizer` | A canonical address reads back as itself, with the same deduplication key; the scheme is HTTP or HTTPS and the host is never empty. |
 | `SpiderInputFuzzTest.json` | `Json` | Any JSON value, written with random escapes and white space by an independent writer, reads back equal; whatever the reader accepts writes back and reads back equal. |

@@ -71,6 +71,16 @@ cargo build --release --locked -p wirezap-js-calls
 cd ..
 ```
 
+The Java tests that crawl read scripts with `wirezap-js-calls extract`: every Gradle test task builds it first with
+`cargo build`, and without cargo those tests record that scripts were not read, and fail. To check the reader against
+the Java reader it replaced, and time both, run the following from the repository root
+([what it compares](rust/js-extract-check/README.md)).
+
+```bash
+./gradlew :zap:testClasses :zap:writeTestRuntimeClasspath
+(cd rust && cargo build --locked && cargo run --locked --quiet -p wirezap-js-extract-check -- --cases 20000)
+```
+
 For the two offline desktop benchmarks, run the following from the repository root.
 
 ```bash
@@ -113,6 +123,7 @@ The fuzz targets need a nightly toolchain and `cargo-fuzz`:
 
 ```bash
 cd rust/js-calls/fuzz && cargo +nightly fuzz run analyze -- -max_total_time=300
+cd rust/js-calls/fuzz && cargo +nightly fuzz run extract -- -max_total_time=300
 ```
 
 ## Standalone Docker wrapper image

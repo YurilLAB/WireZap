@@ -57,6 +57,16 @@ jobs:
         working-directory: rust
         timeout-minutes: 3
         run: cargo run --locked --quiet -p wirezap-report-benchmark -- --timings
+      - name: Check the reader of scripts in Rust against the Java reader it replaced
+        # Both read 20,000 generated pages in JVMs of their own and must make the same calls to
+        # the crawl, in order. The Java reader is compiled from the last commit that had it.
+        timeout-minutes: 20
+        run: |
+          git fetch --no-tags --depth=1 origin 856994892d6fdf3be50bb43b7487f8a3f6b3907c
+          .github/scripts/gradle-retry.sh :zap:writeTestRuntimeClasspath
+          cd rust
+          cargo build --release --locked -p wirezap-js-calls
+          cargo run --locked --quiet -p wirezap-js-extract-check -- --cases 20000 --timings
       - name: Verify History table edits and collect timings
         timeout-minutes: 4
         run: .github/scripts/gradle-retry.sh :zap:benchmarkHistory
@@ -1150,6 +1160,10 @@ jobs:
           distribution: 'temurin'
           java-version: 21
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Install the pinned Rust toolchain for the reader of scripts
+        # The Adaptive Spider reads scripts with wirezap-js-calls extract, which the tests build.
+        working-directory: rust
+        run: rustup toolchain install
       - name: Replay every saved input, then fuzz each target for a bounded time
         run: |
           # The build job replays the saved inputs too (testFuzz is part of check); here each
@@ -1192,6 +1206,10 @@ jobs:
           distribution: 'temurin'
           java-version: 21
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Install the pinned Rust toolchain for the reader of scripts
+        # The Adaptive Spider reads scripts with wirezap-js-calls extract, which the tests build.
+        working-directory: rust
+        run: rustup toolchain install
       - name: Stress the scan lifecycles, the back-off and the reports
         run: .github/scripts/gradle-retry.sh :zap:testStress
       - name: Run the jcstress tests
@@ -1235,6 +1253,10 @@ jobs:
           distribution: 'temurin'
           java-version: 17
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Install the pinned Rust toolchain for the reader of scripts
+        # The Adaptive Spider reads scripts with wirezap-js-calls extract, which the tests build.
+        working-directory: rust
+        run: rustup toolchain install
       - name: Run the large-page parser tests
         shell: bash
         env:

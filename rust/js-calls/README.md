@@ -30,6 +30,7 @@ left out, also when it reaches `import()` through a wrapper's parameter.
 ```
 wirezap-js-calls analyze app.js        # one script, its analysis as JSON
 wirezap-js-calls serve                 # one JSON request per line on stdin, one answer per line on stdout
+wirezap-js-calls extract               # the Adaptive Spider's reader of scripts (binary protocol)
 ```
 
 A request to `serve` is `{"id": 1, "source": "...", "known": [summaries]}`. The answer is
@@ -41,7 +42,29 @@ earlier answers.
 In WireZap the Java adapter `JsCalls` (in the Adaptive Spider's `crawl` package) starts the program once and
 speaks this protocol. The crawl looks for the program at the path in the system property `wirezap.jsCalls`,
 then in the installation's `tools` folder. The option `adaptiveSpider.analyseScripts` (default on) turns it
-off. Without the program, or after three failures in a row, the crawl reads scripts as text as before.
+off. After three failures of `serve` in a row, the crawl reads scripts as text only.
+
+## The reader of scripts
+
+`extract` reads scripts as text for the Adaptive Spider ([`src/extract.rs`](src/extract.rs)): the endpoints where a
+script uses them (`fetch`, `axios`, jQuery, `XMLHttpRequest.open`, `location`, `window.open`, `href` and
+`setAttribute`), its path-like literals and its source map, in one linear pass over UTF-16 code units. It replaced
+the Java class `JsExtractor` and gives the same findings in the same order, for the character classes of the JVM
+that sends them. The protocol is little-endian and binary:
+
+1. The JVM sends `WZJX`, the version (1), a flag byte, six sets of 8,192 bytes of character classes, the
+   supplementary letters and digits as ranges, and the code points whose upper case is made of A to Z alone. The
+   program answers `WZJX` and the version.
+2. A request is a count of scripts, then each script's length in code units and its chunks of 8,192 units: a byte 0
+   and one byte a unit when all fit in Latin-1, or a byte 1 and UTF-16.
+3. The answer gives, for each script, the literals too long to read, the number of findings and each one: its kind
+   (1 a link, 2 a note), address, method and labels or reason, as a length and UTF-16 units.
+
+Each script is read as it arrives and the answer is written once the whole request is in, so a caller that writes it
+all and then reads cannot block. In WireZap `JsExtractor` runs up to 8 copies, sends each page's scripts in one
+request and kills a copy that does not answer within 10 seconds plus 1 a MiB. It looks for the program at the path
+in the system property `wirezap.jsExtract`, then in the `tools` folder. Without the program, scripts are not read
+and each page records why. [The comparison with the Java reader](../../docs/benchmarks/js-reader-2026-12-21.md)
 
 ## Limits
 
@@ -111,11 +134,13 @@ cargo test
 cargo deny check
 ```
 
-The fuzz target reads a script, optionally preceded by a line of summaries, and needs a nightly toolchain:
+The fuzz targets need a nightly toolchain. `analyze` reads a script, optionally preceded by a line of summaries;
+`extract` reads one with the reader of scripts, with invalid UTF-8 turned into lone surrogates:
 
 ```
 cd rust/js-calls/fuzz
 cargo +nightly fuzz run analyze -- -max_total_time=300
+cargo +nightly fuzz run extract -- -max_total_time=300
 ```
 
 On Linux, run `./gradlew :zap:distLinux -PbundleRust=true` from the repository root to build and bundle the program.

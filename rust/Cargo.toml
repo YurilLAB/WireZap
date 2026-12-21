@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["history-benchmark", "js-calls", "js-calls-fixture", "release-readme", "report-benchmark"]
+members = ["history-benchmark", "js-calls", "js-calls-fixture", "js-extract-check", "release-readme", "report-benchmark"]
 # cargo fuzz builds the fuzz targets with a nightly toolchain, apart from the workspace.
 exclude = ["js-calls/fuzz"]
 

@@ -4,6 +4,9 @@
 //!   JSON answer per line on standard output, until standard input ends. A request is
 //!   `{"id": 1, "source": "...", "known": [summaries]}`; the answer is
 //!   `{"id": 1, "analysis": {...}}`, or `{"id": 1, "error": "..."}` for a line it cannot read.
+//! - `wirezap-js-calls extract` is the Adaptive Spider's reader of scripts: it reads the JVM's
+//!   character tables, then batches of scripts in UTF-16, and answers the endpoints and path
+//!   literals of each (see `wirezap_js_calls::extract::serve`).
 //! - `wirezap-js-calls analyze [FILE]` analyses one script (standard input without a file) and
 //!   prints the analysis as JSON.
 //! - `wirezap-js-calls --version` prints the version.
@@ -44,12 +47,13 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let run = move || match args.first().map(String::as_str) {
         Some("serve") => serve(),
+        Some("extract") => extract(),
         Some("analyze") => one(args.get(1).map(String::as_str)),
         Some("--version") => {
             println!("wirezap-js-calls {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        _ => Err("usage: wirezap-js-calls serve | analyze [FILE] | --version".to_owned()),
+        _ => Err("usage: wirezap-js-calls serve | extract | analyze [FILE] | --version".to_owned()),
     };
     let outcome = thread::Builder::new()
         .name("analysis".to_owned())
@@ -84,6 +88,12 @@ fn one(file: Option<&str>) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&analysis).map_err(|e| e.to_string())?;
     println!("{text}");
     Ok(())
+}
+
+fn extract() -> Result<(), String> {
+    let mut input = io::BufReader::with_capacity(1 << 16, io::stdin().lock());
+    let mut output = BufWriter::with_capacity(1 << 16, io::stdout().lock());
+    wirezap_js_calls::extract::serve(&mut input, &mut output).map_err(|e| format!("extract: {e}"))
 }
 
 fn serve() -> Result<(), String> {

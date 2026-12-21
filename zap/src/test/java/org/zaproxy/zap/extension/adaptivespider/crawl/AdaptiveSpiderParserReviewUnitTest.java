@@ -179,12 +179,13 @@ class AdaptiveSpiderParserReviewUnitTest extends CrawlTestBase {
     }
 
     @Test
-    void fillsTheSubstitutionsOfATemplate() {
-        assertThat(JsExtractor.fillTemplate("/a/${b}/c"), is("/a/1/c"));
-        assertThat(JsExtractor.fillTemplate("${base}/a"), is("/a"));
-        assertThat(JsExtractor.fillTemplate("/a/${x ? {y: 1}.y : 2}/c"), is("/a/1/c"));
-        assertThat(JsExtractor.fillTemplate("/plain"), is("/plain"));
-        assertThat(JsExtractor.fillTemplate("/a/${never"), is(nullValue()));
+    void fillsTheSubstitutionsOfATemplate() throws Exception {
+        assertThat(endpoints("fetch(`/a/${b}/c`)"), contains("GET /a/1/c"));
+        assertThat(endpoints("fetch(`${base}/a`)"), contains("GET /a"));
+        assertThat(endpoints("fetch(`/a/${x ? {y: 1}.y : 2}/c`)"), contains("GET /a/1/c"));
+        assertThat(endpoints("fetch(`/plain`)"), contains("GET /plain"));
+        // A substitution that does not close leaves nothing to read.
+        assertThat(endpoints("fetch(`/a/${never`)"), is(empty()));
     }
 
     @Test

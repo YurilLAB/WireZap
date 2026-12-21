@@ -27,9 +27,22 @@ import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -1117,6 +1130,344 @@ class CrawlPartsUnitTest {
                         "[a-z0-9._%+-]+@[a-z]+\\.[a-z]{2,}")) {
             String g = PatternGenerator.generate(p);
             assertThat(p, g != null && g.matches(p), is(true));
+        }
+    }
+
+    // ------------------------------------------------- the reader of scripts in Rust (JsExtractor)
+
+    private static final CanonicalUrl SCRIPT_BASE = scriptBase();
+
+    private static CanonicalUrl scriptBase() {
+        try {
+            return new Canonicalizer().canonicalize("http://site.test/app.js");
+        } catch (Canonicalizer.RejectedUrlException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Every call a reading made to the sink, in order. */
+    private static List<String> calls(List<String> scripts, boolean batch) {
+        List<String> calls = new ArrayList<>();
+        DiscoverySource.Sink sink = recording(calls);
+        int longLiterals = 0;
+        if (batch) {
+            longLiterals = JsExtractor.extract(SCRIPT_BASE, scripts, sink);
+        } else {
+            for (String s : scripts) {
+                longLiterals += JsExtractor.extract(SCRIPT_BASE, s, sink);
+            }
+        }
+        calls.add("long " + longLiterals);
+        return calls;
+    }
+
+    private static DiscoverySource.Sink recording(List<String> calls) {
+        return new DiscoverySource.Sink() {
+            @Override
+            public void link(
+                    CanonicalUrl base,
+                    String reference,
+                    String source,
+                    String text,
+                    String labels) {
+                calls.add(String.join("|", "link", reference, source, text, labels));
+            }
+
+            @Override
+            public void form(CanonicalUrl base, FormModel form, String source) {
+                calls.add("form");
+            }
+
+            @Override
+            public void note(
+                    CanonicalUrl base, String reference, String method, String source, String why) {
+                calls.add(String.join("|", "note", reference, method, source, why));
+            }
+
+            @Override
+            public void gap(String kind, String target, String reason) {
+                calls.add(String.join("|", "gap", kind, target, reason));
+            }
+        };
+    }
+
+    private static final List<String> PAGE_SCRIPTS =
+            List.of(
+                    "fetch('/api/a'); $.ajax({url: '/api/b', type: 'POST'})",
+                    "",
+                    "x.open('PUT', '/api/c'); var p = '/static/app.js'",
+                    "location.href = '/next'; var long = '" + "a".repeat(2049) + "'",
+                    "fetch('/api/a')");
+
+    @Test
+    void aPageOfScriptsReadInOneRequestGivesWhatEachScriptGivesInTurn() {
+        List<String> one = calls(PAGE_SCRIPTS, false);
+        assertThat(calls(PAGE_SCRIPTS, true), is(equalTo(one)));
+        // Each script is read on its own: the same address in two scripts is told twice.
+        assertThat(
+                one,
+                contains(
+                        "link|/api/a|js||",
+                        "note|/api/b|POST|js|api call not made (POST)",
+                        "note|/api/c|PUT|js|api call not made (PUT)",
+                        "link|/static/app.js|js||",
+                        "link|/next|js||",
+                        "link|/api/a|js||",
+                        "long 1"));
+        // The copy that read them waits for the next page.
+        assertThat(JsExtractor.running() > 0, is(true));
+    }
+
+    @Test
+    void textOutsideLatin1IsReadAsItIs() {
+        // A chunk that starts outside Latin-1, one that ends a long run of ASCII, and a lone
+        // surrogate, which a Java string can hold: each address comes back unit for unit.
+        String han = "\u4e2d";
+        assertThat(
+                calls(
+                        List.of(
+                                han + ";fetch('https://h/" + han + "\u00e9\ud83d\ude00')",
+                                "x".repeat(8190) + ";fetch('https://h/" + han + "')",
+                                "fetch('https://h/\ud800x')",
+                                "fetch('https://h/\u00ff')",
+                                // A last chunk with no character in Latin-1.
+                                "x".repeat(8192 - 22) + "//# sourceMappingURL=a" + han.repeat(5)),
+                        true),
+                contains(
+                        "link|https://h/" + han + "\u00e9\ud83d\ude00|js||",
+                        "link|https://h/" + han + "|js||",
+                        "link|https://h/\ud800x|js||",
+                        "link|https://h/\u00ff|js||",
+                        "link|a" + han.repeat(5) + "|js||source map",
+                        "long 0"));
+    }
+
+    @Test
+    void scriptsAreReadByOneCopyOfTheProgramForEachThreadThatReads() throws Exception {
+        List<String> expected = calls(PAGE_SCRIPTS, true);
+        ExecutorService threads = Executors.newFixedThreadPool(16);
+        try {
+            List<Callable<List<String>>> reads = new ArrayList<>();
+            for (int i = 0; i < 200; i++) {
+                reads.add(() -> calls(PAGE_SCRIPTS, true));
+            }
+            for (Future<List<String>> read : threads.invokeAll(reads)) {
+                assertThat(read.get(), is(equalTo(expected)));
+            }
+        } finally {
+            threads.shutdownNow();
+        }
+        assertThat(JsExtractor.running() <= JsExtractor.MAX_READERS, is(true));
+    }
+
+    @Test
+    void aCopyThatEndedWhileItWaitedIsReplaced() throws Exception {
+        assertThat(calls(List.of("fetch('/a')"), true), contains("link|/a|js||", "long 0"));
+        for (ProcessHandle child : ProcessHandle.current().children().toList()) {
+            if (child.info().command().orElse("").contains("wirezap-js-calls")) {
+                child.destroyForcibly();
+                child.onExit().get();
+            }
+        }
+        assertThat(calls(List.of("fetch('/b')"), true), contains("link|/b|js||", "long 0"));
+    }
+
+    @Test
+    void withoutTheProgramEachPageSaysWhyItsScriptsWereNotRead() {
+        withProgram(
+                "no-such-program",
+                () ->
+                        assertThat(
+                                calls(List.of("fetch('/a')"), true),
+                                contains(
+                                        "gap|error|http://site.test/app.js|scripts not read:"
+                                                + " wirezap-js-calls, the reader of scripts,"
+                                                + " is not installed",
+                                        "long 0")));
+        // Empty scripts need no program.
+        withProgram(
+                "no-such-program",
+                () -> assertThat(calls(List.of("", ""), true), contains("long 0")));
+    }
+
+    @Test
+    void aProgramThatIsNotTheReaderFailsAndIsTurnedOffAfterThreeFailures() {
+        String java = ProcessHandle.current().info().command().orElseThrow();
+        withProgram(
+                java,
+                () -> {
+                    for (int i = 1; i < JsExtractor.MAX_FAILURES; i++) {
+                        String gap = calls(List.of("fetch('/a')"), true).get(0);
+                        assertThat(gap, gap.startsWith("gap|error|"), is(true));
+                        assertThat(gap, gap.contains("the reader of scripts failed ("), is(true));
+                    }
+                    String last = calls(List.of("fetch('/a')"), true).get(0);
+                    assertThat(last, last.contains("failed 3 times in a row and is off"), is(true));
+                    // Off: no copy is started for the next page.
+                    assertThat(calls(List.of("fetch('/b')"), true).get(0), is(equalTo(last)));
+                    assertThat(JsExtractor.running(), is(0));
+                });
+    }
+
+    @Test
+    void aReaderThatDoesNotAnswerIsKilledAtItsTimeLimit() {
+        String deaf = System.getProperty("wirezap.test.jsCallsFixture");
+        long before = JsExtractor.timeoutMillis;
+        JsExtractor.timeoutMillis = 300;
+        try {
+            withProgram(
+                    deaf,
+                    () -> {
+                        long start = System.nanoTime();
+                        String gap = calls(List.of("fetch('/a')"), true).get(0);
+                        long millis = (System.nanoTime() - start) / 1_000_000;
+                        assertThat(gap, gap.contains("no answer within 300 ms"), is(true));
+                        assertThat(millis < 5_000, is(true));
+                        assertThat(JsExtractor.running(), is(0));
+                    });
+        } finally {
+            JsExtractor.timeoutMillis = before;
+        }
+    }
+
+    @Test
+    void theProgramIsToldThisJvmsCharacterClasses() {
+        // \b of Java 18 and older takes every letter as part of a word; later ones ASCII alone.
+        boolean asciiWord = Runtime.version().feature() >= 19;
+        assertThat(JsExtractor.Tables.unicodeWord(), is(!asciiWord));
+        // The upper-case table holds the BMP alone: no other code point upper-cases to A-Z.
+        for (int cp = Character.MIN_SUPPLEMENTARY_CODE_POINT;
+                cp <= Character.MAX_CODE_POINT;
+                cp++) {
+            String up = new String(Character.toChars(cp)).toUpperCase(Locale.ROOT);
+            assertThat(up, JsExtractor.Tables.isUpperAscii(up), is(false));
+        }
+        assertThat(JsExtractor.Tables.isUpperAscii("A"), is(true));
+        assertThat(JsExtractor.Tables.isUpperAscii("PATCH"), is(true));
+        assertThat(JsExtractor.Tables.isUpperAscii("Z".repeat(255)), is(true));
+        for (String no : List.of("", "@", "[", "a", "z", "POSt", "Z".repeat(256))) {
+            assertThat(no, JsExtractor.Tables.isUpperAscii(no), is(false));
+        }
+        assertThat(
+                calls(
+                        List.of("fetch('/p', {method: 'patch'}); fetch('/z', {method: 'ZAP'})"),
+                        true),
+                contains("note|/p|PATCH|js|api call not made (PATCH)", "link|/z|js||", "long 0"));
+        // Spellings of a method that only Java's upper case reads as one: "po\u017ft" is POST.
+        assertThat(
+                calls(List.of("fetch('/a', {method: 'po\u017ft'})"), true),
+                contains("note|/a|POST|js|api call not made (POST)", "long 0"));
+    }
+
+    private static void withProgram(String program, Runnable test) {
+        String before = System.getProperty(JsExtractor.PROPERTY);
+        System.setProperty(JsExtractor.PROPERTY, program);
+        JsExtractor.reset();
+        try {
+            test.run();
+        } finally {
+            if (before == null) {
+                System.clearProperty(JsExtractor.PROPERTY);
+            } else {
+                System.setProperty(JsExtractor.PROPERTY, before);
+            }
+            JsExtractor.reset();
+        }
+    }
+
+    /**
+     * The bridge of {@code rust/js-extract-check}, which compares this reader of scripts with the
+     * Java reader it replaced. Each request on standard input is a byte 1, a byte that is 1 to read
+     * the scripts in one call, a count and the scripts; the answer is the nanoseconds the reading
+     * took, the bytes this thread allocated, the long literals and every call made to the sink,
+     * each as a count and its texts. A byte 2 asks for the processes this JVM started, a byte 3 for
+     * its version, and a byte 0 ends. Numbers are little-endian; texts are a length and UTF-16
+     * units.
+     */
+    public static void main(String[] args) throws IOException {
+        var in = new DataInputStream(new BufferedInputStream(System.in, 1 << 16));
+        var out = new BufferedOutputStream(new FileOutputStream(FileDescriptor.out), 1 << 16);
+        // Anything printed on standard output would end up in the answers.
+        System.setOut(System.err);
+        var threads = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+        for (int op = in.read(); op > 0; op = in.read()) {
+            if (op == 2) {
+                List<ProcessHandle> children = ProcessHandle.current().children().toList();
+                writeInt(out, children.size());
+                for (ProcessHandle child : children) {
+                    writeInt(out, (int) child.pid());
+                }
+                out.flush();
+                continue;
+            }
+            if (op == 3) {
+                writeText(out, Runtime.version().toString());
+                out.flush();
+                continue;
+            }
+            boolean batch = in.read() == 1;
+            int count = readInt(in);
+            List<String> scripts = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                scripts.add(readText(in));
+            }
+            List<String> calls = new ArrayList<>();
+            DiscoverySource.Sink sink = recording(calls);
+            long allocated = threads.getCurrentThreadAllocatedBytes();
+            long start = System.nanoTime();
+            int longLiterals = 0;
+            if (batch) {
+                longLiterals = JsExtractor.extract(SCRIPT_BASE, scripts, sink);
+            } else {
+                for (String s : scripts) {
+                    longLiterals += JsExtractor.extract(SCRIPT_BASE, s, sink);
+                }
+            }
+            long nanos = System.nanoTime() - start;
+            allocated = threads.getCurrentThreadAllocatedBytes() - allocated;
+            writeLong(out, nanos);
+            writeLong(out, allocated);
+            writeInt(out, longLiterals);
+            writeInt(out, calls.size());
+            for (String call : calls) {
+                writeText(out, call);
+            }
+            out.flush();
+        }
+        out.flush();
+    }
+
+    private static int readInt(DataInputStream in) throws IOException {
+        return Integer.reverseBytes(in.readInt());
+    }
+
+    private static String readText(DataInputStream in) throws IOException {
+        int n = readInt(in);
+        char[] text = new char[n];
+        for (int i = 0; i < n; i++) {
+            text[i] = Character.reverseBytes(in.readChar());
+        }
+        return new String(text);
+    }
+
+    private static void writeInt(OutputStream out, int v) throws IOException {
+        out.write(v);
+        out.write(v >>> 8);
+        out.write(v >>> 16);
+        out.write(v >>> 24);
+    }
+
+    private static void writeLong(OutputStream out, long v) throws IOException {
+        writeInt(out, (int) v);
+        writeInt(out, (int) (v >>> 32));
+    }
+
+    private static void writeText(OutputStream out, String s) throws IOException {
+        writeInt(out, s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            out.write(c);
+            out.write(c >>> 8);
         }
     }
 }

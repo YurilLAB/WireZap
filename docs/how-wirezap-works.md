@@ -53,7 +53,7 @@ add-ons built for ZAP's 2.18 core can run in WireZap, and it changes the parts l
 | --- | --- | --- | --- |
 | Desktop and engine | Java | [`zap/`](../zap) | The proxy, History, Sites tree, spiders, scanners, API and desktop window: ZAP's core with WireZap's changes. |
 | Bundled add-ons | Java | [`main-add-ons.yml`](../zap/src/main/main-add-ons.yml) | 54 version-pinned add-ons, from the Client Spider to API importers and report templates. [Details](default-addons.md) |
-| `wirezap-js-calls` | Rust | [`rust/js-calls`](../rust/js-calls) | Reads a page's scripts for the Adaptive Spider and works out the requests they build, without running them. |
+| `wirezap-js-calls` | Rust | [`rust/js-calls`](../rust/js-calls) | Reads a page's scripts for the Adaptive Spider, for the addresses in them, and works out the requests they build, without running them. |
 | History and report checks | Rust | [`rust/history-benchmark`](../rust/history-benchmark), [`rust/report-benchmark`](../rust/report-benchmark) | Check the History table and the report reviewer's suggestions against independent models, and time them. |
 | Download table updater | Rust | [`rust/release-readme`](../rust/release-readme) | Writes the download links and checksums in the README for each release. |
 | Packaged scan scripts | Python | [`docker/`](../docker) | Baseline, full and API scans for CI pipelines, with an error code for each kind of failure. [Error codes](error-codes.md) |

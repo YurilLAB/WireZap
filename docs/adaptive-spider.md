@@ -37,7 +37,8 @@ Since 13 December 2026 it reads header fields and embedded resources.
 
 ## Scripts read with wirezap-js-calls
 
-Without a browser the spider reads scripts as text: it finds the addresses written whole in them. A single-page
+Without a browser the spider reads scripts as text: it finds the addresses written whole in them (see
+[The reader of scripts](#the-reader-of-scripts)). A single-page
 application builds most of its requests instead: `api.get("/orders" + "/search", {q: "lamp"})` through a wrapper
 around `fetch` that another script defines, chunk scripts loaded by `for (i = 1; i <= 7; i++) load(i)`, and buttons
 whose shared handler sends `fetch(button.dataset.call, {method: button.dataset.method})`. Since 20 December 2026 the
@@ -63,9 +64,33 @@ script as well as the answer, so a program that stops reading cannot hold the cr
 read, and a program that fails is killed and started again for the next script. The program bounds its own
 memory and time ([its limits](../rust/js-calls/README.md#limits)). It looks for the program at the
 path in the system property `wirezap.jsCalls`, then in the installation's `tools` folder (a Linux archive or a
-Windows installer built with `-PbundleRust=true`). Without it, with `adaptiveSpider.analyseScripts=false`, or after it failed three times in a row,
-scripts are read as text only, as before. The browser source still records, and never sends, what a running page
-sends.
+Windows installer built with `-PbundleRust=true`). With `adaptiveSpider.analyseScripts=false`, or after it failed
+three times in a row, scripts are read as text only, as before. The browser source still records, and never sends,
+what a running page sends.
+
+### The reader of scripts
+
+Since 21 December 2026 the text reading is Rust too: `wirezap-js-calls extract`, in the same program. It finds the
+endpoints where a script uses them (`fetch`, `axios`, jQuery, `XMLHttpRequest.open`, `location` assignments,
+`window.open`, links a script builds with `href` or `setAttribute`), the path-like literals it holds, and its source
+map. A `GET` is followed like a link, under source `js`. A call whose method is not `GET`, or whose method the script
+sets where the reader cannot see it, is listed and not sent, as before. It replaced the Java reader `JsExtractor`,
+which now only carries scripts to the program and its findings back. On published bundles it is 4 times faster and
+leaves the crawl's heap almost no garbage; on 3,273 script files and more than 100,000 generated pages it gave
+exactly the Java reader's findings ([the comparison](benchmarks/js-reader-2026-12-21.md)).
+
+- **One request a page.** A page's inline scripts and event handlers go to the program together, so a page with
+  40 handlers costs one round trip, not 40 calls. Most text goes as one byte a character.
+- **The JVM's characters.** When a copy of the program starts, the spider sends it the running JVM's whitespace,
+  letters, identifier characters and the word characters of a regular expression's `\b`, which Java 19 changed. The
+  reader then finds what the Java reader found on the same JVM.
+- **Copies and limits.** One copy runs for each crawl thread that reads at the same time, up to 8. A request has 10
+  seconds, and 1 more for each MiB sent; a copy that does not answer in time is killed and the next page starts a new
+  one. After three failures in a row the reader is off until WireZap restarts.
+- **Without the program.** The spider looks for it at the path in the system property `wirezap.jsExtract`, then in
+  the installation's `tools` folder, where the MSI, the DEB and the Linux archive carry it. Without it, or with the
+  reader off, scripts are not read, and every page whose scripts were not read records an `error` gap that says
+  why, such as `scripts not read: wirezap-js-calls, the reader of scripts, is not installed`.
 
 ## What it sends
 
@@ -694,7 +719,7 @@ The spider's parsers, canonicalizer and redactor are now fuzzed with Jazzer on e
 The application benchmark showed the two gaps this closes: OpenAPI operations that are not `GET`s were never sent, even with changes allowed, and without a browser the spider reached none of the 51 calls in the console's script chunks and none of the 34 buttons whose script navigates or calls the API.
 
 - **API writes with changes allowed.** Sent as posted forms are, under the same classes and allowlist (see [API operations with changes allowed](#attack-surface-and-authorised-sends)). XML and YAML bodies are built from the schema when the definition gives no example.
-- **Scripts read with wirezap-js-calls.** The first Rust component ([New code in Rust](rust.md)). See [Scripts read with wirezap-js-calls](#scripts-read-with-wirezap-js-calls).
+- **Scripts read with wirezap-js-calls.** The first Rust component ([New code in Rust](rust.md)). See [Scripts read with wirezap-js-calls](#scripts-read-with-wirezap-js-calls). Since 21 December 2026 the reading of scripts as text is in Rust too ([The reader of scripts](#the-reader-of-scripts)).
 - **Tests.** 23 tests of the analyser in Rust, 12 of the Java adapter (its protocol with a stand-in program in Java, a program that stops, hangs or answers nonsense, and a live crawl through the real program), and 5 more for API writes and XML and YAML bodies. The analyser was fuzzed for eight minutes in two runs (2,591,823 inputs, no failure) and is fuzzed every night.
 - **Published code.** The analyser read the 3,838 script files of 40 npm packages, including the swagger-ui, redoc and three.js bundles, in 4.8 s, with no failure. Its first version also took a minified variable named `$` for jQuery and Node's `import("node:crypto")` for an address. These gave ten requests that were not real. A name the script declares itself, and an `import()` of a package name, are now left out ([what it follows](../rust/js-calls/README.md)). The answers it gives for the benchmark sites' 24 scripts did not change.
 

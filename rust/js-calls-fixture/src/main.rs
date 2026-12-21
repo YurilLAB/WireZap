@@ -1,4 +1,6 @@
-//! Test-only stand-in for the line protocol used by JsCallsUnitTest.
+//! Test-only stand-in for the line protocol used by JsCallsUnitTest. Run as `extract`, it is a
+//! reader of scripts that never answers, for the time limit of JsExtractor: it reads its input
+//! until the input ends.
 #![forbid(unsafe_code)]
 
 use std::fs::{self, OpenOptions};
@@ -41,6 +43,9 @@ fn serve(
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "extract" {
+        return io::copy(&mut io::stdin().lock(), &mut io::sink()).map(|_| ());
+    }
     let [mode, template, log] = args.as_slice() else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

@@ -13,6 +13,7 @@
 //! Nothing is run: the analysis reads the syntax tree, and what it cannot evaluate is left out.
 
 pub mod analyze;
+pub mod extract;
 pub mod sym;
 
 use serde::{Deserialize, Serialize};

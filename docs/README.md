@@ -80,7 +80,7 @@ one place.
 | [Comparison with ZAP 2.17.1](zap-comparison.md) | WireZap and ZAP on the OWASP Benchmark, a seeded corpus and DVWA: method, every result, and what it does not show. |
 | [The application benchmark](app-benchmark.md) | A 584-case business application with modern bugs, fixed twins and decoys, and how both products did. |
 | [Recorded runs](benchmarks/) | The raw rows each chart and table is drawn from, by date. |
-| [History table checks](benchmarks/history-2026-12-21.md) · [Report review checks](benchmarks/report-review-2026-12-21.md) | Accuracy and timing of the History table and the report reviewer's suggestions. |
+| [History table checks](benchmarks/history-2026-12-21.md) · [Report review checks](benchmarks/report-review-2026-12-21.md) · [Reader of scripts in Rust](benchmarks/js-reader-2026-12-21.md) | Accuracy and timing of the History table and the report reviewer's suggestions. |
 
 ## The project
 

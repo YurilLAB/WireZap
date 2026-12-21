@@ -353,12 +353,11 @@ val pitExcludedMethods =
             (('a'..'m') + ('A'..'Z')).map { "$it*" } + listOf("<init>", "<clinit>", "\$*", "_*"),
     )
 
-// The stand-in for wirezap-js-calls that buildJsCallsFixture builds (see test.gradle.kts).
-val jsCallsFixture =
-    rootProject.file(
-        "rust/target/debug/wirezap-js-calls-fixture" +
-            if (System.getProperty("os.name").startsWith("Windows")) ".exe" else "",
-    )
+// The stand-in for wirezap-js-calls and the program itself, which buildRustTestPrograms builds (see
+// test.gradle.kts): the crawl reads scripts with wirezap-js-calls extract.
+val rustExe = if (System.getProperty("os.name").startsWith("Windows")) ".exe" else ""
+val jsCallsFixture = rootProject.file("rust/target/debug/wirezap-js-calls-fixture$rustExe")
+val jsReader = rootProject.file("rust/target/debug/wirezap-js-calls$rustExe")
 
 pitest {
     val area = pitAreas[pitArea] ?: error("Unknown pit.area $pitArea, one of ${pitAreas.keys}")
@@ -384,14 +383,32 @@ pitest {
     providers.gradleProperty("pit.threshold").orNull?.let { mutationThreshold.set(it.toInt()) }
     reportDir.set(layout.buildDirectory.dir("reports/pitest/$pitArea"))
     // The tests' own stack size: some check that deep recursion ends in a refusal, not a crash,
-    // and a larger stack would let it finish instead. The tests of the script analyser's adapter
-    // start the stand-in program that the test task gives them too (rust/js-calls-fixture).
-    jvmArgs.set(listOf("-Xmx1g", "-Dwirezap.test.jsCallsFixture=${jsCallsFixture.absolutePath}"))
+    // and a larger stack would let it finish instead. The tests get the programs the test task
+    // gives them too: the analyser's stand-in (rust/js-calls-fixture) and the reader of scripts.
+    jvmArgs.set(
+        listOf(
+            "-Xmx1g",
+            "-Dwirezap.test.jsCallsFixture=${jsCallsFixture.absolutePath}",
+            "-Dwirezap.jsExtract=${jsReader.absolutePath}",
+        ),
+    )
 }
 
 tasks.named("pitest") {
-    dependsOn("buildJsCallsFixture")
-    inputs.file(jsCallsFixture)
+    dependsOn("buildRustTestPrograms")
+    inputs.files(jsCallsFixture, jsReader)
+}
+
+// The test runtime classpath in a file, for the programs in rust/ that run test classes:
+// js-extract-check runs the Java reader of scripts it replaced against the one in Rust.
+val writeTestRuntimeClasspath by tasks.registering {
+    val file = layout.buildDirectory.file("test-runtime-classpath.txt")
+    val classpath = sourceSets.test.get().runtimeClasspath
+    inputs.files(classpath)
+    outputs.file(file)
+    doLast {
+        file.get().asFile.writeText(classpath.files.joinToString(File.pathSeparator))
+    }
 }
 
 tasks.register<JavaExec>("run") {
@@ -404,6 +421,9 @@ tasks.register<JavaExec>("run") {
     mainClass.set("org.zaproxy.zap.ZAP")
     classpath = sourceSets["main"].runtimeClasspath
     workingDir(prepareRun.map { it.destinationDir })
+    // The Adaptive Spider reads scripts with wirezap-js-calls extract, built from rust/.
+    dependsOn("buildRustTestPrograms")
+    systemProperty("wirezap.jsExtract", jsReader.absolutePath)
 }
 
 tasks.register<JavaExec>("runAddOnTests") {

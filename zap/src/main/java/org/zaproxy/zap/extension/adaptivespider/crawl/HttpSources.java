@@ -292,14 +292,10 @@ public final class HttpSources {
                     sink.link(base, ref, Lead.SOURCE_LINK, "", "text");
                 }
             }
-            int longLiterals = 0;
-            for (String script : html.getInlineScripts()) {
-                longLiterals += JsExtractor.extract(base, script, sink);
-            }
-            for (String handler : html.getEventHandlers()) {
-                longLiterals += JsExtractor.extract(base, handler, sink);
-            }
-            longLiterals(sink, page, longLiterals);
+            // The inline scripts, then the handlers: one request to the reader of scripts.
+            List<String> scripts = new ArrayList<>(html.getInlineScripts());
+            scripts.addAll(html.getEventHandlers());
+            longLiterals(sink, page, JsExtractor.extract(base, scripts, sink));
             if (calls != null) {
                 calls.page(page, base, html, sink);
             }

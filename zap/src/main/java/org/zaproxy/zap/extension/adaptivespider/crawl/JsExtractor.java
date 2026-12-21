@@ -19,71 +19,94 @@
  */
 package org.zaproxy.zap.extension.adaptivespider.crawl;
 
-import java.util.LinkedHashSet;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.regex.Matcher;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
- * Finds endpoints in JavaScript where they are used (fetch, axios, jQuery, XMLHttpRequest.open,
- * location assignments, window.open) and path-like string literals. Template literals with
- * substitutions are skipped. Source maps are fetched (if in scope). Non-GET calls are listed, and
- * so are calls whose method cannot be told: {@code fetch(url, {method: 'DELETE'})}, {@code
- * $.ajax({url: ..., type: 'POST'})} and {@code fetch(url, options)} are not links to follow.
+ * Reads scripts for the crawl with {@code wirezap-js-calls extract}, the reader written in Rust
+ * ({@code rust/js-calls/src/extract.rs}): the endpoints where scripts use them (fetch, axios,
+ * jQuery, XMLHttpRequest.open, location assignments, window.open), path-like string literals and
+ * source maps. Non-GET calls, and calls whose method cannot be told, are listed and not followed.
  *
- * <p>String literals are found by a linear hand scanner (no regex over the whole script, so a long
- * or hostile literal cannot overflow the stack); the patterns only ever see a short context window
- * before a literal and literals of at most {@link #MAX_LITERAL} characters.
+ * <p>This class reads nothing itself. It sends the scripts of a page to the program in one request,
+ * in UTF-16 as the crawl holds them, and passes what the program found to the crawl in order. When
+ * a copy of the program starts, it is sent this JVM's character classes (whitespace, letters,
+ * identifier characters, the word characters of {@code \b}), so it finds what the Java reader it
+ * replaced found on the same JVM.
+ *
+ * <p>The program is looked for at the path in the system property {@value #PROPERTY}, then in the
+ * {@code tools} folder of the installation. Up to {@link #MAX_READERS} copies run, one for each
+ * crawl thread that reads at the same time. A copy that does not answer within its time limit is
+ * killed. Without the program, or after it failed {@value #MAX_FAILURES} times in a row, scripts
+ * are not read, and each page whose scripts were not read records a gap that says why.
  */
 final class JsExtractor {
 
+    /** The longest literal read, in characters: a longer one is counted and not read. */
     static final int MAX_LITERAL = 2048;
-    private static final int CONTEXT = 80;
-    private static final Pattern CALL_CONTEXT =
-            Pattern.compile(
-                    "(?:\\bfetch|\\baxios(?:\\.(get|head|options|delete|post|put|patch|request))?"
-                            + "|\\$\\.(get|getJSON|post|ajax)|\\bwindow\\.open"
-                            + "|\\blocation\\.(?:assign|replace))\\s*+\\(\\s*+$");
 
-    /** Calls that name their method in the options after the address, if they name one. */
-    private static final Pattern OPTIONS_CALL =
-            Pattern.compile("(?:\\bfetch|\\baxios(?:\\.request)?|\\$\\.ajax)\\s*+\\(\\s*+$");
+    /** The system property that names the program. */
+    static final String PROPERTY = "wirezap.jsExtract";
 
-    private static final Pattern AJAX_CALL = Pattern.compile("\\$\\.ajax\\s*+\\(\\s*+$");
+    static final int MAX_FAILURES = 3;
 
-    /** The address as a property of a settings object: {@code {url: '/x', type: 'POST'}}. */
-    private static final Pattern URL_KEY =
-            Pattern.compile("(?:^|[{,\\s])['\"]?url['\"]?\\s*+:\\s*+$");
+    /** The time limit of a request: this much, and {@link #MILLIS_PER_MIB} for each MiB sent. */
+    static final long TIMEOUT_MILLIS = 10_000;
 
-    /** How far an options or settings object is read for its method. */
-    static final int OPTIONS_WINDOW = 600;
+    static final long MILLIS_PER_MIB = 1_000;
 
-    /** The method of a call that names one where the script cannot be read. */
-    static final String UNKNOWN = "UNKNOWN";
+    /** The time limit in use: {@link #TIMEOUT_MILLIS}, shorter in tests. */
+    static volatile long timeoutMillis = TIMEOUT_MILLIS;
 
-    private static final Set<String> METHODS =
-            Set.of("GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE");
+    /** The most copies of the program that run at the same time. */
+    static final int MAX_READERS =
+            Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors()));
 
-    private static final Pattern XHR_CONTEXT =
-            Pattern.compile("\\.open\\s*+\\(\\s*+['\"]([A-Za-z]++)['\"]\\s*+,\\s*+$");
-    private static final Pattern ASSIGN_CONTEXT =
-            Pattern.compile("\\blocation(?:\\.href)?\\s*+=\\s*+$");
+    private static final Logger LOGGER = LogManager.getLogger(JsExtractor.class);
 
-    /** A link the script builds: element.href = '...' or setAttribute('href', '...'). */
-    private static final Pattern HREF_CONTEXT =
-            Pattern.compile("(?:\\.href\\s*+=|\\.setAttribute\\(\\s*+['\"]href['\"]\\s*+,)\\s*+$");
+    private static final byte[] MAGIC = {'W', 'Z', 'J', 'X'};
+    private static final int VERSION = 1;
+    private static final int LINK = 1;
+    private static final int NOTE = 2;
+    private static final int LATIN_1 = 0;
+    private static final int UTF_16 = 1;
 
-    private static final Pattern RELATIVE =
-            Pattern.compile(
-                    "[A-Za-z0-9_\\-.~%]++(?:/[A-Za-z0-9_\\-.~%]*+)*+(?:\\?[A-Za-z0-9_\\-.~%=&]*+)?");
-    private static final Pattern PATHLIKE =
-            Pattern.compile(
-                    "(?:https?://\\S++|/[A-Za-z0-9_\\-.~%]++(?:/[A-Za-z0-9_\\-.~%]*+)*+"
-                            + "(?:\\?[A-Za-z0-9_\\-.~%=&]*+)?)");
-    private static final Pattern SOURCE_MAP =
-            Pattern.compile("^//[#@]\\s*+sourceMappingURL\\s*+=\\s*+(\\S++)");
-    private static final Pattern GRAPHQL = Pattern.compile("(?i)/(?:graphql|gql)(?:[/?]|$)");
+    /** The longest text in an answer: addresses are at most {@link #MAX_LITERAL} characters. */
+    private static final int MAX_ANSWER_TEXT = 4 * MAX_LITERAL;
+
+    private static final Semaphore SLOTS = new Semaphore(MAX_READERS);
+    private static final ConcurrentLinkedDeque<Reader> IDLE = new ConcurrentLinkedDeque<>();
+    private static final Set<Reader> RUNNING = ConcurrentHashMap.newKeySet();
+    private static final AtomicInteger FAILURES = new AtomicInteger();
+
+    /** Why scripts are not read, or {@code null} while they are. */
+    private static volatile String off;
+
+    private static volatile File program;
+    private static volatile boolean located;
+    private static boolean hooked;
 
     private JsExtractor() {}
 
@@ -93,530 +116,464 @@ final class JsExtractor {
      * @return the number of string literals too long to read (over {@link #MAX_LITERAL}).
      */
     static int extract(CanonicalUrl base, String js, DiscoverySource.Sink sink) {
-        if (js == null || js.isEmpty()) {
+        return extract(base, Collections.singletonList(js), sink);
+    }
+
+    /**
+     * Reports the endpoints and path literals of each script, in order, as one request to the
+     * program: the inline scripts and handlers of a page cost one round trip.
+     *
+     * @return the number of string literals too long to read (over {@link #MAX_LITERAL}).
+     */
+    static int extract(CanonicalUrl base, List<String> scripts, DiscoverySource.Sink sink) {
+        List<String> read = new ArrayList<>(scripts.size());
+        for (String script : scripts) {
+            if (script != null && !script.isEmpty()) {
+                read.add(script);
+            }
+        }
+        if (read.isEmpty()) {
             return 0;
         }
-        int longLiterals = 0;
-        Set<String> seen = new LinkedHashSet<>();
-        int n = js.length();
-        int i = 0;
-        // The last character that is not blank or in a comment, and the word it ends if it is
-        // part of one: they tell a regular expression from a division.
-        char last = 0;
-        int lastAt = -1;
-        int wordStart = -1;
-        int wordEnd = -2;
-        while (i < n) {
-            char c = js.charAt(i);
-            if (c == '/' && i + 1 < n && js.charAt(i + 1) == '/') {
-                int end = js.indexOf('\n', i);
-                end = end < 0 ? n : end;
-                Matcher sm = SOURCE_MAP.matcher(js.substring(i, Math.min(end, i + MAX_LITERAL)));
-                if (sm.find()) {
-                    sink.link(base, sm.group(1), Lead.SOURCE_JS, "", "source map");
-                }
-                i = end;
-                continue;
+        List<Finding> findings = new ArrayList<>();
+        int longLiterals;
+        try {
+            longLiterals = read(read, findings);
+        } catch (Unread e) {
+            sink.gap("error", base.getRequestUrl(), "scripts not read: " + e.getMessage());
+            return 0;
+        }
+        for (Finding f : findings) {
+            if (f.link()) {
+                sink.link(base, f.reference(), Lead.SOURCE_JS, "", f.detail());
+            } else {
+                sink.note(base, f.reference(), f.method(), Lead.SOURCE_JS, f.detail());
             }
-            if (c == '/' && i + 1 < n && js.charAt(i + 1) == '*') {
-                int end = js.indexOf("*/", i + 2);
-                i = end < 0 ? n : end + 2;
-                continue;
-            }
-            if (c != '\'' && c != '"' && c != '`') {
-                if (c == '/' && regexMayStart(js, last, lastAt, wordStart, wordEnd)) {
-                    // A regular expression is skipped whole: /["'&<>]/ would open a string that
-                    // never closes, and \/\// would read as a comment to the end of the line,
-                    // which in a minified script is the rest of the file.
-                    int end = regexEnd(js, i);
-                    if (end > 0) {
-                        i = end;
-                        last = ')';
-                        lastAt = end - 1;
-                        continue;
-                    }
-                }
-                if (!Character.isWhitespace(c)) {
-                    if (Character.isJavaIdentifierPart(c)) {
-                        if (wordEnd != i - 1) {
-                            wordStart = i;
-                        }
-                        wordEnd = i;
-                    }
-                    last = c;
-                    lastAt = i;
-                }
-                i++;
-                continue;
-            }
-            last = c;
-            lastAt = i;
-            int startOfContent = i + 1;
-            int j = startOfContent;
-            boolean closed = false;
-            while (j < n) {
-                char d = js.charAt(j);
-                if (d == '\\') {
-                    j += 2;
-                    continue;
-                }
-                if (d == c) {
-                    closed = true;
-                    break;
-                }
-                if ((d == '\n' || d == '\r') && c != '`') {
-                    break;
-                }
-                j++;
-            }
-            int endOfContent = Math.min(j, n);
-            if (closed && endOfContent - startOfContent > MAX_LITERAL) {
-                longLiterals++;
-            }
-            if (closed && endOfContent - startOfContent <= MAX_LITERAL) {
-                String value = js.substring(startOfContent, endOfContent);
-                String context = js.substring(Math.max(0, i - CONTEXT), i);
-                int k = endOfContent + 1;
-                while (k < n
-                        && k - endOfContent < CONTEXT
-                        && Character.isWhitespace(js.charAt(k))) {
-                    k++;
-                }
-                // '/api/v1/exhibits/' + id: only the start of an address the script completes.
-                boolean prefix = k < n && js.charAt(k) == '+';
-                literal(base, value, context, c == '`', prefix, js, i, k, sink, seen);
-            }
-            i = Math.min(n, endOfContent + 1);
         }
         return longLiterals;
     }
 
-    /** Words a regular expression may follow; after any other word a slash divides. */
-    private static final Set<String> BEFORE_REGEX =
-            Set.of(
-                    "return",
-                    "typeof",
-                    "case",
-                    "in",
-                    "of",
-                    "delete",
-                    "void",
-                    "throw",
-                    "new",
-                    "else",
-                    "do",
-                    "instanceof",
-                    "yield",
-                    "await");
+    /** A finding of the program: a link to request, or a note with its method and reason. */
+    private record Finding(boolean link, String reference, String method, String detail) {}
 
-    /** The longest regular expression literal skipped; a longer run is read as before. */
-    private static final int MAX_REGEX = 4096;
+    /** Scripts were not read: the message says why. */
+    private static final class Unread extends Exception {
+        private static final long serialVersionUID = 1L;
 
-    /**
-     * Whether a slash here can open a regular expression: at the start, after an opening bracket, a
-     * separator, an assignment, a logical operator or an arrow, or after a keyword such as {@code
-     * return}. After a name, a number, a closing parenthesis, a string or an arithmetic operator it
-     * divides: reading a division as an expression would skip the text up to the next slash, and
-     * the strings in it.
-     */
-    private static boolean regexMayStart(
-            String js, char last, int lastAt, int wordStart, int wordEnd) {
-        if (last == 0 || "(,=:[!&|?{};".indexOf(last) >= 0) {
-            return true;
+        Unread(String message) {
+            super(message, null, false, false);
         }
-        if (last == '>') {
-            return lastAt > 0 && js.charAt(lastAt - 1) == '=';
-        }
-        return Character.isJavaIdentifierPart(last)
-                && wordStart >= 0
-                && wordEnd >= wordStart
-                && BEFORE_REGEX.contains(js.substring(wordStart, wordEnd + 1));
     }
 
-    /**
-     * The index after the regular expression literal that opens at {@code start} and its flags, or
-     * -1 if none closes on the line (the slash divides after all).
-     */
-    private static int regexEnd(String js, int start) {
-        int n = Math.min(js.length(), start + MAX_REGEX);
-        boolean inClass = false;
-        int j = start + 1;
-        while (j < n) {
-            char d = js.charAt(j);
-            if (d == '\\') {
-                j += 2;
-                continue;
+    private static int read(List<String> scripts, List<Finding> findings) throws Unread {
+        File exe = program();
+        for (int attempt = 0; ; attempt++) {
+            String why = off;
+            if (why != null) {
+                throw new Unread(why);
             }
-            if (d == '\n' || d == '\r') {
-                return -1;
-            }
-            if (inClass) {
-                inClass = d != ']';
-            } else if (d == '[') {
-                inClass = true;
-            } else if (d == '/') {
-                j++;
-                while (j < js.length() && Character.isLetter(js.charAt(j))) {
-                    j++;
+            SLOTS.acquireUninterruptibly();
+            Reader r = IDLE.pollFirst();
+            boolean idle = r != null;
+            boolean keep = false;
+            try {
+                if (r == null) {
+                    r = Reader.start(exe);
                 }
-                return j;
-            }
-            j++;
-        }
-        return -1;
-    }
-
-    /**
-     * A template literal with its substitutions filled: {@code `/api/users/${id}/orders`} is {@code
-     * /api/users/1/orders}, and {@code `${API}/users`} is {@code /users} (a substitution the
-     * address starts with is the base the script keeps).
-     *
-     * @return the filled text, or {@code null} if a substitution does not close.
-     */
-    static String fillTemplate(String template) {
-        StringBuilder out = new StringBuilder(template.length());
-        int n = template.length();
-        int i = 0;
-        while (i < n) {
-            if (!template.startsWith("${", i)) {
-                out.append(template.charAt(i++));
-                continue;
-            }
-            int depth = 0;
-            int j = i + 1;
-            while (j < n) {
-                char c = template.charAt(j);
-                if (c == '{') {
-                    depth++;
-                } else if (c == '}' && --depth == 0) {
-                    break;
-                }
-                j++;
-            }
-            if (j >= n) {
-                return null;
-            }
-            i = j + 1;
-            if (out.length() == 0 && i < n && template.charAt(i) == '/') {
-                continue;
-            }
-            out.append('1');
-        }
-        return out.toString();
-    }
-
-    private static void literal(
-            CanonicalUrl base,
-            String value,
-            String context,
-            boolean template,
-            boolean prefix,
-            String js,
-            int start,
-            int after,
-            DiscoverySource.Sink sink,
-            Set<String> seen) {
-        if (template && value.contains("${")) {
-            // An address the script completes with its own values: fetch(`/api/users/${id}`).
-            // It was dropped. Where a call asks for it, it is read with each value filled in:
-            // the route exists whatever the value, and a parameter in a path is attack surface.
-            String filled = fillTemplate(value);
-            if (filled == null
-                    || prefix
-                    || !PATHLIKE.matcher(filled).matches()
-                    || filled.startsWith("//")
-                    || !(CALL_CONTEXT.matcher(context).find()
-                            || XHR_CONTEXT.matcher(context).find())) {
-                return;
-            }
-            value = filled;
-        }
-        if (prefix) {
-            if (PATHLIKE.matcher(value).matches() && !value.startsWith("//") && seen.add(value)) {
-                sink.note(base, value, "GET", Lead.SOURCE_JS, "address completed by the script");
-            }
-            return;
-        }
-        Matcher m = CALL_CONTEXT.matcher(context);
-        if (m.find()) {
-            String method = m.group(1) != null ? m.group(1) : m.group(2);
-            String up = method == null ? "GET" : method.toUpperCase(Locale.ROOT);
-            if (OPTIONS_CALL.matcher(context).find()) {
-                // fetch, axios and $.ajax read unless the options after the address say otherwise.
-                String named = argumentMethod(js, after, AJAX_CALL.matcher(context).find());
-                up = named == null ? "GET" : named;
-            }
-            report(base, value, reads(up) ? "GET" : up, sink, seen);
-            return;
-        }
-        m = XHR_CONTEXT.matcher(context);
-        if (m.find()) {
-            report(base, value, m.group(1).toUpperCase(Locale.ROOT), sink, seen);
-            return;
-        }
-        if (ASSIGN_CONTEXT.matcher(context).find()) {
-            report(base, value, "GET", sink, seen);
-            return;
-        }
-        if (HREF_CONTEXT.matcher(context).find()
-                && (PATHLIKE.matcher(value).matches() || RELATIVE.matcher(value).matches())
-                && !value.startsWith("//")) {
-            // Relative values too: link.href = 'lamp-room' resolves against the page.
-            report(base, value, "GET", sink, seen);
-            return;
-        }
-        if (PATHLIKE.matcher(value).matches() && !value.startsWith("//")) {
-            String method = "GET";
-            if (URL_KEY.matcher(context).find()) {
-                // $.ajax({url: '/x', type: 'POST'}), axios({url: '/x', method: 'delete'}).
-                int brace = enclosingBrace(js, start - 1);
-                String named =
-                        brace < 0
-                                ? UNKNOWN
-                                : objectMethod(
-                                        js,
-                                        brace,
-                                        Math.min(js.length(), start + OPTIONS_WINDOW),
-                                        true);
-                method = named == null || reads(named) ? "GET" : named;
-            }
-            report(base, value, method, sink, seen);
-        }
-    }
-
-    private static boolean reads(String method) {
-        return "GET".equals(method)
-                || "GETJSON".equals(method)
-                || "HEAD".equals(method)
-                || "OPTIONS".equals(method);
-    }
-
-    /**
-     * The method the options after a call's address name: {@code null} when there are none or they
-     * name no method (the call reads), {@link #UNKNOWN} when they are not an object the script
-     * shows here or its method is not a literal.
-     *
-     * @param after the first position after the address and the blanks that follow it.
-     */
-    private static String argumentMethod(String js, int after, boolean ajax) {
-        int n = js.length();
-        if (after >= n || js.charAt(after) != ',') {
-            return null;
-        }
-        int p = skipBlanks(js, after + 1, Math.min(n, after + 1 + CONTEXT));
-        if (p >= n || js.charAt(p) == ')') {
-            return null;
-        }
-        if (js.charAt(p) != '{') {
-            return UNKNOWN;
-        }
-        return objectMethod(js, p, Math.min(n, p + OPTIONS_WINDOW), ajax);
-    }
-
-    /** The opening brace of the object literal that holds the position, or -1. */
-    private static int enclosingBrace(String js, int from) {
-        int depth = 0;
-        int stop = Math.max(0, from - OPTIONS_WINDOW);
-        for (int i = from; i >= stop; i--) {
-            char c = js.charAt(i);
-            if (c == '}' || c == ']' || c == ')') {
-                depth++;
-            } else if (c == '{' || c == '[' || c == '(') {
-                if (depth == 0) {
-                    return c == '{' ? i : -1;
-                }
-                depth--;
-            }
-        }
-        return -1;
-    }
-
-    /**
-     * The method an object literal names in its own {@code method} property (or {@code type}, as
-     * jQuery calls it): {@code null} when it names none, {@link #UNKNOWN} when the value is not a
-     * string literal, when the object spreads another one in and names none itself, or when it does
-     * not end before {@code end}. One linear pass; nested objects, calls and strings are stepped
-     * over.
-     */
-    private static String objectMethod(String js, int brace, int end, boolean typeKey) {
-        int depth = 0;
-        boolean key = false;
-        boolean spread = false;
-        String found = null;
-        int i = brace;
-        while (i < end) {
-            char c = js.charAt(i);
-            if (c == '\'' || c == '"' || c == '`') {
-                int close = closing(js, i, end);
-                if (close < 0) {
-                    return UNKNOWN;
-                }
-                if (depth == 1 && key && isMethodKey(js.substring(i + 1, close), typeKey)) {
-                    int colon = skipBlanks(js, close + 1, end);
-                    if (colon < end && js.charAt(colon) == ':') {
-                        String v = methodValue(js, colon + 1, end);
-                        if (UNKNOWN.equals(v)) {
-                            return UNKNOWN;
-                        }
-                        found = v != null ? v : found;
-                    }
-                }
-                key = false;
-                i = close + 1;
-                continue;
-            }
-            if (c == '/' && i + 1 < end && js.charAt(i + 1) == '/') {
-                int line = js.indexOf('\n', i);
-                i = line < 0 ? end : line + 1;
-                continue;
-            }
-            if (c == '/' && i + 1 < end && js.charAt(i + 1) == '*') {
-                int close = js.indexOf("*/", i + 2);
-                i = close < 0 ? end : close + 2;
-                continue;
-            }
-            if (c == '{' || c == '[' || c == '(') {
-                depth++;
-                key = depth == 1;
-                i++;
-                continue;
-            }
-            if (c == '}' || c == ']' || c == ')') {
-                depth--;
-                if (depth <= 0) {
-                    return spread && found == null ? UNKNOWN : found;
-                }
-                key = false;
-                i++;
-                continue;
-            }
-            if (depth == 1) {
-                if (c == ',') {
-                    key = true;
-                    i++;
+                findings.clear();
+                int longLiterals = r.read(scripts, findings);
+                FAILURES.set(0);
+                keep = true;
+                return longLiterals;
+            } catch (IOException e) {
+                if (idle && attempt == 0 && !r.timedOut) {
+                    // A copy that ended while it waited is replaced once.
                     continue;
                 }
-                if (key && js.startsWith("...", i)) {
-                    spread = true;
-                    key = false;
-                    i += 3;
-                    continue;
-                }
-                if (key && Character.isJavaIdentifierStart(c)) {
-                    int j = i;
-                    while (j < end && Character.isJavaIdentifierPart(js.charAt(j))) {
-                        j++;
+                throw failed(e);
+            } finally {
+                if (r != null) {
+                    if (keep) {
+                        IDLE.offerFirst(r);
+                    } else {
+                        r.stop();
                     }
-                    if (isMethodKey(js.substring(i, j), typeKey)) {
-                        int colon = skipBlanks(js, j, end);
-                        if (colon >= end || js.charAt(colon) != ':') {
-                            // {method}, or method() {...}: set where this pass does not read.
-                            return UNKNOWN;
-                        }
-                        String v = methodValue(js, colon + 1, end);
-                        if (UNKNOWN.equals(v)) {
-                            return UNKNOWN;
-                        }
-                        found = v != null ? v : found;
+                }
+                SLOTS.release();
+            }
+        }
+    }
+
+    private static File program() throws Unread {
+        if (!located) {
+            synchronized (JsExtractor.class) {
+                if (!located) {
+                    program = JsCalls.locate(PROPERTY);
+                    if (program == null) {
+                        off = "wirezap-js-calls, the reader of scripts, is not installed";
+                        LOGGER.warn(
+                                "Adaptive Spider: wirezap-js-calls not found, scripts are not read");
                     }
-                    key = false;
-                    i = j;
-                    continue;
-                }
-                if (!Character.isWhitespace(c)) {
-                    key = false;
+                    located = true;
                 }
             }
-            i++;
         }
-        return UNKNOWN;
-    }
-
-    private static boolean isMethodKey(String name, boolean typeKey) {
-        return "method".equals(name) || (typeKey && "type".equals(name));
-    }
-
-    /**
-     * The HTTP method a property's value names; {@code null} for a string that is no method (a
-     * {@code type: 'json'} of something else), {@link #UNKNOWN} for anything but a string literal.
-     */
-    private static String methodValue(String js, int from, int end) {
-        int p = skipBlanks(js, from, end);
-        if (p >= end) {
-            return UNKNOWN;
-        }
-        char q = js.charAt(p);
-        if (q != '\'' && q != '"' && q != '`') {
-            return UNKNOWN;
-        }
-        int close = closing(js, p, end);
-        if (close < 0) {
-            return UNKNOWN;
-        }
-        String value = js.substring(p + 1, close);
-        if (q == '`' && value.contains("${")) {
-            return UNKNOWN;
-        }
-        String up = value.trim().toUpperCase(Locale.ROOT);
-        return METHODS.contains(up) ? up : null;
-    }
-
-    /** The index of the quote that closes the string starting at {@code open}, or -1. */
-    private static int closing(String js, int open, int end) {
-        char q = js.charAt(open);
-        int j = open + 1;
-        while (j < end) {
-            char d = js.charAt(j);
-            if (d == '\\') {
-                j += 2;
-                continue;
-            }
-            if (d == q) {
-                return j;
-            }
-            if ((d == '\n' || d == '\r') && q != '`') {
-                return -1;
-            }
-            j++;
-        }
-        return -1;
-    }
-
-    private static int skipBlanks(String js, int from, int end) {
-        int p = from;
-        while (p < end && Character.isWhitespace(js.charAt(p))) {
-            p++;
+        File p = program;
+        if (p == null) {
+            throw new Unread(off);
         }
         return p;
     }
 
-    private static void report(
-            CanonicalUrl base,
-            String url,
-            String method,
-            DiscoverySource.Sink sink,
-            Set<String> seen) {
-        if (url == null || url.isEmpty() || url.contains("${") || url.length() > MAX_LITERAL) {
-            return;
+    private static Unread failed(IOException e) {
+        int failures = FAILURES.incrementAndGet();
+        LOGGER.warn(
+                "Adaptive Spider: the reader of scripts failed ({} in a row): {}",
+                failures,
+                e.getMessage());
+        String why = "the reader of scripts failed (" + e.getMessage() + ")";
+        if (failures >= MAX_FAILURES) {
+            off =
+                    "the reader of scripts failed "
+                            + MAX_FAILURES
+                            + " times in a row and is off (last: "
+                            + e.getMessage()
+                            + ")";
+            stopIdle();
+            return new Unread(off);
         }
-        if (!seen.add(url)) {
-            return;
+        return new Unread(why);
+    }
+
+    private static void stopIdle() {
+        for (Reader r = IDLE.pollFirst(); r != null; r = IDLE.pollFirst()) {
+            r.stop();
         }
-        if (GRAPHQL.matcher(url).find()) {
-            sink.note(base, url, "POST", Lead.SOURCE_JS, "graphql endpoint");
-            return;
+    }
+
+    /** Stops every copy and looks for the program again: for tests. */
+    static void reset() {
+        synchronized (JsExtractor.class) {
+            stopIdle();
+            RUNNING.forEach(Reader::stop);
+            FAILURES.set(0);
+            off = null;
+            program = null;
+            located = false;
         }
-        if ("GET".equals(method)) {
-            sink.link(base, url, Lead.SOURCE_JS, "", "");
-        } else if (UNKNOWN.equals(method)) {
-            sink.note(
-                    base,
-                    url,
-                    method,
-                    Lead.SOURCE_JS,
-                    "api call not made (its method is set where the script was not read)");
-        } else {
-            sink.note(base, url, method, Lead.SOURCE_JS, "api call not made (" + method + ")");
+    }
+
+    /** The copies of the program that run, idle or busy: for tests. */
+    static int running() {
+        return (int) RUNNING.stream().filter(r -> r.process.isAlive()).count();
+    }
+
+    private static synchronized void hook() {
+        if (!hooked) {
+            Runtime.getRuntime()
+                    .addShutdownHook(
+                            new Thread(
+                                    () -> RUNNING.forEach(Reader::stop),
+                                    "ZAP-AdaptiveSpider-JsExtract-stop"));
+            hooked = true;
+        }
+    }
+
+    private interface Io<T> {
+        T run() throws IOException;
+    }
+
+    /** One copy of the program. */
+    private static final class Reader {
+        private static final ScheduledExecutorService WATCHDOG =
+                Executors.newSingleThreadScheduledExecutor(
+                        r -> {
+                            Thread t = new Thread(r, "ZAP-AdaptiveSpider-JsExtract-watchdog");
+                            t.setDaemon(true);
+                            return t;
+                        });
+
+        private final Process process;
+        private final OutputStream out;
+        private final InputStream in;
+        private final char[] chars = new char[8192];
+        private final byte[] bytes = new byte[2 * 8192];
+        private volatile boolean timedOut;
+
+        private Reader(Process process) {
+            this.process = process;
+            this.out = process.getOutputStream();
+            this.in = new BufferedInputStream(process.getInputStream(), 1 << 16);
+        }
+
+        static Reader start(File program) throws IOException {
+            hook();
+            Process process =
+                    new ProcessBuilder(program.getAbsolutePath(), "extract")
+                            .redirectError(ProcessBuilder.Redirect.DISCARD)
+                            .start();
+            Reader r = new Reader(process);
+            RUNNING.add(r);
+            boolean started = false;
+            try {
+                r.within(
+                        timeoutMillis,
+                        () -> {
+                            r.out.write(Tables.BYTES);
+                            r.out.flush();
+                            byte[] answer = r.in.readNBytes(8);
+                            if (answer.length != 8
+                                    || !Arrays.equals(answer, 0, 4, MAGIC, 0, 4)
+                                    || r.readInt(answer, 4) != VERSION) {
+                                throw new IOException("not a reader of this version: " + program);
+                            }
+                            return null;
+                        });
+                started = true;
+                return r;
+            } finally {
+                if (!started) {
+                    r.stop();
+                }
+            }
+        }
+
+        int read(List<String> scripts, List<Finding> findings) throws IOException {
+            long sent = 0;
+            for (String s : scripts) {
+                sent += 2L * s.length();
+            }
+            long limit = timeoutMillis + MILLIS_PER_MIB * (sent >> 20);
+            return within(
+                    limit,
+                    () -> {
+                        writeInt(scripts.size());
+                        for (String s : scripts) {
+                            write(s);
+                        }
+                        out.flush();
+                        int longLiterals = 0;
+                        for (String s : scripts) {
+                            longLiterals += readInt();
+                            int count = readInt();
+                            if (count < 0 || count > s.length()) {
+                                throw new IOException("unreadable answer");
+                            }
+                            for (int i = 0; i < count; i++) {
+                                int kind = in.read();
+                                if (kind != LINK && kind != NOTE) {
+                                    throw new IOException("unreadable answer");
+                                }
+                                String reference = readText();
+                                String method = readText();
+                                String detail = readText();
+                                findings.add(new Finding(kind == LINK, reference, method, detail));
+                            }
+                        }
+                        return longLiterals;
+                    });
+        }
+
+        private <T> T within(long millis, Io<T> io) throws IOException {
+            ScheduledFuture<?> kill =
+                    WATCHDOG.schedule(
+                            () -> {
+                                timedOut = true;
+                                process.destroyForcibly();
+                            },
+                            millis,
+                            TimeUnit.MILLISECONDS);
+            try {
+                return io.run();
+            } catch (IOException e) {
+                if (timedOut) {
+                    throw new IOException("no answer within " + millis + " ms", e);
+                }
+                throw e;
+            } finally {
+                kill.cancel(false);
+            }
+        }
+
+        /**
+         * Writes a script as its length and its chunks of {@code chars.length} characters: one byte
+         * each when all of a chunk's characters are up to U+00FF, as in most scripts, else two
+         * (UTF-16).
+         */
+        private void write(String s) throws IOException {
+            int n = s.length();
+            writeInt(n);
+            for (int from = 0; from < n; from += chars.length) {
+                int to = Math.min(n, from + chars.length);
+                int length = to - from;
+                s.getChars(from, to, chars, 0);
+                boolean latin1 = true;
+                for (int i = 0; i < length && latin1; i++) {
+                    latin1 = chars[i] <= 0xff;
+                }
+                int b = 0;
+                if (latin1) {
+                    out.write(LATIN_1);
+                    for (int i = 0; i < length; i++) {
+                        bytes[b++] = (byte) chars[i];
+                    }
+                } else {
+                    out.write(UTF_16);
+                    for (int i = 0; i < length; i++) {
+                        char c = chars[i];
+                        bytes[b++] = (byte) c;
+                        bytes[b++] = (byte) (c >>> 8);
+                    }
+                }
+                out.write(bytes, 0, b);
+            }
+        }
+
+        private void writeInt(int v) throws IOException {
+            out.write(v);
+            out.write(v >>> 8);
+            out.write(v >>> 16);
+            out.write(v >>> 24);
+        }
+
+        private int readInt() throws IOException {
+            byte[] b = in.readNBytes(4);
+            if (b.length != 4) {
+                throw new EOFException("the reader of scripts stopped");
+            }
+            return readInt(b, 0);
+        }
+
+        private int readInt(byte[] b, int at) {
+            return (b[at] & 0xff)
+                    | (b[at + 1] & 0xff) << 8
+                    | (b[at + 2] & 0xff) << 16
+                    | (b[at + 3] & 0xff) << 24;
+        }
+
+        private String readText() throws IOException {
+            int n = readInt();
+            if (n < 0 || n > MAX_ANSWER_TEXT) {
+                throw new IOException("unreadable answer");
+            }
+            if (n == 0) {
+                return "";
+            }
+            byte[] b = in.readNBytes(2 * n);
+            if (b.length != 2 * n) {
+                throw new EOFException("the reader of scripts stopped");
+            }
+            char[] text = new char[n];
+            for (int i = 0; i < n; i++) {
+                text[i] = (char) ((b[2 * i] & 0xff) | (b[2 * i + 1] & 0xff) << 8);
+            }
+            return new String(text);
+        }
+
+        void stop() {
+            RUNNING.remove(this);
+            process.destroyForcibly();
+        }
+    }
+
+    /**
+     * This JVM's character classes, as the program reads them: see {@code JavaChars::read} in
+     * {@code rust/js-calls/src/extract.rs}.
+     */
+    static final class Tables {
+        static final byte[] BYTES = build();
+
+        private Tables() {}
+
+        private interface CharTest {
+            boolean test(char c);
+        }
+
+        private static byte[] build() {
+            var out = new ByteArrayOutputStream(64 * 1024);
+            out.writeBytes(MAGIC);
+            writeInt(out, VERSION);
+            out.write(unicodeWord() ? 1 : 0);
+            out.writeBytes(set(c -> Character.isWhitespace(c)));
+            out.writeBytes(set(c -> Character.isJavaIdentifierPart(c)));
+            out.writeBytes(set(c -> Character.isJavaIdentifierStart(c)));
+            out.writeBytes(set(c -> Character.isLetter(c)));
+            out.writeBytes(set(c -> Character.isLetterOrDigit(c)));
+            out.writeBytes(set(c -> Character.getType(c) == Character.NON_SPACING_MARK));
+            List<int[]> ranges = new ArrayList<>();
+            for (int cp = Character.MIN_SUPPLEMENTARY_CODE_POINT;
+                    cp <= Character.MAX_CODE_POINT;
+                    cp++) {
+                if (Character.isLetterOrDigit(cp)) {
+                    int[] last = ranges.isEmpty() ? null : ranges.get(ranges.size() - 1);
+                    if (last != null && last[1] == cp - 1) {
+                        last[1] = cp;
+                    } else {
+                        ranges.add(new int[] {cp, cp});
+                    }
+                }
+            }
+            writeInt(out, ranges.size());
+            for (int[] r : ranges) {
+                writeInt(out, r[0]);
+                writeInt(out, r[1]);
+            }
+            var upper = new ByteArrayOutputStream();
+            int entries = 0;
+            for (int c = 0; c <= Character.MAX_VALUE; c++) {
+                if (Character.isSurrogate((char) c)) {
+                    continue;
+                }
+                String up = String.valueOf((char) c).toUpperCase(Locale.ROOT);
+                if (isUpperAscii(up)) {
+                    writeInt(upper, c);
+                    upper.write(up.length());
+                    for (int i = 0; i < up.length(); i++) {
+                        upper.write(up.charAt(i));
+                    }
+                    entries++;
+                }
+            }
+            writeInt(out, entries);
+            out.writeBytes(upper.toByteArray());
+            return out.toByteArray();
+        }
+
+        /**
+         * Whether {@code \b} counts every letter and digit as a word character (Java 18 and older).
+         */
+        static boolean unicodeWord() {
+            return !Pattern.compile("\\bx").matcher("\u00e9x").find();
+        }
+
+        static boolean isUpperAscii(String s) {
+            if (s.isEmpty() || s.length() > 255) {
+                return false;
+            }
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c < 'A' || c > 'Z') {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static byte[] set(CharTest test) {
+            byte[] set = new byte[0x10000 / 8];
+            for (int c = 0; c <= Character.MAX_VALUE; c++) {
+                if (test.test((char) c)) {
+                    set[c >> 3] |= (byte) (1 << (c & 7));
+                }
+            }
+            return set;
+        }
+
+        private static void writeInt(ByteArrayOutputStream out, int v) {
+            out.write(v);
+            out.write(v >>> 8);
+            out.write(v >>> 16);
+            out.write(v >>> 24);
         }
     }
 }
