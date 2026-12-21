@@ -353,6 +353,13 @@ val pitExcludedMethods =
             (('a'..'m') + ('A'..'Z')).map { "$it*" } + listOf("<init>", "<clinit>", "\$*", "_*"),
     )
 
+// The stand-in for wirezap-js-calls that buildJsCallsFixture builds (see test.gradle.kts).
+val jsCallsFixture =
+    rootProject.file(
+        "rust/target/debug/wirezap-js-calls-fixture" +
+            if (System.getProperty("os.name").startsWith("Windows")) ".exe" else "",
+    )
+
 pitest {
     val area = pitAreas[pitArea] ?: error("Unknown pit.area $pitArea, one of ${pitAreas.keys}")
     pitestVersion.set("1.31.0")
@@ -377,8 +384,14 @@ pitest {
     providers.gradleProperty("pit.threshold").orNull?.let { mutationThreshold.set(it.toInt()) }
     reportDir.set(layout.buildDirectory.dir("reports/pitest/$pitArea"))
     // The tests' own stack size: some check that deep recursion ends in a refusal, not a crash,
-    // and a larger stack would let it finish instead.
-    jvmArgs.set(listOf("-Xmx1g"))
+    // and a larger stack would let it finish instead. The tests of the script analyser's adapter
+    // start the stand-in program that the test task gives them too (rust/js-calls-fixture).
+    jvmArgs.set(listOf("-Xmx1g", "-Dwirezap.test.jsCallsFixture=${jsCallsFixture.absolutePath}"))
+}
+
+tasks.named("pitest") {
+    dependsOn("buildJsCallsFixture")
+    inputs.file(jsCallsFixture)
 }
 
 tasks.register<JavaExec>("run") {
