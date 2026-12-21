@@ -180,9 +180,9 @@ After [checking the file](#check-your-download), install it for your platform.
 
 | Platform | Download | Launch |
 | --- | --- | --- |
-| Windows x64 | Open the `_Windows_x64.msi` installer. | **Start → WireZap** |
+| Windows x64 | Open `WireZap_1.0.0_Windows_x64.msi`. | **Start → WireZap** |
 | Ubuntu or Debian amd64 | Run `sudo apt install ./WireZap_1.0.0_Linux_amd64.deb` in the download folder. | Applications menu or `/opt/wirezap/bin/WireZap` |
-| Other Linux x86-64 | Extract `_Linux_x86_64.tar.gz` and install Java 17 or 21. | Run `./zap.sh` from the extracted directory. |
+| Other Linux x86-64 | Extract `WireZap_1.0.0_Linux_x86_64.tar.gz` and install Java 17 or 21. | Run `./zap.sh` from the extracted directory. |
 
 <!-- /wirezap:instructions -->
 
