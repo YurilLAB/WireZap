@@ -561,18 +561,31 @@ public final class Canonicalizer {
             }
             return h;
         }
-        for (int i = 0; i < h.length(); i++) {
-            char c = h.charAt(i);
-            if (!(Character.isLetterOrDigit(c) || c == '-' || c == '.' || c == '_')) {
-                throw new RejectedUrlException("host");
-            }
+        if (!hostCharacters(h)) {
+            throw new RejectedUrlException("host");
         }
         try {
             h = IDN.toASCII(h, IDN.ALLOW_UNASSIGNED).toLowerCase(Locale.ROOT);
         } catch (IllegalArgumentException e) {
             throw new RejectedUrlException("host");
         }
+        // IDN writes some letters as other characters: U+037A and Arabic presentation forms
+        // as a space. Such a host would be refused when the address is read again.
+        if (!hostCharacters(h)) {
+            throw new RejectedUrlException("host");
+        }
         return h;
+    }
+
+    /** Whether a host holds only letters, digits, '-', '.' and '_'. */
+    private static boolean hostCharacters(String host) {
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (!(Character.isLetterOrDigit(c) || c == '-' || c == '.' || c == '_')) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

@@ -76,6 +76,26 @@ class AdaptiveSpiderFuzzFindingsUnitTest {
     }
 
     @Test
+    void aHostThatIdnWritesWithASpaceIsRejected() throws Exception {
+        // U+FC5F, U+037A and U+FE70 are letters, but IDN writes them with a space: Jazzer's
+        // reference gave the canonical host "xn--s___ ____________-42vwd", which was refused when
+        // the address was read again.
+        CanonicalUrl page = canon.canonicalize("http://site.test/a");
+        for (char letter : new char[] {'\ufc5f', '\u037a', '\ufe70'}) {
+            String reference = "\f\u0010\u0000#//s___" + letter + "____________#";
+            assertThrows(
+                    Canonicalizer.RejectedUrlException.class,
+                    () -> canon.resolve(page, reference),
+                    reference);
+        }
+        // Control: other international hosts are written in IDN and read the same again.
+        CanonicalUrl idn = canon.resolve(page, "\f\u0010\u0000#//b\u00fccher.test#");
+        assertThat(idn.getHost(), is("xn--bcher-kva.test"));
+        fixedPoint(idn);
+        fixedPoint(canon.resolve(page, "//\u0645\u062b\u0627\u0644.test/x"));
+    }
+
+    @Test
     void aRouteIsEscapedSoThatItReadsTheSameAgain() throws Exception {
         CanonicalUrl page = canon.canonicalize("http://site.test/app");
         CanonicalUrl route = canon.resolve(page, "#/orders/a b\u0000");
