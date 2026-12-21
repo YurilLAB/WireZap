@@ -261,8 +261,10 @@ class ExtensionLoaderUnitTest {
                 new org.zaproxy.zap.view.ZapMenuItem("wirezap.test", "Test", null);
         // When
         hookMenu.addWireZapMenuItem(item);
-        // Then
-        assertThat(hookMenu.getWireZapMenus(), contains(item));
+        javax.swing.JMenu help = new javax.swing.JMenu("WireZap Help");
+        hookMenu.addWireZapSubMenu(help);
+        // Then the sub-menu follows the item, in the order added
+        assertThat(hookMenu.getWireZapMenus(), contains(item, help));
         assertThat(new ExtensionHookMenu().getWireZapMenus(), org.hamcrest.Matchers.empty());
     }
 

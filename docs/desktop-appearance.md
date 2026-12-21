@@ -8,6 +8,7 @@ New profiles open in WireZap Light. To change themes, open **Tools > Options > D
 - [Using a smaller window](#using-a-smaller-window)
 - [Reading History](#reading-history)
 - [Quick Start](#quick-start)
+- [Start-up screen](#start-up-screen)
 
 ## Light and dark themes
 
@@ -27,4 +28,10 @@ History shows “No requests in this view” in the middle of the table, below t
 
 ## Quick Start
 
-The **Quick Start** tab comes from ZAP's bundled Quick Start add-on. WireZap shows its own logo where the add-on shows the ZAP by Checkmarx logo, in the colours of the current theme. The logo is not a link. The add-on's text and pictures still describe ZAP.
+The **Quick Start** tab comes from ZAP's bundled Quick Start add-on. WireZap shows its own logo where the add-on shows the ZAP by Checkmarx logo, in the colours of the current theme. The logo is not a link. The welcome reads **Welcome to WireZap**, and **Automated Scan**, **Manual Explore** and **Learn More** have WireZap icons: a purple radar with the green lightning bolt, a teal compass and a green question mark. Text about the program you are running names WireZap. Links to ZAP's website, videos and FAQ, the ZAP Marketplace and the ZAP root CA certificate keep ZAP's name, because that is what they are. **Learn More** points to **Help > WireZap Help** for WireZap's own guides.
+
+WireZap keeps this wording in its own translation file under `wirezap.addon.` followed by the add-on's key, and shows it in place of the add-on's text while the add-on is installed.
+
+## Start-up screen
+
+While WireZap starts, its window shows the version, a progress bar that runs from WireZap purple through teal to green, a tip under **Did you know?** and the start-up log. About half of the tips are WireZap's own, such as where to find the tour and the guides; the rest come from the bundled Tips and Tricks add-on.

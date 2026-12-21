@@ -5,6 +5,7 @@ Open **Help > WireZap Walkthrough...**, or **WireZap > WireZap Walkthrough...**,
 ## Table of contents
 
 - [Take the tour](#take-the-tour)
+- [Find WireZap's guides](#find-wirezaps-guides)
 - [Use the practice window](#use-the-walkthrough)
 - [Find your settings and History](#find-your-settings-and-history)
 - [Open and redact a report](#open-and-redact-a-report)
@@ -17,7 +18,11 @@ Open **Help > WireZap Walkthrough...**, or **WireZap > WireZap Walkthrough...**,
 
 The tour dims the window and highlights one part at a time, with a card beside it that says what the part is for. The highlighted part is the real one: click it, and the card says so when you have done the step. **Show me** does the step for you, such as opening the menu or the tab. **Next** and **Back** move between stops, and the arrow keys do the same while the card has focus. **Close tour** or **Escape** ends it. Starting the walkthrough again while the tour runs returns to the stop you were on.
 
-The stops are the **WireZap** menu, the **Mode** box, **Sites**, **Quick Start**, **Request** and **Response**, **History**, **Alerts**, the **Adaptive Spider** tab, the **Report** menu, **Tools > Options** and the status bar. A stop whose part is not in the window, such as Quick Start after its add-on is removed, is skipped, and the step count leaves it out. If **Show me** cannot do a step, the card says why and the tour carries on. Screen readers read the stop and any outcome as the description of **Next**, which has focus at each stop.
+The stops are the **WireZap** menu, the **Mode** box, **Sites**, **Quick Start**, **Request** and **Response**, **History**, **Alerts**, the **Adaptive Spider** tab, the **Report** menu, **Tools > Options**, the status bar and the **Help** menu. A small pointer on the card's edge points at the highlighted part. A stop whose part is not in the window, such as Quick Start after its add-on is removed, is skipped, and the step count leaves it out. If **Show me** cannot do a step, the card says why and the tour carries on. Screen readers read the stop and any outcome as the description of **Next**, which has focus at each stop.
+
+## Find WireZap's guides
+
+**Help > WireZap Help** (also under the **WireZap** menu) opens WireZap's own guides in your browser: getting started, the Adaptive Spider, reviewing and redacting reports, privacy and telemetry, themes, the scanners, scans in CI pipelines, exit codes and the bundled add-ons. It also links to the project page and to reporting a problem. **Help > ZAP User Guide** and **ZAP Getting Started Guide** cover the parts WireZap shares with ZAP. If no browser opens, WireZap shows the address to open yourself.
 
 ## Use the walkthrough
 

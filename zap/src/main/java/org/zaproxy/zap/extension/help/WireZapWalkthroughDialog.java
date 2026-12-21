@@ -467,6 +467,7 @@ final class WireZapWalkthroughDialog extends JDialog {
         private final Timer refresh = new Timer(REFRESH_MS, event -> tick());
         private int index = -1;
         private Rectangle hole;
+        private Pointer pointer;
         private boolean doneShown;
         private boolean doneAtStart;
         private boolean triedShowMe;
@@ -781,9 +782,94 @@ final class WireZapWalkthroughDialog extends JDialog {
             var bounds = new Rectangle(place(now, size, area, GAP), size);
             if (!bounds.equals(callout.getBounds()) || !Objects.equals(now, hole)) {
                 hole = now;
+                pointer = Pointer.between(now, bounds);
                 callout.setBounds(bounds);
                 callout.revalidate();
                 overlay.repaint();
+            }
+        }
+
+        /** The pointer on the card's edge, or null. */
+        Pointer pointer() {
+            return pointer;
+        }
+
+        /**
+         * The small triangle on the card's edge that points at the highlighted part. {@code shape}
+         * is in the window's coordinates; {@code side} is the card's edge it sits on and {@code at}
+         * how far along that edge its middle is.
+         */
+        record Pointer(java.awt.Polygon shape, int side, int at) {
+
+            static final int SIZE = 9;
+
+            /** Leaves the card's rounded corners clear. */
+            private static final int CORNER = 18;
+
+            static Pointer between(Rectangle hole, Rectangle card) {
+                if (hole == null) {
+                    return null;
+                }
+                int x;
+                int y;
+                if (card.y >= hole.y + hole.height) {
+                    x =
+                            clamp(
+                                    hole.x + hole.width / 2,
+                                    card.x + CORNER,
+                                    card.x + card.width - CORNER);
+                    return new Pointer(
+                            triangle(x - SIZE, card.y + 1, x + SIZE, card.y + 1, x, card.y - SIZE),
+                            SwingUtilities.TOP,
+                            x - card.x);
+                }
+                if (card.y + card.height <= hole.y) {
+                    x =
+                            clamp(
+                                    hole.x + hole.width / 2,
+                                    card.x + CORNER,
+                                    card.x + card.width - CORNER);
+                    int edge = card.y + card.height - 2;
+                    return new Pointer(
+                            triangle(x - SIZE, edge, x + SIZE, edge, x, edge + SIZE + 1),
+                            SwingUtilities.BOTTOM,
+                            x - card.x);
+                }
+                if (card.x >= hole.x + hole.width) {
+                    y =
+                            clamp(
+                                    hole.y + hole.height / 2,
+                                    card.y + CORNER,
+                                    card.y + card.height - CORNER);
+                    return new Pointer(
+                            triangle(card.x + 1, y - SIZE, card.x + 1, y + SIZE, card.x - SIZE, y),
+                            SwingUtilities.LEFT,
+                            y - card.y);
+                }
+                if (card.x + card.width <= hole.x) {
+                    y =
+                            clamp(
+                                    hole.y + hole.height / 2,
+                                    card.y + CORNER,
+                                    card.y + card.height - CORNER);
+                    int edge = card.x + card.width - 2;
+                    return new Pointer(
+                            triangle(edge, y - SIZE, edge, y + SIZE, edge + SIZE + 1, y),
+                            SwingUtilities.RIGHT,
+                            y - card.y);
+                }
+                // The card sits inside the part: nothing to point across.
+                return null;
+            }
+
+            /** The tip, the vertex furthest from the card. */
+            java.awt.Point tip() {
+                return new java.awt.Point(shape.xpoints[2], shape.ypoints[2]);
+            }
+
+            private static java.awt.Polygon triangle(
+                    int x1, int y1, int x2, int y2, int x3, int y3) {
+                return new java.awt.Polygon(new int[] {x1, x2, x3}, new int[] {y1, y2, y3}, 3);
             }
         }
 
@@ -882,6 +968,11 @@ final class WireZapWalkthroughDialog extends JDialog {
                             () -> onScreen(find(root, MainFooterPanel.class, footer -> true)),
                             null,
                             null),
+                    new Stop(
+                            "help",
+                            () -> menuArea(root, "menu.help"),
+                            () -> openMenu(root, "menu.help"),
+                            () -> isMenuOpen(root, "menu.help")),
                     new Stop(
                             "finish",
                             null,
@@ -1065,6 +1156,11 @@ final class WireZapWalkthroughDialog extends JDialog {
             };
         }
 
+        private Color cardColour() {
+            Color background = UIManager.getColor("Panel.background");
+            return background == null ? callout.getBackground() : background;
+        }
+
         /** The look and feel's accent, or WireZap's green where it has none. */
         private static Color accent() {
             for (String key : List.of("Component.accentColor", "ProgressBar.foreground")) {
@@ -1111,6 +1207,25 @@ final class WireZapWalkthroughDialog extends JDialog {
                         g.setStroke(new BasicStroke(3f));
                         g.draw(cut);
                     }
+                    if (pointer != null) {
+                        // Under the card, which covers the base and the outline across it.
+                        var shape = pointer.shape();
+                        g.setColor(cardColour());
+                        g.fill(shape);
+                        g.setColor(accent);
+                        g.setStroke(
+                                new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                        g.drawLine(
+                                shape.xpoints[0],
+                                shape.ypoints[0],
+                                shape.xpoints[2],
+                                shape.ypoints[2]);
+                        g.drawLine(
+                                shape.xpoints[1],
+                                shape.ypoints[1],
+                                shape.xpoints[2],
+                                shape.ypoints[2]);
+                    }
                 } finally {
                     g.dispose();
                 }
@@ -1131,12 +1246,24 @@ final class WireZapWalkthroughDialog extends JDialog {
                     var card =
                             new RoundRectangle2D.Float(
                                     1, 1, getWidth() - 3, getHeight() - 3, 14, 14);
-                    Color background = UIManager.getColor("Panel.background");
-                    g.setColor(background == null ? getBackground() : background);
+                    g.setColor(cardColour());
                     g.fill(card);
                     g.setColor(accent);
                     g.setStroke(new BasicStroke(2f));
                     g.draw(card);
+                    if (pointer != null) {
+                        // Open the outline where the pointer joins the card.
+                        g.setColor(cardColour());
+                        int half = Pointer.SIZE - 2;
+                        int at = pointer.at();
+                        switch (pointer.side()) {
+                            case SwingUtilities.TOP -> g.fillRect(at - half, 0, 2 * half, 4);
+                            case SwingUtilities.BOTTOM -> g.fillRect(
+                                    at - half, getHeight() - 4, 2 * half, 4);
+                            case SwingUtilities.LEFT -> g.fillRect(0, at - half, 4, 2 * half);
+                            default -> g.fillRect(getWidth() - 4, at - half, 4, 2 * half);
+                        }
+                    }
                 } finally {
                     g.dispose();
                 }

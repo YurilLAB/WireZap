@@ -269,4 +269,90 @@ class WalkthroughStepUnitTest {
                         .getString("wirezap.reportreview.title")
                         .equals(steps.get(first - 1).location()));
     }
+
+    @Test
+    void theTourPointerJoinsTheCardToThePartFromWhicheverSideTheCardIsOn() {
+        var part = new java.awt.Rectangle(400, 300, 200, 100);
+        // Card below: pointer on its top edge, tip towards the part, under its middle.
+        var below =
+                WireZapWalkthroughDialog.Tour.Pointer.between(
+                        part, new java.awt.Rectangle(380, 412, 300, 150));
+        assertEquals(javax.swing.SwingUtilities.TOP, below.side());
+        assertEquals(new java.awt.Point(500, 403), below.tip());
+        assertEquals(120, below.at());
+        // Card above, beside on the right and on the left.
+        var above =
+                WireZapWalkthroughDialog.Tour.Pointer.between(
+                        part, new java.awt.Rectangle(380, 138, 300, 150));
+        assertEquals(javax.swing.SwingUtilities.BOTTOM, above.side());
+        assertTrue(above.tip().y > 288 && above.tip().y < 300, above.tip().toString());
+        var right =
+                WireZapWalkthroughDialog.Tour.Pointer.between(
+                        part, new java.awt.Rectangle(612, 280, 300, 150));
+        assertEquals(javax.swing.SwingUtilities.LEFT, right.side());
+        assertTrue(right.tip().x < 612 && right.tip().x > 600, right.tip().toString());
+        var left =
+                WireZapWalkthroughDialog.Tour.Pointer.between(
+                        part, new java.awt.Rectangle(88, 280, 300, 150));
+        assertEquals(javax.swing.SwingUtilities.RIGHT, left.side());
+        assertTrue(left.tip().x > 388 && left.tip().x < 400, left.tip().toString());
+        // Kept clear of the card's rounded corners when the part's middle is beyond them.
+        var far =
+                WireZapWalkthroughDialog.Tour.Pointer.between(
+                        new java.awt.Rectangle(0, 0, 40, 40),
+                        new java.awt.Rectangle(300, 52, 300, 150));
+        assertEquals(318, far.tip().x);
+        // Nothing to point at, or the card inside the part.
+        assertEquals(
+                null,
+                WireZapWalkthroughDialog.Tour.Pointer.between(
+                        null, new java.awt.Rectangle(0, 0, 10, 10)));
+        assertEquals(
+                null,
+                WireZapWalkthroughDialog.Tour.Pointer.between(
+                        new java.awt.Rectangle(0, 0, 900, 700),
+                        new java.awt.Rectangle(500, 400, 300, 150)));
+    }
+
+    @Test
+    void wireZapHelpListsEachGuideThenTheProjectAndOpensWhatWasChosen() throws Exception {
+        var opened = new java.util.ArrayList<String>();
+        var menu = ExtensionHelp.wireZapHelpMenu(opened::add);
+        assertEquals("WireZap Help", menu.getText());
+        var guides = ExtensionHelp.WireZapGuide.values();
+        assertEquals(guides.length + 3, menu.getMenuComponentCount());
+        for (int i = 0; i < guides.length; i++) {
+            var item = (javax.swing.JMenuItem) menu.getMenuComponent(i);
+            assertEquals(Constant.messages.getString(guides[i].key()), item.getText());
+            assertTrue(item.getToolTipText().contains(guides[i].url()), item.getToolTipText());
+            item.doClick(0);
+        }
+        assertEquals(
+                "Getting Started with WireZap",
+                ((javax.swing.JMenuItem) menu.getMenuComponent(0)).getText());
+        ((javax.swing.JMenuItem) menu.getMenuComponent(guides.length + 2)).doClick(0);
+        assertEquals(guides.length + 1, opened.size());
+        assertEquals(ExtensionHelp.WireZapGuide.SPIDER.url(), opened.get(1));
+        assertEquals("https://github.com/YurilLAB/WireZap/issues/new", opened.get(guides.length));
+        // Every guide, and every section a link names, is in the repository's docs.
+        for (var guide : guides) {
+            String[] page = guide.page().split("#", 2);
+            var file = java.nio.file.Path.of("..", "docs", page[0]);
+            assertTrue(java.nio.file.Files.isRegularFile(file), file.toString());
+            if (page.length > 1) {
+                boolean found = false;
+                for (String line : java.nio.file.Files.readAllLines(file)) {
+                    if (line.startsWith("#")) {
+                        String anchor =
+                                line.replaceFirst("^#+\\s*", "")
+                                        .toLowerCase(Locale.ROOT)
+                                        .replaceAll("[^a-z0-9 -]", "")
+                                        .replace(' ', '-');
+                        found |= anchor.equals(page[1]);
+                    }
+                }
+                assertTrue(found, guide.page());
+            }
+        }
+    }
 }

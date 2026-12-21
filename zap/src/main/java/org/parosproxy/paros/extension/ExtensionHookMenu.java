@@ -562,6 +562,18 @@ public class ExtensionHookMenu {
         wireZapMenuList.add(menuItem);
     }
 
+    /**
+     * Adds a sub-menu to the WireZap menu, after the items the extension added before it.
+     *
+     * @param menu the sub-menu
+     */
+    public void addWireZapSubMenu(JMenu menu) {
+        if (wireZapMenuList == null) {
+            wireZapMenuList = createList();
+        }
+        wireZapMenuList.add(menu);
+    }
+
     public JMenuItem getMenuSeparator() {
         return MENU_SEPARATOR;
     }

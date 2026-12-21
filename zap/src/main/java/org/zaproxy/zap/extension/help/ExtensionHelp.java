@@ -133,6 +133,84 @@ public class ExtensionHelp extends ExtensionAdaptor {
 
     private static final Logger LOGGER = LogManager.getLogger(ExtensionHelp.class);
 
+    /** WireZap's project, where its guides are published with the source. */
+    static final String WIREZAP_PROJECT = "https://github.com/YurilLAB/WireZap";
+
+    static final String WIREZAP_GUIDES = WIREZAP_PROJECT + "/blob/main/docs/";
+
+    /** WireZap's own guides, in the order Help > WireZap Help lists them. */
+    enum WireZapGuide {
+        START("start", "desktop-walkthrough.md"),
+        SPIDER("spider", "adaptive-spider.md"),
+        REDACT("redact", "assessment-evidence.md#review-a-report-and-redact-text"),
+        PRIVACY("privacy", "desktop-privacy.md"),
+        APPEARANCE("appearance", "desktop-appearance.md"),
+        SCANNERS("scanners", "scanners.md"),
+        AUTOMATION("automation", "continuous-testing.md"),
+        EXIT_CODES("exitcodes", "error-codes.md"),
+        ADD_ONS("addons", "default-addons.md");
+
+        private final String key;
+        private final String page;
+
+        WireZapGuide(String id, String page) {
+            this.key = "wirezap.help.topic." + id;
+            this.page = page;
+        }
+
+        String key() {
+            return key;
+        }
+
+        /** The guide's file in the repository's docs folder, with any section. */
+        String page() {
+            return page;
+        }
+
+        String url() {
+            return WIREZAP_GUIDES + page;
+        }
+    }
+
+    /**
+     * Help > WireZap Help: each of WireZap's guides, the project page and a way to report a
+     * problem, opened with {@code open}.
+     */
+    static javax.swing.JMenu wireZapHelpMenu(java.util.function.Consumer<String> open) {
+        var menu = new javax.swing.JMenu(Constant.messages.getString("wirezap.help.menu"));
+        menu.setName("wirezap.help.menu");
+        for (WireZapGuide guide : WireZapGuide.values()) {
+            menu.add(guideItem(guide.key(), guide.url(), open));
+        }
+        menu.addSeparator();
+        menu.add(guideItem("wirezap.help.project", WIREZAP_PROJECT, open));
+        menu.add(guideItem("wirezap.help.issue", WIREZAP_PROJECT + "/issues/new", open));
+        return menu;
+    }
+
+    private static ZapMenuItem guideItem(
+            String key, String url, java.util.function.Consumer<String> open) {
+        var item = new ZapMenuItem(key, Constant.messages.getString(key), null);
+        item.setToolTipText(Constant.messages.getString("wirezap.help.tooltip", url));
+        item.addActionListener(event -> open.accept(url));
+        return item;
+    }
+
+    /** Opens a guide in the browser, or says where it is when no browser opens. */
+    private void openGuide(String url) {
+        boolean opened;
+        try {
+            opened = org.zaproxy.zap.utils.DesktopUtils.openUrlInBrowser(url);
+        } catch (RuntimeException e) {
+            LOGGER.warn("Could not open {} in a browser: {}", url, e.getMessage());
+            opened = false;
+        }
+        if (!opened && getView() != null) {
+            getView()
+                    .showWarningDialog(Constant.messages.getString("wirezap.help.openFailed", url));
+        }
+    }
+
     public ExtensionHelp() {
         super(NAME);
         this.setOrder(
@@ -164,6 +242,7 @@ public class ExtensionHelp extends ExtensionAdaptor {
             walkthrough.addActionListener(
                     event -> WireZapWalkthroughDialog.Tour.start(getView().getMainFrame()));
             extensionHook.getHookMenu().addHelpMenuItem(walkthrough);
+            extensionHook.getHookMenu().addHelpSubMenu(wireZapHelpMenu(this::openGuide));
             var wireZapWalkthrough =
                     new ZapMenuItem(
                             "wirezap.menu.walkthrough",
@@ -172,6 +251,7 @@ public class ExtensionHelp extends ExtensionAdaptor {
             wireZapWalkthrough.addActionListener(
                     event -> WireZapWalkthroughDialog.Tour.start(getView().getMainFrame()));
             extensionHook.getHookMenu().addWireZapMenuItem(wireZapWalkthrough);
+            extensionHook.getHookMenu().addWireZapSubMenu(wireZapHelpMenu(this::openGuide));
 
             extensionHook.getHookView().addMainToolBarComponent(new JToolBar.Separator());
             extensionHook.getHookView().addMainToolBarComponent(this.getHelpButton());

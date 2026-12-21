@@ -443,6 +443,9 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
                     report.add(new JMenuItem("Review and Redact Report..."));
                     bar.add(report);
                     bar.add(new JMenu(Constant.messages.getString("menu.tools")));
+                    var help = new JMenu(Constant.messages.getString("menu.help"));
+                    help.add(new JMenuItem("WireZap Walkthrough..."));
+                    bar.add(help);
                     window.setJMenuBar(bar);
 
                     var mode = new JComboBox<>(new String[] {"Standard Mode"});
@@ -583,7 +586,7 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
             visited.add(id);
             var progress = inTour(javax.swing.JLabel.class, "progress");
             assertEquals(
-                    (visited.size()) + " of 11", executeInEdt(progress::getText), "progress " + id);
+                    (visited.size()) + " of 12", executeInEdt(progress::getText), "progress " + id);
             assertEquals(
                     Constant.messages.getString("wirezap.tour." + id + ".text"),
                     executeInEdt(() -> inTour(JTextArea.class, "text").getText()));
@@ -628,6 +631,7 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
                         "adaptive",
                         "report",
                         "options",
+                        "help",
                         "finish"),
                 visited);
         assertFalse(executeInEdt(tour::isOpen));
@@ -659,6 +663,7 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
     @Test
     void eachStopHighlightsItsOwnPart() {
         startTour();
+        assertNull(executeInEdt(tour::pointer), "nothing to point at on the welcome");
         goTo("mode");
         var mode =
                 executeInEdt(
@@ -671,6 +676,15 @@ class WireZapWalkthroughDialogGuiTest extends AbstractGuiTest {
         assertEquals(
                 highlight(statusTabs, executeInEdt(() -> statusTabs.getBoundsAt(1))),
                 executeInEdt(tour::hole));
+        // The card sits below History's tab title, and its pointer reaches up to it.
+        var pointer = executeInEdt(tour::pointer);
+        var card = executeInEdt(() -> tour.callout().getBounds());
+        var hole = executeInEdt(tour::hole);
+        assertEquals(SwingUtilities.TOP, pointer.side());
+        assertTrue(
+                pointer.tip().y < card.y && pointer.tip().y >= hole.y + hole.height,
+                pointer.tip() + " " + card + " " + hole);
+        assertTrue(pointer.tip().x >= hole.x && pointer.tip().x <= hole.x + hole.width);
         goTo("report");
         var report = executeInEdt(() -> window.getJMenuBar().getMenu(1));
         assertEquals(highlight(report, null), executeInEdt(tour::hole));

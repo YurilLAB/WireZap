@@ -57,6 +57,13 @@ public class I18N {
     private ResourceBundle fallbackStdMessages;
 
     private Locale locale = null;
+
+    /**
+     * The prefix of a core key that replaces an add-on's text: {@code wirezap.addon.<key>} is shown
+     * in place of the add-on's {@code <key>}, while the add-on is installed.
+     */
+    static final String ADD_ON_WORDING = "wirezap.addon.";
+
     private Map<String, ResourceBundle> addonMessages = new HashMap<>();
 
     /**
@@ -176,6 +183,11 @@ public class I18N {
             String prefix = key.substring(0, key.indexOf("."));
             ResourceBundle bundle = this.addonMessages.get(prefix);
             if (bundle != null && bundle.containsKey(key)) {
+                // WireZap's own wording for a bundled add-on's text, where the core file has it.
+                String own = ADD_ON_WORDING + key;
+                if (stdMessages.containsKey(own)) {
+                    return stdMessages.getString(own);
+                }
                 return bundle.getString(key);
             }
         }

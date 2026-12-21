@@ -68,7 +68,7 @@ class WireZapLogoIconUnitTest {
     void shouldReplaceOnlyTheQuickStartLogoWhenAnAddOnLoadsIt() {
         // Given
         var upstream = icon(ADD_ON + WireZapLogoIcon.QUICK_START_LOGO);
-        var other = icon(ADD_ON + "/org/zaproxy/zap/extension/quickstart/resources/zap64x64.png");
+        var other = icon(ADD_ON + "/org/zaproxy/zap/extension/quickstart/resources/blank.png");
         // When
         var replaced = DisplayUtils.getScaledIcon(upstream);
         var kept = DisplayUtils.getScaledIcon(other);
@@ -76,6 +76,109 @@ class WireZapLogoIconUnitTest {
         assertInstanceOf(WireZapLogoIcon.class, replaced);
         assertNotSame(upstream, replaced);
         assertSame(other, kept);
+    }
+
+    @Test
+    void quickStartButtonsShouldGetWireZapIconsAtTheirOwnSize() {
+        for (var button : WireZapLogoIcon.StartButton.values()) {
+            // Given
+            var upstream =
+                    new ImageIcon(
+                            new BufferedImage(64, 64, BufferedImage.TYPE_INT_ARGB),
+                            ADD_ON + button.resource());
+            // When
+            var replaced = DisplayUtils.getScaledIcon(upstream);
+            // Then
+            assertNotSame(upstream, replaced, button.name());
+            assertEquals(upstream.getDescription(), replaced.getDescription());
+            assertEquals(64, replaced.getIconWidth(), button.name());
+            assertEquals(64, replaced.getIconHeight(), button.name());
+            var variants = ((MultiResolutionImage) replaced.getImage()).getResolutionVariants();
+            assertEquals(2, variants.size(), button.name());
+            for (var variant : variants) {
+                var image = (BufferedImage) variant;
+                // A round badge: opaque in the middle, clear in the corners.
+                assertEquals(
+                        255, image.getRGB(image.getWidth() / 2, image.getHeight() * 3 / 4) >>> 24);
+                assertEquals(0, image.getRGB(0, image.getHeight() - 1) >>> 24, button.name());
+                var colours = colours(image);
+                switch (button) {
+                    case SCAN -> {
+                        assertTrue(colours.purple > 0, "purple disc");
+                        assertTrue(colours.green > 0, "green bolt");
+                    }
+                    case EXPLORE -> {
+                        assertTrue(colours.teal > 0, "teal disc");
+                        assertTrue(colours.green > 0, "green needle");
+                    }
+                    case LEARN -> {
+                        assertTrue(colours.green > 0, "green disc");
+                        assertTrue(colours.white > 0, "white question mark");
+                    }
+                }
+            }
+        }
+        // Another add-on's image of the same name is left alone.
+        var elsewhere =
+                new ImageIcon(
+                        new BufferedImage(64, 64, BufferedImage.TYPE_INT_ARGB),
+                        "/org/example/resources/help.png");
+        assertSame(elsewhere, DisplayUtils.getScaledIcon(elsewhere));
+    }
+
+    @Test
+    void quickStartTextShouldNameWireZapWhileTheAddOnKeepsItsOwnKeys() {
+        // Given the add-on's own text
+        var addOn =
+                new java.util.ListResourceBundle() {
+                    @Override
+                    protected Object[][] getContents() {
+                        return new Object[][] {
+                            {"quickstart.top.panel.title", "Welcome to ZAP"},
+                            {"quickstart.link.website", "ZAP Website"},
+                        };
+                    }
+                };
+        Constant.messages.addMessageBundle("quickstart", addOn);
+        // Then WireZap's wording wins where the core file has it, and only there
+        assertEquals(
+                "Welcome to WireZap", Constant.messages.getString("quickstart.top.panel.title"));
+        assertEquals("ZAP Website", Constant.messages.getString("quickstart.link.website"));
+        assertTrue(Constant.messages.containsKey("quickstart.top.panel.title"));
+        // And without the add-on its keys are not there
+        Constant.messages.removeMessageBundle("quickstart");
+        assertFalse(Constant.messages.containsKey("quickstart.top.panel.title"));
+        assertFalse(Constant.messages.containsKey("quickstart.panel.title"));
+    }
+
+    private record Colours(int purple, int teal, int green, int white) {}
+
+    private static Colours colours(BufferedImage image) {
+        int purple = 0;
+        int teal = 0;
+        int green = 0;
+        int white = 0;
+        for (int x = 0; x < image.getWidth(); x++) {
+            for (int y = 0; y < image.getHeight(); y++) {
+                int argb = image.getRGB(x, y);
+                if ((argb >>> 24) < 250) {
+                    continue;
+                }
+                int r = (argb >> 16) & 0xff;
+                int g = (argb >> 8) & 0xff;
+                int b = argb & 0xff;
+                if (r > 240 && g > 240 && b > 240) {
+                    white++;
+                } else if (b > 100 && r > 50 && g < 40) {
+                    purple++;
+                } else if (g > 70 && b > 60 && r < 60 && Math.abs(g - b) < 50) {
+                    teal++;
+                } else if (g > 120 && r < 190 && b < 60) {
+                    green++;
+                }
+            }
+        }
+        return new Colours(purple, teal, green, white);
     }
 
     @Test
@@ -109,6 +212,16 @@ class WireZapLogoIconUnitTest {
             assertWireZapColours(
                     image.getSubimage(width / 6, height / 2, width * 2 / 3, height / 4));
         }
+    }
+
+    @Test
+    void splashTipsIncludeWireZapsOwn() {
+        var tips = SplashScreen.wireZapTips();
+        assertEquals(6, tips.size(), tips.toString());
+        assertTrue(
+                tips.stream().anyMatch(tip -> tip.contains("WireZap Walkthrough")),
+                tips.toString());
+        assertTrue(tips.stream().allMatch(tip -> !tip.isBlank() && !tip.contains("wirezap.tip")));
     }
 
     @Test

@@ -21,12 +21,17 @@ package org.zaproxy.zap.view;
 
 import java.awt.Color;
 import java.awt.EventQueue;
+import java.awt.Font;
+import java.awt.GradientPaint;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Image;
 import java.awt.Insets;
+import java.awt.LinearGradientPaint;
+import java.awt.RenderingHints;
+import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BaseMultiResolutionImage;
 import java.awt.image.BufferedImage;
 import java.lang.reflect.InvocationTargetException;
@@ -69,6 +74,26 @@ public class SplashScreen extends JFrame {
 
     private static final String TIPS_PREFIX = "tips";
     private static final String TIPS_TIP_PREFIX = TIPS_PREFIX + ".tip.";
+    private static final String WIREZAP_TIP_PREFIX = "wirezap.tip.";
+
+    // The wordmark's teal, light and dark, as on the Quick Start logo.
+    private static final Color WORDMARK_LIGHT = new Color(0x175953);
+    private static final Color WORDMARK_DARK = new Color(0x8DDFD0);
+    private static final Color ACCENT_LIGHT = new Color(0x6A00B8);
+    private static final Color ACCENT_DARK = new Color(0xC79BFF);
+    private static final Color MUTED_LIGHT = new Color(0x4A6572);
+    private static final Color MUTED_DARK = new Color(0xA8B8C2);
+    private static final Color EDGE_LIGHT = new Color(0xC9D8E4);
+    private static final Color EDGE_DARK = new Color(0x4A4F55);
+    private static final Color BACKGROUND_TOP = new Color(0xF7FBFF);
+    private static final Color BACKGROUND_BOTTOM = new Color(0xE6F0F7);
+    private static final Color LOG_BACKGROUND = new Color(0xF9FCFE);
+    private static final Color TRACK_LIGHT = new Color(0xD5E1EA);
+    private static final Color TRACK_DARK = new Color(0x5A5F66);
+    // From the WireZap icon's W to its lightning Z.
+    private static final Color PROGRESS_START = new Color(0x9300F7);
+    private static final Color PROGRESS_MIDDLE = new Color(0x1FA58F);
+    private static final Color PROGRESS_END = new Color(0x48E400);
 
     private static final Logger LOGGER = LogManager.getLogger(SplashScreen.class);
 
@@ -105,14 +130,38 @@ public class SplashScreen extends JFrame {
         setTitle(name);
         setIconImages(DisplayUtils.getZapIconImages());
 
-        JPanel panel = new JPanel(new GridBagLayout());
-        panel.setPreferredSize(DisplayUtils.getScaledDimension(430, 430));
-        if (!DisplayUtils.isDarkLookAndFeel()) {
-            panel.setBackground(Color.decode("#F4FAFF"));
-        }
+        boolean dark = DisplayUtils.isDarkLookAndFeel();
+        JPanel panel =
+                new JPanel(new GridBagLayout()) {
+                    private static final long serialVersionUID = 1L;
 
-        Border margin = BorderFactory.createEtchedBorder(javax.swing.border.EtchedBorder.RAISED);
-        Border padding = BorderFactory.createEmptyBorder(4, 4, 4, 4);
+                    @Override
+                    protected void paintComponent(Graphics g) {
+                        if (DisplayUtils.isDarkLookAndFeel()) {
+                            super.paintComponent(g);
+                            return;
+                        }
+                        // A soft wash from the top, in the laptop artwork's pale blue.
+                        Graphics2D g2 = (Graphics2D) g.create();
+                        try {
+                            g2.setPaint(
+                                    new GradientPaint(
+                                            0,
+                                            0,
+                                            BACKGROUND_TOP,
+                                            0,
+                                            getHeight(),
+                                            BACKGROUND_BOTTOM));
+                            g2.fillRect(0, 0, getWidth(), getHeight());
+                        } finally {
+                            g2.dispose();
+                        }
+                    }
+                };
+        panel.setPreferredSize(DisplayUtils.getScaledDimension(430, 430));
+
+        Border margin = BorderFactory.createMatteBorder(1, 1, 1, 1, edge(dark));
+        Border padding = BorderFactory.createEmptyBorder(4, 8, 8, 8);
         panel.setBorder(BorderFactory.createCompoundBorder(margin, padding));
 
         JLabel lblVersion = new JLabel();
@@ -122,17 +171,22 @@ public class SplashScreen extends JFrame {
         lblProgramName.setText(name);
         lblProgramName.setFont(
                 FontUtils.getFont(FontUtils.getQuicksandBoldFont(), FontUtils.Size.much_larger));
+        lblProgramName.setForeground(dark ? WORDMARK_DARK : WORDMARK_LIGHT);
         lblProgramName.setVisible(true);
         lblProgramName.setName("lblProgramName");
 
         lblProgramSubHead.setText(Constant.messages.getString("wirezap.desktop.basedon"));
         lblProgramSubHead.setFont(
                 FontUtils.getFont(FontUtils.getQuicksandBoldFont(), FontUtils.Size.larger));
+        lblProgramSubHead.setForeground(muted(dark));
         lblProgramSubHead.setName("lblProgramSubHead");
 
-        lblVersion.setText(Constant.getProductVersion());
+        lblVersion.setText(
+                Constant.messages.getString(
+                        "wirezap.splash.version", Constant.getProductVersion()));
         lblVersion.setFont(
-                FontUtils.getFont(FontUtils.getQuicksandBoldFont(), FontUtils.Size.larger));
+                FontUtils.getFont(FontUtils.getQuicksandBoldFont(), FontUtils.Size.standard));
+        lblVersion.setForeground(muted(dark));
         lblVersion.setName("lblVersion");
 
         // ProgramName is at the beginning of the panel (0,0)
@@ -157,7 +211,7 @@ public class SplashScreen extends JFrame {
                         1.0,
                         0.0,
                         GridBagConstraints.HORIZONTAL,
-                        DisplayUtils.getScaledInsets(20, 30, 64, 0)));
+                        DisplayUtils.getScaledInsets(20, 30, 64, 4)));
 
         panel.add(
                 new JLabel(createSplashScreenImage()),
@@ -165,7 +219,16 @@ public class SplashScreen extends JFrame {
 
         // Panels should be with different heights for a good view
         panel.add(getTipsJScrollPane(), LayoutHelper.getGBC(0, 4, 2, 1.0, 1.0));
-        panel.add(getLogJScrollPane(), LayoutHelper.getGBC(0, 5, 2, 1.0, 0.5));
+        panel.add(
+                getLogJScrollPane(),
+                LayoutHelper.getGBC(
+                        0,
+                        5,
+                        2,
+                        1.0,
+                        0.5,
+                        GridBagConstraints.BOTH,
+                        DisplayUtils.getScaledInsets(6, 0, 0, 0)));
 
         setContentPane(panel);
         this.pack();
@@ -254,13 +317,15 @@ public class SplashScreen extends JFrame {
     private JProgressBar getLoadingJProgressBar() {
         if (loadProgressBar == null) {
             loadProgressBar = new JProgressBar();
-            loadProgressBar.setPreferredSize(DisplayUtils.getScaledDimension(100, 12));
+            loadProgressBar.setPreferredSize(DisplayUtils.getScaledDimension(100, 8));
             loadProgressBar.setMinimum(0);
             loadProgressBar.setMaximum(100);
             loadProgressBar.setValue(50);
-            loadProgressBar.setBorder(BorderFactory.createLineBorder(Color.black));
+            loadProgressBar.setBorder(BorderFactory.createEmptyBorder());
+            loadProgressBar.setOpaque(false);
             loadProgressBar.setUI(new CustomProgressBarUI());
-            loadProgressBar.setForeground(Color.decode("#4389FF"));
+            loadProgressBar.setForeground(PROGRESS_START);
+            loadProgressBar.setName("wirezap.splash.progress");
             setLoadingCompletion(0.0D);
         }
 
@@ -271,6 +336,7 @@ public class SplashScreen extends JFrame {
         if (logScrollPane == null) {
             logScrollPane = new JScrollPane();
             logScrollPane.setViewportView(getLogPanel());
+            logScrollPane.setBorder(card(DisplayUtils.isDarkLookAndFeel()));
         }
 
         return logScrollPane;
@@ -280,6 +346,18 @@ public class SplashScreen extends JFrame {
         if (tipsScrollPane == null) {
             tipsScrollPane = new JScrollPane();
             tipsScrollPane.setViewportView(getTipsPanel());
+            boolean dark = DisplayUtils.isDarkLookAndFeel();
+            tipsScrollPane.setBorder(card(dark));
+            // A heading that stays put above the tip, whatever its length.
+            var heading =
+                    new JLabel(Constant.messages.getString("start.splash.tips.title").strip());
+            heading.setName("wirezap.splash.tips.heading");
+            heading.setFont(heading.getFont().deriveFont(Font.BOLD));
+            heading.setForeground(dark ? ACCENT_DARK : ACCENT_LIGHT);
+            heading.setBorder(BorderFactory.createEmptyBorder(8, 10, 2, 10));
+            heading.setOpaque(true);
+            heading.setBackground(getTipsPanel().getBackground());
+            tipsScrollPane.setColumnHeaderView(heading);
         }
 
         return tipsScrollPane;
@@ -291,6 +369,12 @@ public class SplashScreen extends JFrame {
             logPanel.setEditable(false);
             logPanel.setLineWrap(true);
             logPanel.setName("");
+            logPanel.setFont(FontUtils.getFont(FontUtils.Size.smaller));
+            logPanel.setForeground(muted(DisplayUtils.isDarkLookAndFeel()));
+            logPanel.setMargin(new Insets(6, 10, 6, 10));
+            if (!DisplayUtils.isDarkLookAndFeel()) {
+                logPanel.setBackground(LOG_BACKGROUND);
+            }
 
             logPanel.append(Constant.messages.getString("start.splash.start"));
         }
@@ -305,6 +389,20 @@ public class SplashScreen extends JFrame {
             tipsPanel.setLineWrap(true);
             tipsPanel.setWrapStyleWord(true);
             tipsPanel.setName("");
+            tipsPanel.setMargin(new Insets(2, 10, 8, 10));
+            // Read-only text: keep it focusable for screen readers, without a blinking cursor.
+            tipsPanel.setCaret(
+                    new javax.swing.text.DefaultCaret() {
+                        private static final long serialVersionUID = 1L;
+
+                        @Override
+                        public void paint(Graphics g) {
+                            // No cursor.
+                        }
+                    });
+            if (!DisplayUtils.isDarkLookAndFeel()) {
+                tipsPanel.setBackground(Color.WHITE);
+            }
 
             tipsPanel.append(Constant.messages.getString("start.splash.tips.loading"));
 
@@ -319,15 +417,16 @@ public class SplashScreen extends JFrame {
             return;
         }
 
-        if (this.getTipsAndTricks().isEmpty()) {
+        if (this.getTipsAndTricks().isEmpty() && wireZapTips().isEmpty()) {
             // No tips :(
             this.getTipsPanel().setText(Constant.messages.getString("start.splash.tips.none"));
             this.tipsLoaded = true;
             return;
         }
 
-        this.getTipsPanel().setText(Constant.messages.getString("start.splash.tips.title"));
-        this.getTipsPanel().append(this.getRandomTip());
+        // The heading above the tip says what it is.
+        this.getTipsPanel().setText(this.getRandomTip());
+        this.getTipsPanel().setCaretPosition(0);
         this.tipsLoaded = true;
     }
 
@@ -423,8 +522,39 @@ public class SplashScreen extends JFrame {
         return this.tipsAndTricks;
     }
 
+    /** Half the time, one of WireZap's own tips (wirezap.tip.*) rather than one of the add-on's. */
     private String getRandomTip() {
-        return this.getTipsAndTricks().get(random.nextInt(this.getTipsAndTricks().size()));
+        List<String> ours = wireZapTips();
+        List<String> all = this.getTipsAndTricks();
+        if (!ours.isEmpty() && (all.isEmpty() || random.nextBoolean())) {
+            return ours.get(random.nextInt(ours.size()));
+        }
+        return all.get(random.nextInt(all.size()));
+    }
+
+    /** WireZap's own tips, from the core messages. */
+    static List<String> wireZapTips() {
+        List<String> tips = new ArrayList<>();
+        ResourceBundle core = Constant.messages.getCoreResourceBundle();
+        for (String key : core.keySet()) {
+            if (key.startsWith(WIREZAP_TIP_PREFIX)) {
+                tips.add(core.getString(key));
+            }
+        }
+        java.util.Collections.sort(tips);
+        return tips;
+    }
+
+    private static Border card(boolean dark) {
+        return BorderFactory.createLineBorder(edge(dark));
+    }
+
+    private static Color edge(boolean dark) {
+        return dark ? EDGE_DARK : EDGE_LIGHT;
+    }
+
+    private static Color muted(boolean dark) {
+        return dark ? MUTED_DARK : MUTED_LIGHT;
     }
 
     public class CustomProgressBarUI extends BasicProgressBarUI {
@@ -449,8 +579,40 @@ public class SplashScreen extends JFrame {
             int amountFull = getAmountFull(b, barRectWidth, barRectHeight);
 
             if (progressBar.getOrientation() == JProgressBar.HORIZONTAL) {
-                g.setColor(progressBar.getForeground());
-                g.fillRect(b.left, b.top, amountFull, barRectHeight);
+                // A rounded track, filled from WireZap purple towards the bolt's green.
+                Graphics2D g2 = (Graphics2D) g.create();
+                try {
+                    g2.setRenderingHint(
+                            RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                    float arc = barRectHeight;
+                    g2.setColor(DisplayUtils.isDarkLookAndFeel() ? TRACK_DARK : TRACK_LIGHT);
+                    g2.fill(
+                            new RoundRectangle2D.Float(
+                                    b.left, b.top, barRectWidth, barRectHeight, arc, arc));
+                    if (amountFull > 0) {
+                        // Through teal, so the middle stays bright rather than turning grey.
+                        g2.setPaint(
+                                new LinearGradientPaint(
+                                        b.left,
+                                        0,
+                                        b.left + Math.max(1, barRectWidth),
+                                        0,
+                                        new float[] {0f, 0.55f, 1f},
+                                        new Color[] {
+                                            PROGRESS_START, PROGRESS_MIDDLE, PROGRESS_END
+                                        }));
+                        g2.fill(
+                                new RoundRectangle2D.Float(
+                                        b.left,
+                                        b.top,
+                                        Math.max(amountFull, barRectHeight),
+                                        barRectHeight,
+                                        arc,
+                                        arc));
+                    }
+                } finally {
+                    g2.dispose();
+                }
 
             } else { // VERTICAL
 
