@@ -181,7 +181,8 @@ class ReviewHistoryEdgeTest(unittest.TestCase):
         published = self.folder / f"{self.finding}.1.json"
         self.assertTrue(os.path.samestat(leftovers[0].stat(), published.stat()))
         retry = self.run_edit(self.edit)
-        self.assertEqual((retry.returncode, retry.stdout), (0, b"Recorded revision 1.\n"), retry.stderr)
+        expected = f"Recorded revision 1.{os.linesep}".encode("ascii")
+        self.assertEqual((retry.returncode, retry.stdout), (0, expected), retry.stderr)
         self.assertEqual(self.run_edit({**self.edit, "decision": "dismissed"}).returncode, 2)
         self.assertEqual(self.run_edit({**self.edit, "expected_revision": 1}).returncode, 0)
         self.assert_history([1, 2])

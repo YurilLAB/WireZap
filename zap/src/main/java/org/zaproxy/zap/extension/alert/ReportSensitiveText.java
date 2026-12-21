@@ -74,23 +74,24 @@ final class ReportSensitiveText {
     private static final String NAME_START =
             "(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z]))|" + AFTER_ESCAPE + ")";
 
-    // Each pattern starts with a literal keyword, so a search runs in linear time.
+    // Check the first letter before testing the word boundary at every offset in the report.
     private static final Pattern HEADER =
             Pattern.compile(
-                    "(?i)(?:(?<![\\w-])|"
+                    "(?i)(?=[pasc])(?:(?<![\\w-])|"
                             + AFTER_ESCAPE
                             + ")(proxy-authorization|authorization|set-cookie|cookie)"
                             + ASSIGN);
     private static final Pattern CREDENTIAL =
-            Pattern.compile("(?i)(?:\\b|" + AFTER_ESCAPE + ")(?:bearer|basic)[ \\t]{1,4}+");
+            Pattern.compile("(?i)(?=b)(?:\\b|" + AFTER_ESCAPE + ")(?:bearer|basic)[ \\t]{1,4}+");
     private static final Pattern SECRET =
             Pattern.compile(
-                    "(?i)"
+                    "(?i)(?=[acdijprst])"
                             + NAME_START
                             + "(?:password|passwd|pwd|passphrase|secret|client[_-]?secret"
                             + "|secret[_-]?key(?:[_-]?base)?"
-                            + "|api[_-]?key|apikey|access[_-]?key|access[_-]?token|refresh[_-]?token"
-                            + "|auth[_-]?token|id[_-]?token|token|session[_-]?id|sessionid"
+                            + "|api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token"
+                            + "|auth[_-]?token|id[_-]?token|token|session[_-]?id"
+                            + "|code[_-]?verifier|client[_-]?assertion|device_code"
                             + "|jsessionid|phpsessid|private[_-]?key)"
                             + ASSIGN);
     private static final Pattern TOKEN =
@@ -138,12 +139,21 @@ final class ReportSensitiveText {
             }
         }
         privateKeys(text, found);
-        headerValues(text, found);
+        boolean hasAssignments = text.indexOf(':') >= 0 || text.indexOf('=') >= 0;
+        if (hasAssignments) {
+            headerValues(text, found);
+        }
         values(text, CREDENTIAL, Kind.CREDENTIAL, ReportSensitiveText::credentialChar, found);
-        values(text, SECRET, Kind.SECRET, ReportSensitiveText::secretChar, found);
+        if (hasAssignments) {
+            values(text, SECRET, Kind.SECRET, ReportSensitiveText::secretChar, found);
+        }
         tokens(text, found);
-        emails(text, found);
-        ipAddresses(text, found);
+        if (text.indexOf('@') >= 0 || text.contains("%40")) {
+            emails(text, found);
+        }
+        if (text.indexOf('.') >= 0 || text.indexOf(':') >= 0) {
+            ipAddresses(text, found);
+        }
         // Prefer the earliest and then the longest finding, and drop what it already covers. A
         // finding that only starts inside it keeps the rest, as a private key whose first line
         // ends a Cookie header does. The sort is stable, so equal ranges keep the order above.
@@ -383,16 +393,31 @@ final class ReportSensitiveText {
         int from = 0;
         while (from < text.length() && matcher.find(from)) {
             int start = matcher.end();
-            int end = start;
-            while (end < text.length()
-                    && end - start < MAX_VALUE
-                    && !isLineEnd(text, end)
-                    && text.charAt(end) != '"') {
-                end++;
+            if (jsonLiteral(text, start)) {
+                from = start;
+                continue;
             }
-            if (end > start && end < text.length() && text.charAt(end - 1) == '\\') {
-                // The backslash of the JSON-escaped quote that ends the value.
-                end--;
+            // A raw header can have quoted parts, e.g. Cookie: sid="one"; theme=dark.
+            // Only a quote around the entire value or enclosing JSON ends the header early.
+            boolean raw =
+                    text.charAt(matcher.end(1)) == ':'
+                            && text.charAt(start - 1) != '"'
+                            && startsLine(text, matcher.start());
+            if (raw && text.charAt(start - 1) == '\'') {
+                start--; // A cookie name can itself start with an apostrophe.
+            }
+            int end = raw ? start : quotedValueEnd(text, start);
+            if (end == start) {
+                while (end < text.length()
+                        && end - start < MAX_VALUE
+                        && !isLineEnd(text, end)
+                        && (raw || text.charAt(end) != '"')) {
+                    end++;
+                }
+                if (!raw && end > start && end < text.length() && text.charAt(end - 1) == '\\') {
+                    // The backslash of a JSON-escaped quote around an entire header line.
+                    end--;
+                }
             }
             end = trimEnd(text, start, end);
             if (end > start) {
@@ -407,8 +432,50 @@ final class ReportSensitiveText {
         }
     }
 
+    private static boolean startsLine(String text, int start) {
+        while (start > 0 && (text.charAt(start - 1) == ' ' || text.charAt(start - 1) == '\t')) {
+            start--;
+        }
+        return start == 0 || text.charAt(start - 1) == '\r' || text.charAt(start - 1) == '\n';
+    }
+
     private interface CharTest {
         boolean test(char c);
+    }
+
+    // JSON null and booleans carry no secret. Keep their quoted spellings, raw headers and
+    // query/form values such as password=false, where those same bytes can be a real password.
+    private static boolean jsonLiteral(String text, int start) {
+        int end;
+        if (text.startsWith("null", start) || text.startsWith("true", start)) {
+            end = start + 4;
+        } else if (text.startsWith("false", start)) {
+            end = start + 5;
+        } else {
+            return false;
+        }
+        while (end < text.length() && Character.isWhitespace(text.charAt(end))) {
+            end++;
+        }
+        return end < text.length()
+                && (text.charAt(end) == ',' || text.charAt(end) == '}')
+                && followsJsonKey(text, start);
+    }
+
+    /** A quoted key and colon immediately before the value, allowing whitespace. */
+    private static boolean followsJsonKey(String text, int start) {
+        int colon = start - 1;
+        while (colon >= 0 && Character.isWhitespace(text.charAt(colon))) {
+            colon--;
+        }
+        if (colon < 1 || text.charAt(colon) != ':') {
+            return false;
+        }
+        int quote = colon - 1;
+        while (quote >= 0 && Character.isWhitespace(text.charAt(quote))) {
+            quote--;
+        }
+        return quote >= 0 && text.charAt(quote) == '"';
     }
 
     private static void values(
@@ -417,6 +484,10 @@ final class ReportSensitiveText {
         int from = 0;
         while (from < text.length() && matcher.find(from)) {
             int start = matcher.end();
+            if (kind == Kind.SECRET && jsonLiteral(text, start)) {
+                from = start;
+                continue;
+            }
             int end = start;
             boolean digitOrSymbol = false;
             int upper = 0;
@@ -467,16 +538,26 @@ final class ReportSensitiveText {
             return start;
         }
         boolean escaped = start >= 2 && text.charAt(start - 2) == '\\';
+        // A literal \n in a JSON string is part of its value. In a raw header within a
+        // quoted message, the same escape starts the next line.
+        boolean json = quote == '"' && followsJsonKey(text, start - (escaped ? 2 : 1));
+        int slashes = 0;
         for (int end = start; end < text.length() && end - start < MAX_VALUE; end++) {
-            if (text.charAt(end) == quote) {
-                if (escaped && end > start && text.charAt(end - 1) == '\\') {
+            char c = text.charAt(end);
+            if (c == quote) {
+                // In an embedded JSON string an inner escaped quote has three backslashes,
+                // while a closing quote has one. Each literal backslash adds four more.
+                if (escaped && slashes % 4 == 1) {
                     return end - 1;
                 }
-                return escaped ? start : end;
+                if (slashes % 2 == 0) {
+                    return escaped ? start : end;
+                }
             }
-            if (isLineEnd(text, end)) {
+            if (c == '\n' || c == '\r' || (!json && isLineEnd(text, end))) {
                 return start;
             }
+            slashes = c == '\\' ? slashes + 1 : 0;
         }
         return start;
     }
@@ -513,8 +594,8 @@ final class ReportSensitiveText {
             while (end > start && text.charAt(end - 1) == '.') {
                 end--;
             }
-            matcher.region(start, end);
-            if (matcher.matches()) {
+            // Both the shortest two-part token and the shortest xox… value have 15 characters.
+            if (end - start >= 15 && matcher.region(start, end).matches()) {
                 found.add(new Finding(start, end, Kind.TOKEN));
             }
         }
@@ -551,7 +632,7 @@ final class ReportSensitiveText {
             int separator;
             if (text.charAt(i) == '@') {
                 separator = 1;
-            } else if (text.regionMatches(true, i, "%40", 0, 3)) {
+            } else if (text.charAt(i) == '%' && text.startsWith("%40", i)) {
                 separator = 3;
             } else {
                 continue;
@@ -596,23 +677,32 @@ final class ReportSensitiveText {
     private static void ipAddresses(String text, List<Finding> found) {
         for (int i = 0; i < text.length(); ) {
             char c = text.charAt(i);
-            if (Character.digit(c, 16) < 0 || c > 'f' || c == ':') {
+            boolean compressed =
+                    c == ':'
+                            && text.startsWith("::", i)
+                            && (i == 0 || !isWordChar(text.charAt(i - 1)));
+            if (!compressed && (c > 'f' || Character.digit(c, 16) < 0)) {
                 i++;
                 continue;
             }
             // A run of hexadecimal digits, colons and dots covers both address families.
             int start = i;
+            int dots = 0;
+            boolean colon = false;
             while (i < text.length()) {
                 char next = text.charAt(i);
                 boolean hex = next <= 'f' && Character.digit(next, 16) >= 0;
                 if (!hex && next != ':' && next != '.') {
                     break;
                 }
+                dots += next == '.' ? 1 : 0;
+                colon |= next == ':';
                 i++;
             }
             int end = i;
             while (end > start && text.charAt(end - 1) == '.') {
                 end--;
+                dots--;
             }
             if (end - start > 1 && text.charAt(end - 1) == ':' && text.charAt(end - 2) != ':') {
                 end--;
@@ -623,23 +713,26 @@ final class ReportSensitiveText {
             if (!standsAlone || end - start < 3) {
                 continue;
             }
-            String candidate = text.substring(start, end);
-            boolean colon = candidate.indexOf(':') >= 0;
-            boolean dot = candidate.indexOf('.') >= 0;
-            if (dot && !colon && isIpv4(candidate)) {
-                if (!isVersion(text, start)) {
-                    found.add(new Finding(start, end, Kind.IP_ADDRESS));
-                }
-            } else if (colon && !dot && isIpv6(candidate)) {
-                found.add(new Finding(start, end, Kind.IP_ADDRESS));
-            } else if (colon && dot) {
-                // An IPv4 address with a port, or after an IPv6 prefix such as ::ffff:.
+            if (dots >= 3) {
+                // An IPv4 address may have a port or a prefix such as ::ffff:. Check each
+                // part in place, without splitting a whole line of punctuation into strings.
                 int offset = start;
-                for (String part : candidate.split(":", -1)) {
-                    if (isIpv4(part) && !isVersion(text, offset)) {
-                        found.add(new Finding(offset, offset + part.length(), Kind.IP_ADDRESS));
+                for (int p = start; p <= end; p++) {
+                    if (p == end || text.charAt(p) == ':') {
+                        if (isIpv4(text, offset, p) && !isVersion(text, offset)) {
+                            found.add(new Finding(offset, p, Kind.IP_ADDRESS));
+                        }
+                        offset = p + 1;
                     }
-                    offset += part.length() + 1;
+                }
+            } else if (dots == 0 && colon && end - start <= 39) {
+                String candidate = text.substring(start, end);
+                // Redacting the dotted part of a mapped address leaves its prefix in place.
+                if (candidate.equalsIgnoreCase("::ffff") && text.startsWith(":" + MARKER, end)) {
+                    continue;
+                }
+                if (isIpv6(candidate)) {
+                    found.add(new Finding(start, end, Kind.IP_ADDRESS));
                 }
             }
         }
@@ -679,9 +772,19 @@ final class ReportSensitiveText {
         while (token > 0 && slash - token < MAX_WORD && isNameChar(text.charAt(token - 1))) {
             token--;
         }
-        return token < slash
-                && isAsciiLetter(text.charAt(token))
-                && (token == 0 || " \t(,;\"'[".indexOf(text.charAt(token - 1)) >= 0);
+        if (token == slash || !isAsciiLetter(text.charAt(token))) {
+            return false;
+        }
+        if (token == 0 || " \t(,;\"'[".indexOf(text.charAt(token - 1)) >= 0) {
+            return true;
+        }
+        // A new line can also start a relative path such as hosts/192.0.2.5/status.
+        // Suppress only known product versions there.
+        if (text.charAt(token - 1) == '\n' || text.charAt(token - 1) == '\r') {
+            String product = text.substring(token, slash).toLowerCase(Locale.ROOT);
+            return PRODUCTS.contains(product) || product.equals("microsoft-iis");
+        }
+        return false;
     }
 
     private static boolean isNameChar(char c) {
@@ -696,24 +799,29 @@ final class ReportSensitiveText {
         return Character.isLetterOrDigit(c) || c == '_';
     }
 
-    static boolean isIpv4(String candidate) {
-        String[] parts = candidate.split("\\.", -1);
-        if (parts.length != 4) {
+    private static boolean isIpv4(String text, int start, int end) {
+        if (end - start < 7 || end - start > 15) {
             return false;
         }
-        int[] octets = new int[4];
+        boolean nonZeroPrefix = false;
         for (int i = 0; i < 4; i++) {
-            String part = parts[i];
-            if (part.isEmpty() || part.length() > 3 || !part.chars().allMatch(Character::isDigit)) {
+            int value = 0;
+            int part = start;
+            while (start < end && text.charAt(start) != '.') {
+                int digit = text.charAt(start++) - '0';
+                if (digit < 0 || digit > 9 || start - part > 3) {
+                    return false;
+                }
+                value = value * 10 + digit;
+            }
+            if (start == part || value > 255 || (i == 0 && value == 127)) {
                 return false;
             }
-            octets[i] = Integer.parseInt(part);
-            if (octets[i] > 255) {
-                return false;
-            }
+            nonZeroPrefix |= i < 3 && value != 0;
+            start++;
         }
         // Loopback and unspecified addresses identify nobody.
-        return octets[0] != 127 && !(octets[0] == 0 && octets[1] == 0 && octets[2] == 0);
+        return nonZeroPrefix && start == end + 1;
     }
 
     static boolean isIpv6(String candidate) {
@@ -739,15 +847,19 @@ final class ReportSensitiveText {
                 return false;
             }
         }
-        boolean nonZero = false;
-        for (String group : groups) {
+        boolean address = false;
+        for (int i = 0; i < groups.length; i++) {
+            String group = groups[i];
             if (group.isEmpty() || group.length() > 4) {
                 return false;
             }
-            nonZero |= Integer.parseInt(group, 16) != 0;
+            int value = Integer.parseInt(group, 16);
+            // Only a final 1 preceded solely by zeroes is loopback. In 1:: it is the first group.
+            address |=
+                    value > 1
+                            || (value == 1 && (i + 1 < groups.length || candidate.endsWith("::")));
         }
-        // Skip the unspecified and loopback addresses.
-        return nonZero && !(compressed == 0 && groups.length == 1 && "1".equals(groups[0]));
+        return address;
     }
 
     private static boolean isLineEnd(String text, int i) {

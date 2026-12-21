@@ -24,6 +24,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
@@ -32,6 +36,47 @@ import org.junit.jupiter.api.Test;
 import org.zaproxy.zap.extension.alert.ReportSensitiveText.Kind;
 
 class ReportSensitiveTextUnitTest {
+
+    /** Test-only bridge to rust/report-benchmark. No report text is returned. */
+    public static void main(String[] args) throws IOException {
+        var input = new DataInputStream(new BufferedInputStream(System.in));
+        for (int size = input.readInt(); size != -1; size = input.readInt()) {
+            String text = readText(input, size);
+            String prior = readText(input, input.readInt());
+            List<String> history = prior.isEmpty() ? List.of() : List.of(prior);
+            int expectedSize = input.readInt();
+            long start = System.nanoTime();
+            var findings = ReportSensitiveText.find(text, history);
+            var reply = new StringBuilder().append(System.nanoTime() - start);
+            if (expectedSize != -1) {
+                String expected = readText(input, expectedSize);
+                int[] ranges = new int[findings.size() * 2];
+                for (int i = 0; i < findings.size(); i++) {
+                    ranges[2 * i] = findings.get(i).start();
+                    ranges[2 * i + 1] = findings.get(i).end();
+                }
+                reply.append(' ').append(ReportTextRedaction.redact(text, ranges).equals(expected));
+            }
+            for (var finding : findings) {
+                reply.append(' ')
+                        .append(finding.kind())
+                        .append(':')
+                        .append(finding.start())
+                        .append(':')
+                        .append(finding.end());
+            }
+            System.out.println(reply);
+        }
+    }
+
+    private static String readText(DataInputStream input, int size) throws IOException {
+        if (size < 0 || size > 2 * 1024 * 1024) {
+            throw new IOException("Invalid benchmark input length");
+        }
+        byte[] bytes = new byte[size];
+        input.readFully(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
 
     private static List<String> found(String text) {
         return found(text, List.of());
@@ -87,6 +132,53 @@ class ReportSensitiveTextUnitTest {
                 found(
                         "{\"body\":\"{\\\"Authorization\\\":\\\"Bearer t0k3n\\\","
                                 + "\\\"Cookie\\\":\\\"sid=abc123\\\"}\"}"));
+    }
+
+    @Test
+    void leavesJsonLiteralsAloneButRetainsQuotedAndFormValues() {
+        assertEquals(
+                List.of("SECRET: false", "SECRET: null", "SECRET: true"),
+                found(
+                        "{\"token\":false, \"Cookie\":null, \"password\":\"false\","
+                                + "\"client_assertion\":\"null\"}\n?code_verifier=true"));
+        assertEquals(
+                List.of("SECRET: example-123"),
+                found(
+                        "{\"body\":\"{\\\"Authorization\\\":null,\\\"device_code\\\":"
+                                + "\\\"example-123\\\"}\"}"));
+    }
+
+    @Test
+    void keepsEscapedQuotesInsideTheValueAndLeavesTheNextFieldAlone() {
+        assertEquals(
+                List.of("COOKIE: sid=one\\\"two", "SECRET: abc\\nxyz", "SECRET: one\\\\"),
+                found(
+                        "{\"Cookie\":\"sid=one\\\"two\",\"password\":\"abc\\nxyz\","
+                                + "\"token\":\"one\\\\\",\"public\":true}"));
+        assertEquals(
+                List.of("SECRET: one\\\\\\\"two words"),
+                found("{\\\"password\\\":\\\"one\\\\\\\"two words\\\",\\\"public\\\":true}"));
+    }
+
+    @Test
+    void quotesInsideAHeaderKeepTheNextCookieButNotTheNextField() {
+        assertEquals(
+                List.of("COOKIE: sid=\"sample\"; theme=dark", "COOKIE: 'pref'=demo; Secure"),
+                found(
+                        "    Cookie: sid=\"sample\"; theme=dark\r\n"
+                                + "Set-Cookie: 'pref'=demo; Secure\r\nOther: public"));
+        assertEquals(
+                List.of("COOKIE: sid=example"),
+                found("{\"header\":\"Cookie: sid=example\",\"public\":true}"));
+    }
+
+    @Test
+    void keepsTheAddressInAPathButSkipsVersionsAndRedactedMappedAddresses() {
+        assertEquals(
+                List.of("IP_ADDRESS: ::42", "IP_ADDRESS: 1::", "IP_ADDRESS: 192.0.2.1"),
+                found(
+                        "[::42] 1:: [::0001] 0:0:0:0:0:0:0:1 [::ffff:[REDACTED]]"
+                                + "\nChrome/120.0.0.0\r\nhosts/192.0.2.1/status"));
     }
 
     @Test
