@@ -215,6 +215,17 @@ class WireZapLogoIconUnitTest {
     }
 
     @Test
+    void aboutCopyrightIsWireZapsAndRunsToTheCurrentYear() {
+        assertEquals("Copyright (C) 2026 The WireZap Development Team", AboutPanel.copyright(2026));
+        assertEquals(
+                "Copyright (C) 2026-2027 The WireZap Development Team", AboutPanel.copyright(2027));
+        assertEquals(
+                "Copyright (C) 2026-2031 The WireZap Development Team", AboutPanel.copyright(2031));
+        // A clock set back does not move the start.
+        assertEquals("Copyright (C) 2026 The WireZap Development Team", AboutPanel.copyright(2020));
+    }
+
+    @Test
     void splashTipsIncludeWireZapsOwn() {
         var tips = SplashScreen.wireZapTips();
         assertEquals(6, tips.size(), tips.toString());

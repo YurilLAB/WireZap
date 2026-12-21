@@ -4,7 +4,7 @@ WireZap publishes a Windows x64 MSI, a Debian amd64 package, the reproducible Li
 
 Set `wirezapVersion` in [gradle.properties](gradle.properties) to the three-part release number and write `docs/releases/<version>.md`. Keep the upstream core version in `zap/gradle.properties` for add-on compatibility. Use `wirezap-v<version>` tags for this distribution. The older install4j jobs remain separate. [Build the installers](BUILDING.md#installers)
 
-1. Record the source commit and review changes to the pinned add-on manifest, the dependency checksums in `gradle/verification-metadata.xml` and bundled license notices. [Default add-ons](docs/default-addons.md) · [Bundled source and licenses](zap/src/main/dist/third-party-addons/README.md)
+1. Record the source commit and review changes to the pinned add-on manifest, the dependency checksums in `gradle/verification-metadata.xml` and bundled license notices. [Default add-ons](docs/default-addons.md) · [Bundled source and licenses](zap/src/main/dist/third-party-addons/README.md) In the first release of a new year, extend WireZap's year in [LEGALNOTICE.md](LEGALNOTICE.md), for example to 2026-2027. The About dialog shows the current year itself, and new source files get the year they were written.
 2. Build and check the same checkout with the wrapper from the repository root.
 
    ```sh

@@ -72,7 +72,8 @@ class WireZapBrandingGuiTest extends AbstractGuiTest {
             assertEquals("WireZap", executeInEdt(splash::getTitle));
             frame.label("lblProgramName").requireText("WireZap");
             frame.label("lblProgramSubHead").requireText("Based on ZAP");
-            frame.label("lblVersion").requireText(Constant.getProductVersion());
+            frame.label("lblVersion").requireText("Version " + Constant.getProductVersion());
+            frame.label("wirezap.splash.tips.heading").requireText("Did you know?");
             String shown = executeInEdt(() -> text(splash));
             assertTrue(shown.contains("Starting WireZap..."), shown);
             assertFalse(shown.contains("Checkmarx"), shown);
@@ -114,6 +115,8 @@ class WireZapBrandingGuiTest extends AbstractGuiTest {
             assertFalse(shown.contains("Checkmarx"), shown);
             assertTrue(shown.contains("running WireZap against"), shown);
             assertTrue(shown.contains("ZAP Development Team"), shown);
+            assertTrue(shown.contains("The WireZap Development Team"), shown);
+            assertTrue(shown.contains("WireZap is based on ZAP"), shown);
             assertTrue(shown.contains("Paros Proxy"), shown);
             assertFalse(shown.contains("zaproxy.org"), shown);
         } finally {

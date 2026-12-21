@@ -4,6 +4,7 @@
  * ZAP is an HTTP/HTTPS proxy for assessing web application security.
  *
  * Copyright 2015 The ZAP Development Team
+ * Changes made for WireZap are copyright The WireZap Development Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.

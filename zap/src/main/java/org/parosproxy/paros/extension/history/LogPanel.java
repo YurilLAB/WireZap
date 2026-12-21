@@ -3,6 +3,7 @@
  *
  * Paros is an HTTP/HTTPS proxy for assessing web application security.
  * Copyright (C) 2003-2004 Chinotec Technologies Company
+ * Changes made for WireZap are copyright The WireZap Development Team.
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the Clarified Artistic License

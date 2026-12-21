@@ -9,7 +9,11 @@ WireZap's own files and changes are:
 
 WireZap is based on Zed Attack Proxy (ZAP), which is:
 
-    Copyright © 2010-2024 ZAP Development Team
+    Copyright © 2010-2026 ZAP Development Team
+
+Source files WireZap wrote carry WireZap's notice. Files that come from ZAP keep
+ZAP's notice, as the Apache License requires; those WireZap has changed also say
+"Changes made for WireZap are copyright The WireZap Development Team."
 
 Individual contributions, components, and libraries are copyright of their
 respective authors.

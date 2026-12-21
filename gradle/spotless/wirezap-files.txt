@@ -182,3 +182,72 @@ src/testStress/java/org/parosproxy/paros/core/scanner/ThrottleBackOffStressTest.
 src/testStress/java/org/zaproxy/zap/extension/adaptivespider/AdaptiveSpiderLifecycleStressTest.java
 src/testStress/java/org/zaproxy/zap/extension/alert/FindingsReportStressTest.java
 src/testStress/java/org/zaproxy/zap/testutils/Stress.java
+
+# ZAP files WireZap changed, relative to zap/, after "changed: ". Spotless keeps ZAP's notice in them, followed by
+# the line that says WireZap changed them, as the Apache License requires of changed files. When WireZap changes
+# another ZAP file, add it here and add that line under its copyright line. A file whose notice has more than
+# the standard ZAP text (such as MainFooterPanel.java, relicensed by its author) stays off this list and keeps its own.
+changed: src/main/java/org/parosproxy/paros/core/scanner/VariantCookie.java
+changed: src/main/java/org/parosproxy/paros/extension/history/HistoryFilter.java
+changed: src/main/java/org/parosproxy/paros/extension/history/HistoryTable.java
+changed: src/main/java/org/parosproxy/paros/model/HttpMessageCachedData.java
+changed: src/main/java/org/parosproxy/paros/network/HttpSenderContextParos.java
+changed: src/main/java/org/zaproxy/zap/GuiBootstrap.java
+changed: src/main/java/org/zaproxy/zap/control/CoreFunctionality.java
+changed: src/main/java/org/zaproxy/zap/extension/alert/ExtensionAlert.java
+changed: src/main/java/org/zaproxy/zap/extension/api/API.java
+changed: src/main/java/org/zaproxy/zap/extension/api/ApiGeneratorUtils.java
+changed: src/main/java/org/zaproxy/zap/extension/api/CoreAPI.java
+changed: src/main/java/org/zaproxy/zap/extension/api/OptionsParamApi.java
+changed: src/main/java/org/zaproxy/zap/extension/ascan/ActiveScanController.java
+changed: src/main/java/org/zaproxy/zap/extension/ascan/PolicyManager.java
+changed: src/main/java/org/zaproxy/zap/extension/ascan/VariantFactory.java
+changed: src/main/java/org/zaproxy/zap/extension/autoupdate/ManageAddOnsDialog.java
+changed: src/main/java/org/zaproxy/zap/extension/forceduser/ExtensionForcedUser.java
+changed: src/main/java/org/zaproxy/zap/extension/help/ExtensionHelp.java
+changed: src/main/java/org/zaproxy/zap/extension/history/HistoryFilterPlusDialog.java
+changed: src/main/java/org/zaproxy/zap/extension/uiutils/ExtensionUiUtils.java
+changed: src/main/java/org/zaproxy/zap/extension/users/ExtensionUserManagement.java
+changed: src/main/java/org/zaproxy/zap/model/SessionStructure.java
+changed: src/main/java/org/zaproxy/zap/network/HttpSenderContext.java
+changed: src/main/java/org/zaproxy/zap/session/CookieBasedSessionManagementMethodType.java
+changed: src/main/java/org/zaproxy/zap/session/HttpAuthSessionManagementMethodType.java
+changed: src/main/java/org/zaproxy/zap/session/ScriptBasedSessionManagementMethodType.java
+changed: src/main/java/org/zaproxy/zap/users/User.java
+changed: src/main/java/org/zaproxy/zap/utils/DisplayUtils.java
+changed: src/main/java/org/zaproxy/zap/utils/HarUtils.java
+changed: src/main/java/org/zaproxy/zap/utils/I18N.java
+changed: src/main/java/org/zaproxy/zap/utils/JsonUtil.java
+changed: src/main/java/org/zaproxy/zap/utils/XmlUtils.java
+changed: src/main/java/org/zaproxy/zap/view/AboutDialog.java
+changed: src/main/java/org/zaproxy/zap/view/AboutPanel.java
+changed: src/main/java/org/zaproxy/zap/view/AbstractFormDialog.java
+changed: src/main/java/org/zaproxy/zap/view/MainToolbarPanel.java
+changed: src/main/java/org/zaproxy/zap/view/ScanPanel2.java
+changed: src/main/java/org/zaproxy/zap/view/SplashScreen.java
+changed: src/main/java/org/zaproxy/zap/view/table/AbstractHistoryReferencesTableEntry.java
+changed: src/main/java/org/zaproxy/zap/view/table/DefaultHistoryReferencesTableEntry.java
+changed: src/main/java/org/zaproxy/zap/view/table/DefaultHistoryReferencesTableModel.java
+changed: src/main/java/org/zaproxy/zap/view/table/HistoryReferencesTable.java
+changed: src/test/java/org/parosproxy/paros/ConstantUnitTest.java
+changed: src/test/java/org/parosproxy/paros/common/ThreadPoolUnitTest.java
+changed: src/test/java/org/parosproxy/paros/core/scanner/AbstractAppParamPluginUnitTest.java
+changed: src/test/java/org/parosproxy/paros/core/scanner/HostProcessUnitTest.java
+changed: src/test/java/org/parosproxy/paros/core/scanner/VariantCookieUnitTest.java
+changed: src/test/java/org/parosproxy/paros/extension/ExtensionLoaderUnitTest.java
+changed: src/test/java/org/parosproxy/paros/model/SiteMapUnitTest.java
+changed: src/test/java/org/parosproxy/paros/network/HttpBodyUnitTest.java
+changed: src/test/java/org/parosproxy/paros/network/HttpSenderUnitTest.java
+changed: src/test/java/org/zaproxy/zap/extension/alert/AlertTreeModelUnitTest.java
+changed: src/test/java/org/zaproxy/zap/extension/alert/ExtensionAlertUnitTest.java
+changed: src/test/java/org/zaproxy/zap/extension/api/APIUnitTest.java
+changed: src/test/java/org/zaproxy/zap/extension/api/CoreAPIUnitTest.java
+changed: src/test/java/org/zaproxy/zap/extension/ascan/PolicyManagerUnitTest.java
+changed: src/test/java/org/zaproxy/zap/extension/ascan/VariantFactoryUnitTest.java
+changed: src/test/java/org/zaproxy/zap/extension/forceduser/ExtensionForcedUserUnitTest.java
+changed: src/test/java/org/zaproxy/zap/extension/users/ExtensionUserManagementUnitTest.java
+changed: src/test/java/org/zaproxy/zap/model/SessionStructureUnitTest.java
+changed: src/test/java/org/zaproxy/zap/users/UserUnitTest.java
+changed: src/test/java/org/zaproxy/zap/utils/JsonUtilUnitTest.java
+changed: src/test/java/org/zaproxy/zap/utils/XmlUtilsUnitTest.java
+changed: src/test/java/org/zaproxy/zap/view/table/DefaultHistoryReferencesTableEntryUnitTest.java

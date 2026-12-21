@@ -4,6 +4,7 @@
  * ZAP is an HTTP/HTTPS proxy for assessing web application security.
  *
  * Copyright 2010 The ZAP Development Team
+ * Changes made for WireZap are copyright The WireZap Development Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -43,10 +44,13 @@ import org.zaproxy.zap.utils.ZapHtmlLabel;
 public class AboutPanel extends JPanel {
 
     private static final long serialVersionUID = 1L;
-    private static final String PRODUCT = Constant.PROGRAM_NAME;
-    private static final String YEAR_TOKEN = "<<YEAR>>";
-    private static final String COPYRIGHT =
-            "Copyright (C) 2010-" + YEAR_TOKEN + " ZAP Development Team";
+
+    /** The year WireZap's first release came out, where its copyright starts. */
+    static final int FIRST_YEAR = 2026;
+
+    /** ZAP's copyright, for the ZAP code WireZap is built on. */
+    static final String ZAP_COPYRIGHT = "Copyright (C) 2010-2026 ZAP Development Team";
+
     private static final String LICENSE_DETAIL =
             "<html><body><p>This program is free software; "
                     + "you can redistribute it and/or modify it under the terms of the Apache License, "
@@ -56,21 +60,31 @@ public class AboutPanel extends JPanel {
                     + "</p></body></html>";
 
     private static final String OTHER_LICENSE =
-            "<html><body><p>"
-                    + PRODUCT
-                    + " is a fork of the "
+            "<html><body><p>WireZap is based on ZAP, "
+                    + ZAP_COPYRIGHT
+                    + ", which is also licensed under the Apache License, Version 2.0. Files that come from"
+                    + " ZAP keep ZAP's copyright notice, and say so where WireZap has changed them.</p>"
+                    + "<p>ZAP is a fork of the "
                     + "open source Paros Proxy product developed by Chinotec Technologies Company.</p>"
                     + "<p>The Paros Proxy code is Copyright (C) 2003-2005 Chinotec Technologies Company and is "
                     + "licenced under the Clarified Artistic License as published by the Free Software Foundation.</p>"
                     + "<p>This product includes softwares developed by the Apache Software Foundation "
                     + "<a>http://www.apache.org</a> licensed under Apache License 2.0.  HSQLDB is licensed under BSD "
                     + "license.  JDIC is licensed by Sun Microsystems, Inc under the LGPL license.  "
-                    + PRODUCT
-                    + " also contains BeanShell, which is licensed under LGPL.  The Copyrights of these softwares "
+                    + "WireZap also contains BeanShell, which is licensed under LGPL.  The Copyrights of these softwares "
                     + "belong to their respective owners.</p></body></html>";
 
     /** The WireZap project page. */
     static final String HOMEPAGE_URL = "https://github.com/YurilLAB/WireZap";
+
+    /**
+     * WireZap's copyright line, from its first year to {@code year}: "Copyright (C) 2026 The
+     * WireZap Development Team" in 2026, "Copyright (C) 2026-2027 ..." from 2027.
+     */
+    static String copyright(int year) {
+        String years = year > FIRST_YEAR ? FIRST_YEAR + "-" + year : Integer.toString(FIRST_YEAR);
+        return "Copyright (C) " + years + " The WireZap Development Team";
+    }
 
     /** Constructs an {@code AboutPanel}. */
     public AboutPanel() {
@@ -149,9 +163,7 @@ public class AboutPanel extends JPanel {
         lblOtherCopyright.setName("lblOtherCopyright");
         lblOtherCopyright.setBackground(backgroundColor);
 
-        String year = Integer.toString(Calendar.getInstance().get(Calendar.YEAR));
-        // lblCopyright.setFont(FontUtils.getFont(FontUtils.Size.smaller));
-        lblCopyright.setText(COPYRIGHT.replace(YEAR_TOKEN, year));
+        lblCopyright.setText(copyright(Calendar.getInstance().get(Calendar.YEAR)));
         lblCopyright.setName("lblCopyright");
         lblCopyright.setBackground(backgroundColor);
 

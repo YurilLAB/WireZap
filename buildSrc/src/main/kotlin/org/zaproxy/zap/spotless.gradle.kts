@@ -5,15 +5,33 @@ plugins {
 }
 
 // Java files WireZap wrote carry its own notice; every other file keeps ZAP's, as the Apache License requires.
-val wirezapFiles = rootDir.resolve("gradle/spotless/wirezap-files.txt").readLines()
+// ZAP files WireZap changed ("changed: " lines) keep ZAP's notice and also say that WireZap changed them.
+val changedPrefix = "changed: "
+val listedFiles = rootDir.resolve("gradle/spotless/wirezap-files.txt").readLines()
     .map { it.trim() }
     .filter { it.isNotEmpty() && !it.startsWith("#") }
-val missingWirezapFiles = wirezapFiles.filterNot { project.file(it).isFile }
+val wirezapFiles = listedFiles.filterNot { it.startsWith(changedPrefix) }
+val changedZapFiles = listedFiles.filter { it.startsWith(changedPrefix) }.map { it.removePrefix(changedPrefix).trim() }
+val missingWirezapFiles = (wirezapFiles + changedZapFiles).filterNot { project.file(it).isFile }
 if (missingWirezapFiles.isNotEmpty()) {
     throw GradleException("gradle/spotless/wirezap-files.txt lists files that do not exist: $missingWirezapFiles")
 }
 
+val zapLicense = rootDir.resolve("gradle/spotless/license.java").readText()
+val zapCopyright = " * Copyright \$YEAR The ZAP Development Team\n"
+if (!zapLicense.contains(zapCopyright)) {
+    throw GradleException("gradle/spotless/license.java no longer has the line: $zapCopyright")
+}
+val changedLicense = zapLicense.replace(
+    zapCopyright,
+    zapCopyright + " * Changes made for WireZap are copyright The WireZap Development Team.\n")
+
 spotless {
+    format ("changedLicense", {
+        licenseHeader(changedLicense, "package ")
+        target(project.fileTree(project.projectDir) { include(changedZapFiles) })
+    })
+
     format ("wirezapLicense", {
         licenseHeaderFile(project.file("$rootDir/gradle/spotless/license-wirezap.java"), "package ")
         target(project.fileTree(project.projectDir) { include(wirezapFiles) })
@@ -129,6 +147,7 @@ spotless {
                 "src/main/java/org/zaproxy/zap/utils/SortedComboBoxModel.java"
             ))
             exclude(wirezapFiles)
+            exclude(changedZapFiles)
         })
     })
 
