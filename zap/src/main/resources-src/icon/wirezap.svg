@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+  <title>WireZap</title>
+  <defs>
+    <linearGradient id="wire" x2=".15" y2="1">
+      <stop stop-color="#9300f7"/>
+      <stop offset="1" stop-color="#440077"/>
+    </linearGradient>
+    <linearGradient id="zap" x1="1" x2=".25" y2="1">
+      <stop stop-color="#48e400"/>
+      <stop offset=".55" stop-color="#a2f500"/>
+      <stop offset="1" stop-color="#62e800"/>
+    </linearGradient>
+  </defs>
+  <!-- The W and lightning Z from the wordmark, at icon size. -->
+  <path fill="url(#wire)" d="M5 27Q5 24 8 24H21Q24 24 24 27L24 64L43 28Q45 24 49 24H61Q64 24 64 27V64L84 24H106L87 58H72L64 71L47 102H43L43 59L23 99Q21 102 18 102H8Q5 102 5 99Z"/>
+  <path fill="url(#zap)" stroke="#438500" stroke-width="1.2" stroke-linejoin="round" d="M75 27L124 5L96 49H123L87 83H111L100 101H68L43 124L85 66H58L89 27Z"/>
+</svg>

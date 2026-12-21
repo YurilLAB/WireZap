@@ -12,7 +12,7 @@ These are not 54 independent vulnerability detectors. The minimal `distCore` pac
 Many useful features already existed in upstream's release selection. The fork retains and updates those components,
 then adds the following defaults:
 
-| Add-on | ID | Initial pinned version | Upstream maturity | Purpose |
+| Add-on | ID | Pinned version | Upstream maturity | Purpose |
 | --- | --- | --- | --- | --- |
 | Access Control Testing | `accessControl` | 13 | Alpha | Test explicitly configured user/resource access expectations. |
 | Active scanner rules, beta | `ascanrulesBeta` | 68 | Beta | Extend the released active rule set with separately identified beta rules. |
@@ -20,7 +20,7 @@ then adds the following defaults:
 | HTTPS Info | `httpsInfo` | 17 | Alpha | Inspect TLS configuration and supported HTTPS checks. |
 | Params | `params` | 0.1.0 | Release | Track observed parameters; preserve functionality moved out of core. |
 | Passive scanner rules, beta | `pscanrulesBeta` | 50 | Beta | Extend passive analysis with separately identified beta rules. |
-| OWASP PTK | `ptk` | 0.11.0 | Beta | Add browser-side security analysis through the PTK integration. |
+| OWASP PTK | `ptk` | 0.12.0 | Beta | Add browser-side security analysis through the PTK integration. |
 
 Upstream maturity labels are retained. Inclusion does not promote an alpha or beta add-on to release status.
 The selection does not enable every experimental scan pack or make every add-on action run automatically.
@@ -48,11 +48,11 @@ Form POSTs may supply their API key or nonce in an unencoded request body up to 
 For a larger or content-encoded POST, send the credential in `X-ZAP-API-Key` or `X-ZAP-API-Nonce`.
 GET requests and API shortcuts can also use their existing query credentials. Registered callback URLs supply their own credential.
 When core cannot verify a credential before reading, it returns HTTP 413 for a larger body or HTTP 415 for an encoded body. With the key disabled (`api.disablekey=true`) no credential is needed, and bodies are not limited.
-The pinned Network 0.33.0 listener assembles the request before calling core, so the core limit applies to subsequent reading and form decoding.
+The pinned Network 0.34.0 listener assembles the request before calling core, so the core limit applies to subsequent reading and form decoding.
 
-With the secure-only API option enabled, use TLS with HTTP/1.1. Network 0.33.0 reports the client connection's TLS state for HTTP/1.
+With the secure-only API option enabled, use TLS with HTTP/1.1. Network 0.34.0 reports the client connection's TLS state for HTTP/1.
 Its HTTP/2 adapter supplies the request scheme, so secure-only mode declines HTTP/2 requests with this version.
-[Network HTTP/1 decoder](https://github.com/zaproxy/zap-extensions/blob/network-v0.33.0/addOns/network/src/main/java/org/zaproxy/addon/network/internal/codec/HttpRequestDecoder.java) · [Network HTTP/2 adapter](https://github.com/zaproxy/zap-extensions/blob/network-v0.33.0/addOns/network/src/main/java/org/zaproxy/addon/network/internal/codec/Http2MessageHelper.java)
+[Network HTTP/1 decoder](https://github.com/zaproxy/zap-extensions/blob/network-v0.34.0/addOns/network/src/main/java/org/zaproxy/addon/network/internal/codec/HttpRequestDecoder.java) · [Network HTTP/2 adapter](https://github.com/zaproxy/zap-extensions/blob/network-v0.34.0/addOns/network/src/main/java/org/zaproxy/addon/network/internal/codec/Http2MessageHelper.java)
 
 ## How installation works
 
@@ -140,10 +140,32 @@ licenses, notices, and matching source along with the technical compatibility ch
 
 ## Updating the pins
 
-The initial manifest records the exact upstream `zap-admin` commit used for its metadata:
-[`f47390d2693a183539dfe818e9765d3b66bd70eb`](https://github.com/zaproxy/zap-admin/blob/f47390d2693a183539dfe818e9765d3b66bd70eb/ZapVersions-2.17.xml).
+[Maintain WireZap add-ons](https://github.com/YurilLAB/WireZap/actions/workflows/wirezap-addons.yml)
+checks the official 2.17 catalog every day at 05:37 UTC. The [manifest](../zap/src/main/main-add-ons.yml)
+records the catalog commit and blob used for the current pins. Builds always use those pins.
 
-For an intentional update:
+The job keeps the selection, core flags, publishers and maturity labels fixed. It accepts only higher
+numeric versions and checks each changed SHA-256 against the publisher's release asset. It then
+tests both bundles, checks the packaged archive and starts it in a network namespace with only
+loopback. Every installed add-on must report its expected ID, version, maturity and filename.
+The bundle tests also check extension class files, declared resources, both platforms' drivers and
+the source notices for the seven curated additions.
+
+Only a verified update can change the manifest on `main`. The bot checks that neither repository moved,
+then starts Java CI and CodeQL on the new commit. Published downloads and installed user profiles stay
+unchanged. The Windows installer job compares the installed inventory against its 53 staged packages.
+A catalog error, a downgrade, a changed hash at the same URL or stale source notices stop the update.
+Review the workflow failure, update any affected source notices and rerun the checks.
+
+To check the current selection without pushing changes, use the manual preview. It runs the package
+checks even when all pins match.
+
+```sh
+gh workflow run wirezap-addons.yml --ref main
+```
+
+After reviewing a change you can also dispatch the workflow with `-f apply=true`.
+For changes requiring a manual review, follow these steps.
 
 1. Obtain an appropriate `ZapVersions` XML from the official `zaproxy/zap-admin` repository at a reviewed commit.
 2. Add or remove IDs in `main-add-ons.yml` deliberately, then run `:zap:updateMainAddOns --zap-versions=<path>` against that file.

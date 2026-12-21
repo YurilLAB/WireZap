@@ -27,6 +27,8 @@ import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Image;
 import java.awt.Insets;
+import java.awt.image.BaseMultiResolutionImage;
+import java.awt.image.BufferedImage;
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.Enumeration;
@@ -177,12 +179,33 @@ public class SplashScreen extends JFrame {
         setVisible(true);
     }
 
-    private static ImageIcon createSplashScreenImage() {
-        ImageIcon image =
-                new ImageIcon(SplashScreen.class.getResource("/resource/zap-splash-screen.png"));
-        int width = DisplayUtils.getScaledSize((int) (image.getIconWidth() * 0.5));
-        int height = DisplayUtils.getScaledSize((int) (image.getIconHeight() * 0.5));
-        return new ImageIcon(image.getImage().getScaledInstance(width, height, Image.SCALE_SMOOTH));
+    static ImageIcon createSplashScreenImage() {
+        Image laptop =
+                new ImageIcon(SplashScreen.class.getResource("/resource/zap-splash-screen.png"))
+                        .getImage();
+        return new ImageIcon(
+                new BaseMultiResolutionImage(renderLaptop(laptop, 1), renderLaptop(laptop, 2)),
+                Constant.getProductName());
+    }
+
+    private static BufferedImage renderLaptop(Image laptop, int scale) {
+        // Preserve the original 143 x 216 layout. The laptop display occupies the lower third.
+        int width = DisplayUtils.getScaledSize(143) * scale;
+        int height = DisplayUtils.getScaledSize(216) * scale;
+        var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = image.createGraphics();
+        try {
+            g.setColor(Color.WHITE);
+            g.fillRect(width * 15 / 100, height * 48 / 100, width * 70 / 100, height * 33 / 100);
+            Image frame = laptop.getScaledInstance(width, height, Image.SCALE_AREA_AVERAGING);
+            g.drawImage(new ImageIcon(frame).getImage(), 0, 0, null);
+            int logoHeight = height * 26 / 100;
+            WireZapLogoIcon.drawWordmark(
+                    g, (width - 3 * logoHeight) / 2, height * 51 / 100, logoHeight);
+        } finally {
+            g.dispose();
+        }
+        return image;
     }
 
     /**

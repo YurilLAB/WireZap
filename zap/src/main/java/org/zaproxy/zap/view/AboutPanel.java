@@ -121,9 +121,8 @@ public class AboutPanel extends JPanel {
         lblDisclaimer.setBackground(backgroundColor);
 
         // The WireZap wordmark and its upstream credit, as on the splash screen.
-        lblBrandLogo.setText(name);
-        lblBrandLogo.setFont(
-                FontUtils.getFont(FontUtils.getQuicksandBoldFont(), FontUtils.Size.much_larger));
+        lblBrandLogo.setIcon(new WireZapLogoIcon());
+        lblBrandLogo.getAccessibleContext().setAccessibleName(name);
         lblBrandLogo.setName("lblBrandLogo");
         JLabel lblBasedOn = new JLabel(Constant.messages.getString("wirezap.desktop.basedon"));
         lblBasedOn.setFont(

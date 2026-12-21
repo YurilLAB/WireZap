@@ -91,16 +91,67 @@ class WireZapLogoIconUnitTest {
         assertTrue(logo.getIconWidth() > logo.getIconHeight());
         var variants = ((MultiResolutionImage) logo.getImage()).getResolutionVariants();
         assertEquals(2, variants.size());
-        var base = (BufferedImage) variants.get(0);
-        boolean drawn = false;
-        for (int x = 0; x < base.getWidth() && !drawn; x++) {
-            for (int y = 0; y < base.getHeight() && !drawn; y++) {
-                drawn =
-                        (base.getRGB(x, y) & 0xFFFFFF) == 0x175953
-                                && (base.getRGB(x, y) >>> 24) == 0xFF;
+        for (var variant : variants) {
+            assertWireZapColours((BufferedImage) variant);
+        }
+    }
+
+    @Test
+    void splashShouldShowTheWordmarkInsideTheLaptopAtBothResolutions() {
+        var logo = SplashScreen.createSplashScreenImage();
+        assertEquals("WireZap", logo.getDescription());
+        var variants = ((MultiResolutionImage) logo.getImage()).getResolutionVariants();
+        assertEquals(2, variants.size());
+        for (var variant : variants) {
+            var image = (BufferedImage) variant;
+            int width = image.getWidth();
+            int height = image.getHeight();
+            assertWireZapColours(
+                    image.getSubimage(width / 6, height / 2, width * 2 / 3, height / 4));
+        }
+    }
+
+    @Test
+    void windowIconsShouldUseWireZapAtEverySize() {
+        var icons = DisplayUtils.getZapIconImages();
+        assertFalse(icons.isEmpty());
+        for (var image : icons) {
+            var icon = new ImageIcon(image);
+            var rendered =
+                    new BufferedImage(
+                            icon.getIconWidth(), icon.getIconHeight(), BufferedImage.TYPE_INT_ARGB);
+            var g = rendered.createGraphics();
+            try {
+                icon.paintIcon(null, g, 0, 0);
+            } finally {
+                g.dispose();
+            }
+            assertWireZapColours(rendered);
+        }
+    }
+
+    private static void assertWireZapColours(BufferedImage image) {
+        int purple = 0;
+        int green = 0;
+        for (int x = 0; x < image.getWidth(); x++) {
+            for (int y = 0; y < image.getHeight(); y++) {
+                int argb = image.getRGB(x, y);
+                if ((argb >>> 24) < 192) {
+                    continue;
+                }
+                int r = (argb >> 16) & 255;
+                int g = (argb >> 8) & 255;
+                int b = argb & 255;
+                if (r > 48 && g < 60 && b > 90) {
+                    purple++;
+                }
+                if (r < 200 && g > 190 && b < 70) {
+                    green++;
+                }
             }
         }
-        assertTrue(drawn, "The name is drawn in the WireZap Light wordmark colour");
+        int minimum = image.getWidth() * image.getHeight() / 40;
+        assertTrue(purple > minimum && green > minimum, "Missing WireZap lettering or bolt");
     }
 
     @Test

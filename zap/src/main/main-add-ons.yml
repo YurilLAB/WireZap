@@ -1,11 +1,11 @@
 # Pinned default add-ons for source runs and standard snapshot/release distributions.
-# Build tasks download and verify these artifacts; launching ZAP does not refresh the pins.
+# Build tasks download and verify these artifacts. Launching WireZap does not refresh the pins.
 # OS-specific distributions include only their platform's WebDriver add-on.
 # The minimal core distribution includes entries with the `core` property set to `true`.
 #
-# Versions, artifact URLs, and SHA-256 hashes reviewed on 2026-12-05 from:
-# https://github.com/zaproxy/zap-admin/blob/f47390d2693a183539dfe818e9765d3b66bd70eb/ZapVersions-2.17.xml
-# Source blob: 7fc3a971409cd4d591a5b70a5000a16c3324a9a0.
+# Verified Marketplace catalog for the bundled versions, URLs and SHA-256 hashes:
+# https://github.com/zaproxy/zap-admin/blob/33cde4ba87ffdb569e1ec9e5d49605fddc8e4317/ZapVersions-2.17.xml
+# Source blob: b516e1105789a9b98bcf8f73adfdfbf9e35ac2cf.
 #
 # Curated additions: accessControl, ascanrulesBeta, custompayloads, httpsInfo,
 # params, pscanrulesBeta, and ptk. Client Spider and PTK replace the retired
@@ -32,8 +32,8 @@ addOns:
   url: "https://github.com/zaproxy/zap-extensions/releases/download/ascanrulesBeta-v68/ascanrulesBeta-beta-68.zap"
   hash: "SHA-256:8bd739299cdcec606a69630e6635dc473b3c26d2eb24b26e70a94f8b774a367c"
 - id: "authhelper"
-  url: "https://github.com/zaproxy/zap-extensions/releases/download/authhelper-v0.44.0/authhelper-beta-0.44.0.zap"
-  hash: "SHA-256:40a52308a5d40074222f1d669712c7f59e0d9a35a948b5bb7f8e00057c01f5a0"
+  url: "https://github.com/zaproxy/zap-extensions/releases/download/authhelper-v0.45.0/authhelper-beta-0.45.0.zap"
+  hash: "SHA-256:ac6b56f5eb53fee44711cd79c7683044974e1187730304ee16f94763badf5bb5"
 - id: "automation"
   url: "https://github.com/zaproxy/zap-extensions/releases/download/automation-v0.62.0/automation-beta-0.62.0.zap"
   hash: "SHA-256:ea47570f309db7a816c9d68c0c60060f7159bb3e89770df3d4dbb9f4574d45a6"
@@ -46,8 +46,8 @@ addOns:
   hash: "SHA-256:eadebd4ae60c1865f6811a276a643ebe954328e2e903447bf460d8b3ef691d7f"
   core: true
 - id: "client"
-  url: "https://github.com/zaproxy/zap-extensions/releases/download/client-v0.35.0/client-alpha-0.35.0.zap"
-  hash: "SHA-256:8d9128871abc99096f4a7865eee146bcd9191e48918965cf4aed981b09fe16c4"
+  url: "https://github.com/zaproxy/zap-extensions/releases/download/client-v0.36.0/client-alpha-0.36.0.zap"
+  hash: "SHA-256:bf2a552d3a242731bdd116561bc6f4e2fa0041303b1e05061fff5c15b1891d26"
 - id: "commonlib"
   url: "https://github.com/zaproxy/zap-extensions/releases/download/commonlib-v1.45.0/commonlib-release-1.45.0.zap"
   hash: "SHA-256:f09eb7f64708be0781f7b443462d0fad33c272ccb115f0760522e00472750dfc"
@@ -106,8 +106,8 @@ addOns:
   hash: "SHA-256:8f016524b25a73aae7b50f13f91c53483e1ff43d7b15d96cf0917cfe580e3b46"
   core: true
 - id: "network"
-  url: "https://github.com/zaproxy/zap-extensions/releases/download/network-v0.33.0/network-beta-0.33.0.zap"
-  hash: "SHA-256:383f816fd5663d359f7bbde662f9a4aaf3fc9de8c59053a4abf7551e3a87d56f"
+  url: "https://github.com/zaproxy/zap-extensions/releases/download/network-v0.34.0/network-beta-0.34.0.zap"
+  hash: "SHA-256:fdf87e204c534f0133a75396e3430796c258a40686bcbcfd5a2fa89af6403c54"
   core: true
 - id: "oast"
   url: "https://github.com/zaproxy/zap-extensions/releases/download/oast-v0.27.0/oast-beta-0.27.0.zap"
@@ -139,8 +139,8 @@ addOns:
   url: "https://github.com/zaproxy/zap-extensions/releases/download/pscanrulesBeta-v50/pscanrulesBeta-beta-50.zap"
   hash: "SHA-256:a979f7cd5d8be10e0338b417e006ec1e2f6ec79101010d570ddb5199892e921b"
 - id: "ptk"
-  url: "https://github.com/zaproxy-addons/ptk/releases/download/v0.11.0/ptk-beta-0.11.0.zap"
-  hash: "SHA-256:24dc508dcf9e5fa2a5ba4524560ed60594a9aadeb6127d2f1b9a8e713eec3c95"
+  url: "https://github.com/zaproxy-addons/ptk/releases/download/v0.12.0/ptk-beta-0.12.0.zap"
+  hash: "SHA-256:d431a91a5344209cb1f826b6be26856269488b8be5579ddc008e4b22286ac992"
 - id: "quickstart"
   url: "https://github.com/zaproxy/zap-extensions/releases/download/quickstart-v60/quickstart-release-60.zap"
   hash: "SHA-256:5b826775cd2a3b312bd54c36b59a354a5ced680be0e32f7317c142022f40e45e"
@@ -159,8 +159,8 @@ addOns:
   url: "https://github.com/zaproxy/zap-extensions/releases/download/retest-v0.11.0/retest-alpha-0.11.0.zap"
   hash: "SHA-256:26ad328ba5bcb144c20076949aacacf6c352121ee74f5bf4a813ccdd8945e35f"
 - id: "retire"
-  url: "https://github.com/zaproxy/zap-extensions/releases/download/retire-v0.70.0/retire-release-0.70.0.zap"
-  hash: "SHA-256:aacdfd3e53ad91c62dee0f41098d6d22290f66739193aacac5ead8fb5ad6060f"
+  url: "https://github.com/zaproxy/zap-extensions/releases/download/retire-v0.71.0/retire-release-0.71.0.zap"
+  hash: "SHA-256:a1a5877f2f8de02e70d53cf6724ff127396eb9ec6a9320b06ba30b4d8b49897b"
 - id: "reveal"
   url: "https://github.com/zaproxy/zap-extensions/releases/download/reveal-v10/reveal-release-10.zap"
   hash: "SHA-256:18368c13aa8a31a6470a465e9aef7c93d9a45b2c34cfe90f4200cbd04637fd0e"
@@ -173,8 +173,8 @@ addOns:
   url: "https://github.com/zaproxy/zap-extensions/releases/download/scripts-v45.20.0/scripts-release-45.20.0.zap"
   hash: "SHA-256:7f80df5e1bd692af6827c7d9b950ccda5ef9fd67e641969100d11011f057fe6d"
 - id: "selenium"
-  url: "https://github.com/zaproxy/zap-extensions/releases/download/selenium-v15.62.0/selenium-release-15.62.0.zap"
-  hash: "SHA-256:24d06ad871bbdeced48dfbd561cb8179fbad3dccc86e33d149748bec0da4b7ab"
+  url: "https://github.com/zaproxy/zap-extensions/releases/download/selenium-v15.63.0/selenium-release-15.63.0.zap"
+  hash: "SHA-256:528de31ea40eac5654ab083cb6e22ac20d7cce34f15d27024e16a5cc11a8fa15"
   core: true
 - id: "sequence"
   url: "https://github.com/zaproxy/zap-extensions/releases/download/sequence-v10/sequence-beta-10.zap"
@@ -191,11 +191,11 @@ addOns:
   hash: "SHA-256:c75be57814a6f430d967edf22352ae51b9050ec6cf79215ee0e98b21cfe384d2"
   core: true
 - id: "webdriverlinux"
-  url: "https://github.com/zaproxy/zap-extensions/releases/download/webdriverlinux-v237/webdriverlinux-release-237.zap"
-  hash: "SHA-256:7ef600e4028beb5564a247405cdf849dc9767bf6c315cc07dc28f476d2364cc2"
+  url: "https://github.com/zaproxy/zap-extensions/releases/download/webdriverlinux-v239/webdriverlinux-release-239.zap"
+  hash: "SHA-256:8ad0f51d85fc036e704659bf57a55b476b5954a1809f1c1f952ba4bc3a24848c"
 - id: "webdriverwindows"
-  url: "https://github.com/zaproxy/zap-extensions/releases/download/webdriverwindows-v238/webdriverwindows-release-238.zap"
-  hash: "SHA-256:bd1e719617269ea89bb2cccc52d8c7ac33e8d0e7bdb2abcd8ebc4b3a6b49fa09"
+  url: "https://github.com/zaproxy/zap-extensions/releases/download/webdriverwindows-v240/webdriverwindows-release-240.zap"
+  hash: "SHA-256:1150e763f89bc172d5ff9c272879d264d5bca666941688351f82e3493c97750e"
 - id: "websocket"
   url: "https://github.com/zaproxy/zap-extensions/releases/download/websocket-v38/websocket-release-38.zap"
   hash: "SHA-256:eec15ac0fc5c211d529c3cd853ec4a1310865ce94dd7a0abca27aa4b240c9623"

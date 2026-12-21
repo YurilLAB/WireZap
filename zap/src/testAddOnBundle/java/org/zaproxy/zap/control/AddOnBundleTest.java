@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.ZipFile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
@@ -78,16 +79,24 @@ class AddOnBundleTest {
         Set<String> capabilities =
                 Set.of(
                         "accessControl",
+                        "alertFilters",
                         "ascanrules",
                         "ascanrulesBeta",
                         "authhelper",
                         "automation",
                         "client",
+                        "commonlib",
                         "custompayloads",
+                        "database",
+                        "encoder",
                         "exim",
+                        "formhandler",
                         "fuzz",
+                        "graaljs",
                         "graphql",
+                        "help",
                         "httpsInfo",
+                        "insights",
                         "network",
                         "oast",
                         "openapi",
@@ -97,15 +106,25 @@ class AddOnBundleTest {
                         "pscanrules",
                         "pscanrulesBeta",
                         "ptk",
+                        "quickstart",
+                        "replacer",
                         "reports",
+                        "requester",
                         "retest",
                         "retire",
+                        "scripts",
                         "selenium",
                         "sequence",
+                        "soap",
                         "spider",
+                        "webdriverlinux",
+                        "webdriverwindows",
                         "websocket",
                         "zest");
-        assertTrue(expected.keySet().containsAll(capabilities), "Missing default capabilities.");
+        assertEquals(
+                List.of(),
+                capabilities.stream().filter(id -> !expected.containsKey(id)).sorted().toList(),
+                "Missing default capabilities");
         assertFalse(expected.containsKey("spiderAjax"), "Use the Client Spider in default builds.");
         assertFalse(
                 expected.containsKey("domxss"),
@@ -153,7 +172,64 @@ class AddOnBundleTest {
                                             AddOn addOn =
                                                     new AddOn(bundleDir.resolve(entry.fileName()));
                                             assertEquals(entry.id(), addOn.getId());
+                                            checkPackage(addOn, entry);
                                         }));
+    }
+
+    private static void checkPackage(AddOn addOn, ExpectedAddOn entry) throws IOException {
+        String version = addOn.getVersion().toString();
+        String prefix = entry.id() + "-" + addOn.getStatus() + "-";
+        assertTrue(
+                entry.fileName().equals(prefix + version + ".zap")
+                        || (version.endsWith(".0.0")
+                                && entry.fileName()
+                                        .equals(
+                                                prefix
+                                                        + addOn.getVersion().getMajorVersion()
+                                                        + ".zap")),
+                () ->
+                        "Manifest version/status mismatch: "
+                                + entry.fileName()
+                                + " vs "
+                                + prefix
+                                + version);
+
+        try (ZipFile zip = new ZipFile(addOn.getFile())) {
+            var extensions =
+                    Stream.concat(
+                                    addOn.getExtensions().stream(),
+                                    addOn.getExtensionsWithDeps().stream())
+                            .toList();
+            if (!Set.of(
+                            "directorylistv1",
+                            "help",
+                            "scanpolicies",
+                            "webdriverlinux",
+                            "webdriverwindows")
+                    .contains(entry.id())) {
+                assertFalse(extensions.isEmpty(), "No extension entry point for " + entry.id());
+            }
+            for (String extension : extensions) {
+                String path = extension.replace('.', '/') + ".class";
+                assertTrue(zip.getEntry(path) != null && zip.getEntry(path).getSize() > 0, path);
+            }
+            for (String file : addOn.getFiles()) {
+                assertNotNull(zip.getEntry(file), "Missing declared resource " + file);
+            }
+            if (entry.id().startsWith("webdriver")) {
+                boolean windows = entry.id().equals("webdriverwindows");
+                for (String driver : List.of("chromedriver", "geckodriver")) {
+                    String path =
+                            "webdriver/"
+                                    + (windows ? "windows" : "linux")
+                                    + "/64/"
+                                    + driver
+                                    + (windows ? ".exe" : "");
+                    assertTrue(addOn.getFiles().contains(path), "Missing platform driver " + path);
+                    assertTrue(zip.getEntry(path).getSize() > 0, "Empty driver " + path);
+                }
+            }
+        }
     }
 
     @TestFactory
@@ -174,10 +250,31 @@ class AddOnBundleTest {
     }
 
     @Test
-    void shouldIncludeBundledComponentNotices() {
+    void shouldIncludeBundledComponentNotices() throws IOException {
         Path notices = runDir.resolve("third-party-addons");
         assertTrue(Files.isRegularFile(notices.resolve("README.md")));
         assertTrue(Files.isRegularFile(notices.resolve("PTK-AGPL-3.0.txt")));
+        String text = Files.readString(notices.resolve("README.md"));
+        for (String id :
+                List.of(
+                        "accessControl",
+                        "ascanrulesBeta",
+                        "custompayloads",
+                        "httpsInfo",
+                        "params",
+                        "pscanrulesBeta",
+                        "ptk")) {
+            var entry = expected.get(id);
+            String file = entry.fileName();
+            String version = file.substring(file.lastIndexOf('-') + 1, file.length() - 4);
+            assertTrue(
+                    text.contains("(`" + id + "`) | " + version + " |"),
+                    "Review notices for " + file);
+        }
+        var ptk = expected.get("ptk");
+        assertTrue(
+                text.contains(ptk.fileName()) && text.contains(ptk.hash().substring(8)),
+                "Review PTK's source and embedded license before updating its pin.");
     }
 
     @TestFactory

@@ -103,6 +103,13 @@ def main():
             )
             try:
                 installed = installed_inventory(port, key, zap)
+                for item in installed:
+                    name = Path(item["file"]).name
+                    add_on, status, version = name.removesuffix(".zap").rsplit("-", 2)
+                    if version.isdecimal():
+                        version += ".0.0"
+                    if (item["id"], item["status"], item["version"]) != (add_on, status, version):
+                        raise RuntimeError(f"Loaded add-on metadata does not match {name}")
                 actual = {
                     item["id"]: Path(item["file"]).name
                     for item in installed

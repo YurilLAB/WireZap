@@ -1,0 +1,173 @@
+name: Maintain WireZap add-ons
+
+on:
+  schedule:
+    - cron: '37 5 * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Commit verified updates to main (manual runs preview by default)
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: wirezap-add-ons
+  cancel-in-progress: false
+
+env:
+  MANIFEST: zap/src/main/main-add-ons.yml
+  CATALOG: ZapVersions-2.17.xml
+
+jobs:
+  catalog:
+    if: github.repository == 'YurilLAB/WireZap' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      revision: ${{ steps.read.outputs.revision }}
+      content: ${{ steps.pins.outputs.content }}
+      changed: ${{ steps.pins.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Read the official catalog at a fixed commit
+        id: read
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=repos/zaproxy/zap-admin
+          revision=$(gh api "$repo/commits?path=$CATALOG&per_page=1" --jq '.[0].sha')
+          [[ $revision =~ ^[a-f0-9]{40}$ ]]
+          gh api "$repo/contents/$CATALOG?ref=$revision" > "$RUNNER_TEMP/catalog.json"
+          blob=$(jq -er '.sha' "$RUNNER_TEMP/catalog.json")
+          jq -er '.content' "$RUNNER_TEMP/catalog.json" | base64 -d > "$RUNNER_TEMP/$CATALOG"
+          [[ $(git hash-object --no-filters "$RUNNER_TEMP/$CATALOG") == "$blob" ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "blob=$blob" >> "$GITHUB_OUTPUT"
+      - name: Refresh existing pins only
+        shell: bash
+        run: .github/scripts/gradle-retry.sh :zap:updateMainAddOns --zap-versions="$RUNNER_TEMP/$CATALOG"
+      - name: Cross-check changed packages with their publishers
+        id: pins
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ steps.read.outputs.revision }}
+          BLOB: ${{ steps.read.outputs.blob }}
+        run: |
+          set -euo pipefail
+          echo "Checked [$CATALOG](https://github.com/zaproxy/zap-admin/blob/$REVISION/$CATALOG)." >> "$GITHUB_STEP_SUMMARY"
+          if git diff --quiet -- "$MANIFEST"; then
+            echo 'All bundled add-ons match the catalog.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git diff --unified=0 -- "$MANIFEST" > "$RUNNER_TEMP/changes"
+          sed -n 's|^+  url: "\(https://github.com/.*\)"$|\1|p' "$RUNNER_TEMP/changes" > "$RUNNER_TEMP/urls"
+          mapfile -t urls < "$RUNNER_TEMP/urls"
+          [[ ${#urls[@]} -gt 0 && ${#urls[@]} == "$(grep -c '^+  url:' "$RUNNER_TEMP/changes")" ]]
+          for url in "${urls[@]}"; do
+            relative=${url#https://github.com/}
+            publisher=${relative%%/releases/*}
+            tag=${relative%/*}
+            digest=$(gh api "repos/$publisher/releases/tags/${tag##*/}" | jq -er --arg url "$url" '
+              [.assets[] | select(.browser_download_url == $url and .state == "uploaded" and .size > 0)] |
+              select(length == 1) | .[0].digest')
+            pin=$(awk -F'"' -v url="$url" '$2 == url {getline; print $2}' "$MANIFEST")
+            [[ "$digest" == "sha256:${pin#SHA-256:}" ]] || { echo "::error::Digest mismatch for $url"; exit 1; }
+            echo "- Verified [${url##*/}]($url)" >> "$GITHUB_STEP_SUMMARY"
+          done
+          sed -i -E "s|/blob/[0-9a-f]{40}/ZapVersions|/blob/$REVISION/ZapVersions|; s|^# Source blob: .*|# Source blob: $BLOB.|" "$MANIFEST"
+          git diff --check -- "$MANIFEST"
+          git diff -- "$MANIFEST"
+          content=$(base64 -w0 "$MANIFEST")
+          echo "content=$content" >> "$GITHUB_OUTPUT"
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: catalog
+    if: needs.catalog.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Check the complete and minimal bundles, notices and packaged files
+        shell: bash
+        env:
+          CONTENT: ${{ needs.catalog.outputs.content }}
+          CHANGED: ${{ needs.catalog.outputs.changed }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANGED" == true ]]; then
+            test -n "$CONTENT"
+            printf '%s' "$CONTENT" | base64 -d > "$MANIFEST"
+          fi
+          .github/scripts/gradle-retry.sh :zap:testAddOnBundle :zap:verifyLinuxPackage
+      - name: Check loaded versions in an isolated network with a fresh home
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n /usr/bin/unshare --net -- /bin/sh -ec '
+            /usr/sbin/ip link set lo up
+            exec "$@"
+          ' sh /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            --bounding-set=-all --no-new-privs /usr/bin/env -i HOME="$RUNNER_TEMP" JAVA_HOME="$JAVA_HOME" \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 .github/scripts/verify-linux-install.py \
+            zap/build/distributions/*_Linux-no-rust.tar.gz
+
+  apply:
+    needs: [catalog, verify]
+    if: needs.catalog.outputs.changed == 'true' && (github.event_name == 'schedule' || inputs.apply)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      # No checkout. Only the manifest from the catalog job can be written.
+      - name: Commit verified pins if both sources are still current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTENT: ${{ needs.catalog.outputs.content }}
+          REVISION: ${{ needs.catalog.outputs.revision }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          [[ -n "$CONTENT" && "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          [[ $(gh api "repos/zaproxy/zap-admin/commits?path=$CATALOG&per_page=1" --jq '.[0].sha') == "$REVISION" ]]
+          original=$(gh api "$repo/contents/$MANIFEST?ref=$GITHUB_SHA" --jq .sha)
+          [[ $(gh api "$repo/commits/main" --jq .sha) == "$GITHUB_SHA" ]]
+          gh api --method PUT "$repo/contents/$MANIFEST" -f branch=main -f sha="$original" \
+            -f message="Refresh verified WireZap add-on pins (${REVISION:0:12})" -f content="$CONTENT" --jq .commit.html_url
+
+  checks:
+    needs: apply
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start the normal checks for the bot commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref main
+          gh workflow run codeql.yml --repo "$GITHUB_REPOSITORY" --ref main

@@ -39,7 +39,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 import org.apache.commons.configuration.ConfigurationException;
 import org.apache.commons.configuration.XMLConfiguration;
 
@@ -64,14 +63,21 @@ public final class Utils {
         }
 
         Map<String, MarketplaceAddOn> addOns = new HashMap<>();
-        Stream.of(zapVersionsXml.getStringArray(ADD_ON_ELEMENT))
-                .forEach(
-                        id -> {
-                            String key = ADD_ON_NODE_PREFIX + id;
-                            String url = zapVersionsXml.getString(key + ".url");
-                            String hash = zapVersionsXml.getString(key + ".hash");
-                            addOns.put(id, new MarketplaceAddOn(id, url, hash));
-                        });
+        for (String id : zapVersionsXml.getStringArray(ADD_ON_ELEMENT)) {
+            String key = ADD_ON_NODE_PREFIX + id;
+            if (!id.matches("[a-zA-Z0-9_]+")
+                    || addOns.containsKey(id)
+                    || zapVersionsXml.getList(key + ".url").size() != 1
+                    || zapVersionsXml.getList(key + ".hash").size() != 1) {
+                throw new IOException("Missing or ambiguous Marketplace entry for " + id);
+            }
+            addOns.put(
+                    id,
+                    new MarketplaceAddOn(
+                            id,
+                            zapVersionsXml.getString(key + ".url"),
+                            zapVersionsXml.getString(key + ".hash")));
+        }
 
         return addOns;
     }

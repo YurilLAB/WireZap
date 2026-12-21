@@ -19,9 +19,11 @@
  */
 package org.zaproxy.zap.tasks;
 
+import com.github.zafarkhaja.semver.Version;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.gradle.api.DefaultTask;
 import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.tasks.InputFile;
@@ -34,6 +36,13 @@ import org.zaproxy.zap.tasks.internal.MarketplaceAddOn;
 import org.zaproxy.zap.tasks.internal.Utils;
 
 public abstract class UpdateMainAddOns extends DefaultTask {
+
+    // Only the numeric version can change automatically. A publisher, tag format,
+    // maturity or file name change needs a review of the new source.
+    private static final Pattern RELEASE =
+            Pattern.compile(
+                    "(https://github\\.com/[a-zA-Z0-9-]+/[a-zA-Z0-9-]+/releases/download/[a-zA-Z0-9-]*v)"
+                            + "([0-9]+(?:\\.[0-9]+\\.[0-9]+)?)/([a-zA-Z0-9_]+-(?:alpha|beta|release)-)\\2\\.zap");
 
     @InputFile
     public abstract RegularFileProperty getZapVersions();
@@ -55,7 +64,7 @@ public abstract class UpdateMainAddOns extends DefaultTask {
     public void update() throws IOException {
         Path zapVersions = getZapVersions().getAsFile().get().toPath();
         Map<String, MarketplaceAddOn> marketplace = Utils.getZapVersionsAddOns(zapVersions);
-        MainAddOnsData data = Utils.parseData(getAddOnsData().get().getAsFile().toPath());
+        MainAddOnsData data = Utils.readLockedAddOns(getAddOnsData().get().getAsFile().toPath());
         updateAddOns(data, marketplace);
         Utils.validateLockedAddOns(data);
 
@@ -74,8 +83,31 @@ public abstract class UpdateMainAddOns extends DefaultTask {
                         "Add-on with ID " + mainAddOn.getId() + " not found in marketplace.");
             }
 
+            if (mainAddOn.getUrl().equals(marketplaceAddOn.getUrl())) {
+                if (!mainAddOn.getHash().equalsIgnoreCase(marketplaceAddOn.getHash())) {
+                    throw new IOException("Checksum changed at the same URL for " + mainAddOn.getId());
+                }
+                continue;
+            }
+            var previous = RELEASE.matcher(mainAddOn.getUrl());
+            var next = RELEASE.matcher(marketplaceAddOn.getUrl());
+            if (!previous.matches()
+                    || !next.matches()
+                    || !previous.group(1).equals(next.group(1))
+                    || !previous.group(3).equals(next.group(3))
+                    || version(previous.group(2)).compareTo(version(next.group(2))) >= 0) {
+                throw new IOException(
+                        "Review a source, channel or non-increasing version change for "
+                                + mainAddOn.getId());
+            }
+            getLogger().lifecycle(
+                    "{}: {} -> {}", mainAddOn.getId(), previous.group(2), next.group(2));
             mainAddOn.setUrl(marketplaceAddOn.getUrl());
             mainAddOn.setHash(marketplaceAddOn.getHash());
         }
+    }
+
+    private static Version version(String value) {
+        return Version.valueOf(value.contains(".") ? value : value + ".0.0");
     }
 }

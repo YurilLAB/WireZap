@@ -23,19 +23,15 @@ import com.formdev.flatlaf.FlatLaf;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
-import java.awt.Font;
-import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Image;
-import java.awt.RenderingHints;
 import java.awt.event.MouseListener;
 import java.awt.image.BaseMultiResolutionImage;
 import java.awt.image.BufferedImage;
 import javax.swing.ImageIcon;
 import javax.swing.JComponent;
 import org.parosproxy.paros.Constant;
-import org.zaproxy.zap.utils.FontUtils;
 
 /**
  * The WireZap logo, shown where the bundled Quick Start add-on shows the upstream "ZAP by
@@ -55,16 +51,10 @@ public final class WireZapLogoIcon extends ImageIcon {
 
     private static final String QUICK_START_PACKAGE = "org.zaproxy.zap.extension.quickstart.";
 
-    // The wordmark colours of the WireZap Light and Dark themes, and a quieter tone for the credit.
-    private static final Color NAME_LIGHT = new Color(0x175953);
-    private static final Color NAME_DARK = new Color(0x8ddfd0);
-    private static final Color CREDIT_LIGHT = new Color(0x4a5d5a);
-    private static final Color CREDIT_DARK = new Color(0xb5c7c3);
-
-    // Close to the 64 pixel height of the logo it replaces, so the add-on's layout is unchanged.
-    private static final float NAME_SIZE = 32f;
-    private static final float CREDIT_SIZE = 13f;
-    private static final int PADDING = 2;
+    // Keep the legacy resource path accessible to add-ons. The file is the README wordmark.
+    private static final Image WORDMARK =
+            new ImageIcon(WireZapLogoIcon.class.getResource("/resource/zap-by-checkmarx.png"))
+                    .getImage();
 
     private boolean dark;
 
@@ -125,49 +115,25 @@ public final class WireZapLogoIcon extends ImageIcon {
     }
 
     private static BufferedImage render(boolean dark, int scale) {
-        Font base = FontUtils.getQuicksandBoldFont();
-        Font nameFont = base.deriveFont(NAME_SIZE * scale);
-        Font creditFont = base.deriveFont(CREDIT_SIZE * scale);
-        String name = name();
-        String credit = credit();
-
-        var probe = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB).createGraphics();
-        FontMetrics nameMetrics = probe.getFontMetrics(nameFont);
-        FontMetrics creditMetrics = probe.getFontMetrics(creditFont);
-        probe.dispose();
-
-        int padding = PADDING * scale;
-        int width =
-                Math.max(nameMetrics.stringWidth(name), creditMetrics.stringWidth(credit))
-                        + 2 * padding;
-        int height =
-                nameMetrics.getAscent()
-                        + nameMetrics.getDescent()
-                        + creditMetrics.getAscent()
-                        + creditMetrics.getDescent()
-                        + 2 * padding;
-        var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        // Keep the original 3:1 canvas, including the transparent side padding.
+        int height = 64 * scale;
+        var image = new BufferedImage(3 * height, height, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = image.createGraphics();
         try {
-            g.setRenderingHint(
-                    RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-            g.setRenderingHint(
-                    RenderingHints.KEY_FRACTIONALMETRICS,
-                    RenderingHints.VALUE_FRACTIONALMETRICS_ON);
-            int baseline = padding + nameMetrics.getAscent();
-            g.setFont(nameFont);
-            g.setColor(dark ? NAME_DARK : NAME_LIGHT);
-            g.drawString(name, padding, baseline);
-            g.setFont(creditFont);
-            g.setColor(dark ? CREDIT_DARK : CREDIT_LIGHT);
-            g.drawString(
-                    credit,
-                    padding,
-                    baseline + nameMetrics.getDescent() + creditMetrics.getAscent());
+            if (dark) {
+                g.setColor(Color.WHITE);
+                g.fillRoundRect(36 * scale, 0, 120 * scale, height, 12 * scale, 12 * scale);
+            }
+            drawWordmark(g, 0, 0, height);
         } finally {
             g.dispose();
         }
         return image;
+    }
+
+    static void drawWordmark(Graphics2D graphics, int x, int y, int height) {
+        Image scaled = WORDMARK.getScaledInstance(3 * height, height, Image.SCALE_AREA_AVERAGING);
+        graphics.drawImage(new ImageIcon(scaled).getImage(), x, y, null);
     }
 
     private static String name() {

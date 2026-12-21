@@ -89,6 +89,7 @@ import org.parosproxy.paros.view.View;
 import org.zaproxy.zap.control.AddOn;
 import org.zaproxy.zap.control.AddOnCollection;
 import org.zaproxy.zap.utils.DesktopUtils;
+import org.zaproxy.zap.utils.DisplayUtils;
 import org.zaproxy.zap.utils.FontUtils;
 import org.zaproxy.zap.utils.ZapLabel;
 import org.zaproxy.zap.view.LayoutHelper;
@@ -185,7 +186,11 @@ public class ManageAddOnsDialog extends AbstractFrame implements CheckForUpdateC
 
     /** This method initializes this */
     private void initialize() {
-        this.setTitle(Constant.messages.getString("cfu.manage.title"));
+        setTitle(
+                Constant.getProductName()
+                        + " — "
+                        + Constant.messages.getString("cfu.manage.title"));
+        setIconImages(DisplayUtils.getZapIconImages());
         // this.setContentPane(getJTabbed());
         this.setContentPane(getTopPanel());
         this.pack();
@@ -271,14 +276,14 @@ public class ManageAddOnsDialog extends AbstractFrame implements CheckForUpdateC
             corePanel.setBorder(
                     BorderFactory.createTitledBorder(
                             null,
-                            Constant.messages.getString("cfu.label.zap.border"),
+                            Constant.getProductName() + " " + Constant.getProductVersion(),
                             TitledBorder.DEFAULT_JUSTIFICATION,
                             javax.swing.border.TitledBorder.DEFAULT_POSITION,
                             FontUtils.getFont(FontUtils.Size.standard)));
 
             if (latestInfo == null || this.latestInfo.getZapRelease() == null) {
                 // Haven't checked for updates yet
-                corePanel.add(new JLabel(this.currentVersion), LayoutHelper.getGBC(0, 0, 1, 0.0D));
+                corePanel.add(coreVersionLabel(), LayoutHelper.getGBC(0, 0, 1, 0.0D));
                 corePanel.add(new JLabel(""), LayoutHelper.getGBC(1, 0, 1, 1.0D));
                 corePanel.add(this.getCheckForUpdatesButton(), LayoutHelper.getGBC(2, 0, 1, 0.0D));
                 getRootPane().setDefaultButton(this.getCheckForUpdatesButton());
@@ -295,16 +300,18 @@ public class ManageAddOnsDialog extends AbstractFrame implements CheckForUpdateC
             if (this.latestInfo.getZapRelease().isNewerThan(this.currentVersion)) {
                 addNewerVersionComponents(corePanel);
             } else {
-                corePanel.add(
-                        new JLabel(
-                                Constant.messages.getString(
-                                        "cfu.check.zap.latest", this.currentVersion)),
-                        LayoutHelper.getGBC(0, 0, 1, 1.0D));
+                corePanel.add(coreVersionLabel(), LayoutHelper.getGBC(0, 0, 1, 1.0D));
             }
             installedPanel.validate();
         }
 
         return corePanel;
+    }
+
+    // The Marketplace knows the upstream core version, not the WireZap release status.
+    private JLabel coreVersionLabel() {
+        return new JLabel(
+                Constant.messages.getString("wirezap.desktop.addons.core", currentVersion));
     }
 
     private void addNewerVersionComponents(JPanel panel) {

@@ -22,7 +22,7 @@ package org.zaproxy.zap.view;
 import static org.assertj.swing.core.matcher.JButtonMatcher.withText;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.Component;
@@ -89,8 +89,12 @@ class WireZapBrandingGuiTest extends AbstractGuiTest {
             var dialog = new DialogFixture(robot(), about);
             assertEquals("WireZap", executeInEdt(about::getTitle));
             var wordmark = dialog.label("lblBrandLogo");
-            wordmark.requireText("WireZap");
-            assertNull(executeInEdt(() -> wordmark.target().getIcon()));
+            assertEquals(
+                    "WireZap",
+                    executeInEdt(
+                            () -> wordmark.target().getAccessibleContext().getAccessibleName()));
+            assertInstanceOf(
+                    WireZapLogoIcon.class, executeInEdt(() -> wordmark.target().getIcon()));
             dialog.label("lblBasedOn").requireText("Based on ZAP");
             dialog.label("lblVersion").requireText("Version " + Constant.getProductVersion());
             var ok = dialog.button(withText("OK")).target();

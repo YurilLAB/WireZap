@@ -27,6 +27,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check WireZap desktop artwork against its sources
+        if: matrix.java == 17
+        run: |
+          icons=zap/src/main/resources/resource
+          cmp docs/images/wirezap-logo.png "$icons/zap-by-checkmarx.png"
+          cmp "$icons/zap256x256.png" snap/snap/gui/icon.png
+          cmp "$icons/zap16x16.png" "$icons/icon/fugue/update-zap.png"
       - name: Test the offline assessment tools
         if: matrix.java == 17
         run: python3 -m unittest discover -s tests -p 'test_wirezap_*.py'
@@ -420,6 +427,20 @@ jobs:
             if ($desktop.ExitCode -or !(Test-Path "$profileDir\config.xml")) { throw 'Desktop startup failed' }
             $output = & "$app\app\zap.bat" -silent -dir $cliDir -version
             if ($LASTEXITCODE -or $output -notcontains $core) { throw "CLI startup failed: $output" }
+            $listed = & "$app\app\zap.bat" -cmd -silent -dir $cliDir -addonlist
+            if ($LASTEXITCODE) { throw 'Cannot list bundled Windows add-ons' }
+            $actual = foreach ($line in $listed) {
+              if ($line -cmatch '^[^\t]+\t([^\t]+)\tv([0-9.]+)\t([a-z]+)\t') {
+                "$($Matches[1])-$($Matches[3])-$($Matches[2])"
+              }
+            }
+            $expected = foreach ($file in Get-ChildItem "$payload\plugin\*.zap" -File) {
+              $file.BaseName -replace '-([0-9]+)$', '-$1.0.0'
+            }
+            if (!$actual -or (Compare-Object $expected $actual -CaseSensitive)) {
+              throw "Installed Windows add-on inventory mismatch. Listed $actual"
+            }
+            Write-Host "Verified $($actual.Count) Windows add-on versions and maturity labels"
             $broken = New-Item -ItemType Directory "$env:RUNNER_TEMP\Missing runtime\app"
             Copy-Item "$app\app\zap.bat", "$app\app\WireZap.cfg" $broken
             $message = "$env:RUNNER_TEMP\missing.log"
