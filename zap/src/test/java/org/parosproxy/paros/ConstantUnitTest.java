@@ -44,6 +44,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.jar.Manifest;
 import java.util.stream.Stream;
 import org.apache.commons.configuration.ConfigurationException;
 import org.apache.commons.io.IOUtils;
@@ -478,6 +479,28 @@ class ConstantUnitTest {
                 configuration.getString(autoTagScannersKey + "(0).name"),
                 is(equalTo("response_xml")));
         assertThat(configuration.getBoolean(autoTagScannersKey + "(0).enabled"), is(equalTo(true)));
+    }
+
+    @Test
+    void shouldKeepTheDesktopReleaseSeparateFromTheCoreVersion() {
+        Manifest manifest = new Manifest();
+        manifest.getMainAttributes().putValue("Implementation-Version", "2.18.0-SNAPSHOT");
+        manifest.getMainAttributes().putValue("WireZap-Version", "1.0.0");
+
+        assertEquals(
+                "2.18.0-SNAPSHOT",
+                Constant.getVersionFromManifest(manifest, "Implementation-Version", "dev"));
+        assertEquals("1.0.0", Constant.getVersionFromManifest(manifest, "WireZap-Version", "dev"));
+    }
+
+    @Test
+    void shouldFallBackForMissingOrBlankReleaseMetadata() {
+        Manifest manifest = new Manifest();
+        assertEquals("dev", Constant.getVersionFromManifest(null, "WireZap-Version", "dev"));
+        assertEquals("dev", Constant.getVersionFromManifest(manifest, "WireZap-Version", "dev"));
+        manifest.getMainAttributes().putValue("WireZap-Version", " ");
+        assertEquals("dev", Constant.getVersionFromManifest(manifest, "WireZap-Version", "dev"));
+        assertEquals(Constant.PROGRAM_VERSION, Constant.getProductVersion());
     }
 
     @Test

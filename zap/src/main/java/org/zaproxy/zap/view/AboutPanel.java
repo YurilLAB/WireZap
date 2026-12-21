@@ -44,7 +44,6 @@ public class AboutPanel extends JPanel {
 
     private static final long serialVersionUID = 1L;
     private static final String PRODUCT = Constant.PROGRAM_NAME;
-    private static final String VERSION = "Version " + Constant.PROGRAM_VERSION;
     private static final String YEAR_TOKEN = "<<YEAR>>";
     private static final String COPYRIGHT =
             "Copyright (C) 2010-" + YEAR_TOKEN + " ZAP Development Team";
@@ -136,7 +135,7 @@ public class AboutPanel extends JPanel {
         lblCopyrightDetail.setName("lblCopyrightDetail");
         lblCopyrightDetail.setBackground(backgroundColor);
 
-        lblVersion.setText(VERSION);
+        lblVersion.setText("Version " + Constant.getProductVersion());
         lblVersion.setFont(FontUtils.getFont(FontUtils.Size.larger));
         lblVersion.setName("lblVersion");
         lblVersion.setBackground(backgroundColor);

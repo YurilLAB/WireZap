@@ -250,6 +250,7 @@ public final class Constant {
 
     // These are no longer final - version is now loaded from the manifest file
     public static String PROGRAM_VERSION = DEV_VERSION;
+    private static String productVersion;
     public static String PROGRAM_TITLE = PROGRAM_NAME + " " + PROGRAM_VERSION;
 
     public static final String SYSTEM_PAROS_USER_LOG = "zap.user.log";
@@ -368,6 +369,16 @@ public final class Constant {
             }
         }
         return DEFAULT_PRODUCT_NAME;
+    }
+
+    /**
+     * Returns the version to show in the desktop. Add-ons and the API use the core version.
+     *
+     * @return the WireZap release version, or the core version in an unbranded build.
+     * @since 2.18.0
+     */
+    public static String getProductVersion() {
+        return productVersion == null ? PROGRAM_VERSION : productVersion;
     }
 
     /**
@@ -654,7 +665,9 @@ public final class Constant {
         File f = null;
 
         // Set up the version from the manifest
-        PROGRAM_VERSION = getVersionFromManifest();
+        Manifest manifest = getManifest();
+        PROGRAM_VERSION = getVersionFromManifest(manifest, "Implementation-Version", DEV_VERSION);
+        productVersion = getVersionFromManifest(manifest, "WireZap-Version", null);
         PROGRAM_TITLE = PROGRAM_NAME + " " + PROGRAM_VERSION;
 
         boolean defaultHome = zapHome == null;
@@ -1689,22 +1702,17 @@ public final class Constant {
         }
         String manifestPath =
                 classPath.substring(0, classPath.lastIndexOf("!") + 1) + "/META-INF/MANIFEST.MF";
-        try {
-            return new Manifest(new URI(manifestPath).toURL().openStream());
+        try (InputStream stream = new URI(manifestPath).toURL().openStream()) {
+            return new Manifest(stream);
         } catch (Exception e) {
             // Ignore
             return null;
         }
     }
 
-    private static String getVersionFromManifest() {
-        Manifest manifest = getManifest();
-        if (manifest != null) {
-            Attributes attr = manifest.getMainAttributes();
-            return attr.getValue("Implementation-Version");
-        } else {
-            return DEV_VERSION;
-        }
+    static String getVersionFromManifest(Manifest manifest, String name, String fallback) {
+        String version = manifest == null ? null : manifest.getMainAttributes().getValue(name);
+        return version == null || version.isBlank() ? fallback : version;
     }
 
     public static Date getReleaseCreateDate() {

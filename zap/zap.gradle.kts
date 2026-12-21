@@ -443,6 +443,7 @@ listOf("jar", "jarDaily", "jarWithBom").forEach {
             mapOf(
                 "Main-Class" to "org.zaproxy.zap.ZAP",
                 "Implementation-Version" to ToString({ archiveVersion.get() }),
+                "WireZap-Version" to providers.gradleProperty("wirezapVersion").get(),
                 "Create-Date" to creationDate,
                 "Class-Path" to
                     ToString({

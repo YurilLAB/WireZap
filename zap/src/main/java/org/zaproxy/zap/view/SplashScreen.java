@@ -128,7 +128,7 @@ public class SplashScreen extends JFrame {
                 FontUtils.getFont(FontUtils.getQuicksandBoldFont(), FontUtils.Size.larger));
         lblProgramSubHead.setName("lblProgramSubHead");
 
-        lblVersion.setText(Constant.PROGRAM_VERSION);
+        lblVersion.setText(Constant.getProductVersion());
         lblVersion.setFont(
                 FontUtils.getFont(FontUtils.getQuicksandBoldFont(), FontUtils.Size.larger));
         lblVersion.setName("lblVersion");

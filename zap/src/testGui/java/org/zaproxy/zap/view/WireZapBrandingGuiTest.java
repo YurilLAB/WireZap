@@ -72,7 +72,7 @@ class WireZapBrandingGuiTest extends AbstractGuiTest {
             assertEquals("WireZap", executeInEdt(splash::getTitle));
             frame.label("lblProgramName").requireText("WireZap");
             frame.label("lblProgramSubHead").requireText("Based on ZAP");
-            frame.label("lblVersion").requireText(Constant.PROGRAM_VERSION);
+            frame.label("lblVersion").requireText(Constant.getProductVersion());
             String shown = executeInEdt(() -> text(splash));
             assertTrue(shown.contains("Starting WireZap..."), shown);
             assertFalse(shown.contains("Checkmarx"), shown);
@@ -92,6 +92,7 @@ class WireZapBrandingGuiTest extends AbstractGuiTest {
             wordmark.requireText("WireZap");
             assertNull(executeInEdt(() -> wordmark.target().getIcon()));
             dialog.label("lblBasedOn").requireText("Based on ZAP");
+            dialog.label("lblVersion").requireText("Version " + Constant.getProductVersion());
             var ok = dialog.button(withText("OK")).target();
             // Focus arrives after the dialog opens, and Xvfb may not activate the window, so wait
             // for the control the dialog focuses whenever it is active. Otherwise it is the link.

@@ -1,10 +1,15 @@
 WireZap desktop
 ===============
 
-Start the desktop with zap.sh on Linux or zap.bat on Windows. WireZap does
-not support macOS. Use -help to list launcher options. A desktop
-session requires a display. The command-line and daemon modes use -cmd
-and -daemon respectively.
+On Windows, open WireZap from Start. The command-line launcher is
+app\zap.bat in the installation folder. On Debian and Ubuntu, open WireZap
+from the applications menu or run /opt/wirezap/bin/WireZap. Both installers
+include Java. For the Linux archive, install Java 17 or 21 and run ./zap.sh.
+
+Use -help to list launcher options. A desktop session requires a display.
+The command-line and daemon modes use -cmd and -daemon respectively.
+The desktop shows the WireZap release number. The -version option prints
+the ZAP core version used by add-ons and automation.
 
 Open Help > WireZap Walkthrough... to practice reviewing a report. Use
 Report > Review and Redact Report... to prepare a recipient copy.

@@ -793,7 +793,7 @@ public class MainFrame extends AbstractFrame {
      * persisted), followed by the program name and version.
      *
      * @param session the {@code Session} from which the window title is being built
-     * @see Constant#PROGRAM_VERSION
+     * @see Constant#getProductVersion()
      * @since 2.7.0
      */
     public void setTitle(Session session) {
@@ -808,7 +808,7 @@ public class MainFrame extends AbstractFrame {
         strBuilder
                 .append(Constant.messages.getString("wirezap.desktop.name"))
                 .append(' ')
-                .append(Constant.PROGRAM_VERSION);
+                .append(Constant.getProductVersion());
         super.setTitle(strBuilder.toString());
     }
 
@@ -817,7 +817,7 @@ public class MainFrame extends AbstractFrame {
      *
      * <p>The actual title set is the given {@code title} followed by the program name and version.
      *
-     * @see Constant#PROGRAM_VERSION
+     * @see Constant#getProductVersion()
      * @deprecated as of 2.7.0, replaced by {@link #setTitle(Session)}
      */
     @Override
@@ -831,7 +831,7 @@ public class MainFrame extends AbstractFrame {
         strBuilder
                 .append(Constant.messages.getString("wirezap.desktop.name"))
                 .append(' ')
-                .append(Constant.PROGRAM_VERSION);
+                .append(Constant.getProductVersion());
         super.setTitle(strBuilder.toString());
     }
 
