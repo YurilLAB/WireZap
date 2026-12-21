@@ -27,7 +27,9 @@ They are skipped when the explicit local add-on mode is selected. GUI tests are 
 the jcstress tests (`:zap:jcstress`) and mutation testing (`:zap:pitest -Ppit.area=...`) run separately; see
 [Fuzzing, mutation and concurrency testing](docs/continuous-testing.md).
 
-Java CI checks the fork on Java 17 and 21 and runs the GUI tests under Xvfb. Its Gradle steps run through [`gradle-retry.sh`](.github/scripts/gradle-retry.sh), which runs Gradle again, up to three times, when the only failure was a repository refusing a download (Maven Central answers `429` when the hosted runners ask too often). Java CI and CodeQL support manual runs through
+Java CI checks the fork on Java 17 and 21 and runs the GUI tests under Xvfb. Six integration jobs use the same reproducible Linux archive as the Debian installer. The Windows packaging job retains Gradle's cached plugin metadata between runs and can download missing pinned add-ons. The Linux runners use [`gradle-retry.sh`](.github/scripts/gradle-retry.sh) for up to three attempts when a repository returns HTTP 429 or 5xx. A test or checksum failure stops the build even if another task reported a download error.
+
+Java CI and CodeQL support manual runs through
 GitHub Actions as well as their normal code-change triggers. For the packaged-wrapper suite, choose **Actions > Test Packaged Scans > Run workflow**. It also runs when a pull request or a push to `main` changes `docker/` or the workflow. The jobs cover the Python suite, worker cleanup on Windows and a real Docker control API session.
 Inherited upstream publishing, service uploads, scheduled external-target checks, and bot jobs are guarded to run only in `zaproxy/zaproxy`.
 Configure release destinations and integration targets for this project before adapting those jobs.
