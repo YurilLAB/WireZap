@@ -24,12 +24,14 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -259,6 +261,44 @@ class SpiderSignInWatchUnitTest {
         // Then
         assertThat(watch.unrevisited(), is(empty()));
         verify(stats, never()).counterInc(SpiderSignInWatch.STATS_SIGN_INS);
+    }
+
+    @Test
+    void shouldReadASignInWithALongJsonValue() {
+        // Given
+        watch.observe(redirect("/account", "/login"));
+        String body = "{\"photo\": \"" + "QUJD".repeat(50_000) + "\", \"password\": \"ZAP\"}";
+        // When
+        watch.observe(signIn("/login", "application/json", body));
+        // Then
+        assertThat(watch.unrevisited(), contains(SITE + "/account"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\\\"", "\"", "\\", "\" "})
+    void shouldNotStallOnALongBodyOfQuotes(String piece) {
+        // Given
+        watch.observe(redirect("/account", "/login"));
+        HttpMessage message = signIn("/login", "application/json", "{" + piece.repeat(200_000));
+        // When / Then
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> watch.observe(message));
+        assertThat(watch.unrevisited(), is(empty()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"a\\\"b\": 1, \"password\" : 2}",
+                "{\"note\": \"x\", \"user\": {\"pwd\":\"ZAP\"}}",
+                "{\"note\": \"ends with a slash \\\\\", \"password\": \"ZAP\"}"
+            })
+    void shouldFindAPasswordKeyNextToEscapesAndNesting(String body) {
+        // Given
+        watch.observe(redirect("/account", "/login"));
+        // When
+        watch.observe(signIn("/login", "application/json", body));
+        // Then
+        assertThat(watch.unrevisited(), contains(SITE + "/account"));
     }
 
     @Test

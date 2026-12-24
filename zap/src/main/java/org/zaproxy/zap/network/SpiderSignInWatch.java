@@ -95,7 +95,6 @@ public final class SpiderSignInWatch {
                     "passcode");
 
     private static final Pattern MULTIPART_NAME = Pattern.compile("name=\"([^\"]*)\"");
-    private static final Pattern JSON_KEY = Pattern.compile("\"((?:[^\"\\\\]|\\\\.)*)\"\\s*:");
     private static final Set<Integer> REFUSALS = Set.of(401, 403);
     private static final Set<Integer> TEMPORARY_REDIRECTS = Set.of(302, 303, 307);
 
@@ -324,10 +323,7 @@ public final class SpiderSignInWatch {
                 names.add(matcher.group(1));
             }
         } else if (contentType.contains("json")) {
-            Matcher matcher = JSON_KEY.matcher(body);
-            while (matcher.find()) {
-                names.add(matcher.group(1));
-            }
+            addJsonKeys(body, names);
         } else {
             for (String pair : body.split("&")) {
                 String name = pair.split("=", 2)[0];
@@ -339,6 +335,34 @@ public final class SpiderSignInWatch {
             }
         }
         return names;
+    }
+
+    /**
+     * Adds the text of each string that a colon follows. Reads the body once, by hand: a pattern
+     * for strings with escapes runs out of stack on a long value.
+     */
+    private static void addJsonKeys(String body, List<String> names) {
+        int start = -1;
+        for (int i = 0; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if (start >= 0 && c == '\\') {
+                i++;
+            } else if (c == '"') {
+                if (start < 0) {
+                    start = i + 1;
+                    continue;
+                }
+                int next = i + 1;
+                while (next < body.length() && Character.isWhitespace(body.charAt(next))) {
+                    next++;
+                }
+                if (next < body.length() && body.charAt(next) == ':') {
+                    names.add(body.substring(start, i));
+                }
+                start = -1;
+                i = next - 1;
+            }
+        }
     }
 
     private static Object currentSession() {
