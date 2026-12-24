@@ -36,6 +36,7 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
+import java.io.File;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -88,7 +89,12 @@ class FileExistenceScanRuleUnitTest extends WithConfigsTest {
 
     /** Where a value leads from the folder the application reads from, as a file system has it. */
     private static String resolved(String value) {
-        return Path.of("/srv/app/files/").resolve(value).normalize().toString();
+        return withSlashes(Path.of("/srv/app/files/").resolve(value).normalize());
+    }
+
+    /** The path as the application's server writes it, whatever system the test runs on. */
+    private static String withSlashes(Path path) {
+        return path.toString().replace(File.separatorChar, '/');
     }
 
     /** HTML as a careful application writes a value: every "/" and "." as a character reference. */
@@ -294,8 +300,9 @@ class FileExistenceScanRuleUnitTest extends WithConfigsTest {
         Function<String, String[]> writing =
                 value -> {
                     Path path = Path.of(resolved(value));
-                    if (path.getParent() != null && folders.contains(path.getParent().toString())) {
-                        written.add(path.toString());
+                    if (path.getParent() != null
+                            && folders.contains(withSlashes(path.getParent()))) {
+                        written.add(withSlashes(path));
                         return answer(200, "Now ready to write to file.");
                     }
                     return answer(200, "");

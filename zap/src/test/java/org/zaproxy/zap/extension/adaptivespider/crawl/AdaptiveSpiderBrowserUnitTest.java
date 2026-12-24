@@ -49,6 +49,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.parosproxy.paros.Constant;
 
 /**
  * The browser source with a real headless Chromium: what a page's scripts show is crawled, and
@@ -1757,9 +1758,14 @@ class AdaptiveSpiderBrowserUnitTest extends CrawlTestBase {
 
     @Test
     void aBrowserThatDoesNotStartLeavesTheCrawlToTheOtherSources() throws Exception {
-        Path notABrowser = Files.createTempFile("wirezap-not-a-browser", ".sh");
+        boolean windows = Constant.isWindows();
+        Path notABrowser = Files.createTempFile("wirezap-not-a-browser", windows ? ".cmd" : ".sh");
         try {
-            Files.writeString(notABrowser, "#!/bin/sh\necho nothing here >&2\nexit 3\n");
+            Files.writeString(
+                    notABrowser,
+                    windows
+                            ? "@echo nothing here 1>&2\r\n@exit /b 3\r\n"
+                            : "#!/bin/sh\necho nothing here >&2\nexit 3\n");
             notABrowser.toFile().setExecutable(true);
             FixtureSite site = shop();
             Crawler c =

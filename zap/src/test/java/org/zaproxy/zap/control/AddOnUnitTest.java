@@ -1009,7 +1009,8 @@ class AddOnUnitTest extends AddOnTestUtils {
         FileUtils.writeStringToFile(f, bom, StandardCharsets.UTF_8);
 
         try (FileSystem zipfs =
-                FileSystems.newFileSystem(URI.create("jar:file:" + addOnPath), new HashMap<>())) {
+                FileSystems.newFileSystem(
+                        URI.create("jar:" + addOnPath.toUri()), new HashMap<>())) {
             Files.copy(f.toPath(), zipfs.getPath(AddOn.BOM_FILE_NAME));
         }
 

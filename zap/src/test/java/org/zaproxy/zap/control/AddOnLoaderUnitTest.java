@@ -29,6 +29,7 @@ import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.Mockito.verify;
 
+import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -44,6 +45,7 @@ import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.dynamic.DynamicType;
 import net.bytebuddy.implementation.FixedValue;
 import net.bytebuddy.matcher.ElementMatchers;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -56,10 +58,31 @@ import org.zaproxy.zap.control.AddOn.InstallationStatus;
 /** Unit test for {@link AddOnLoader}. */
 class AddOnLoaderUnitTest extends AddOnTestUtils {
 
+    private final List<AddOnLoader> addOnLoaders = new ArrayList<>();
+
     @BeforeEach
     void createZapHome() throws Exception {
         Constant.setZapHome(newTempDir("home").toAbsolutePath().toString());
         Constant.setZapInstall(newTempDir("install").toAbsolutePath().toString());
+    }
+
+    /** Windows does not delete the add-on files that a class loader still has open. */
+    @AfterEach
+    void closeAddOnLoaders() throws Exception {
+        for (AddOnLoader addOnLoader : addOnLoaders) {
+            for (AddOn addOn : addOnLoader.getAddOnCollection().getAddOns()) {
+                if (addOn.getClassLoader() instanceof Closeable classLoader) {
+                    classLoader.close();
+                }
+            }
+            addOnLoader.close();
+        }
+    }
+
+    private AddOnLoader createAddOnLoader(File... dirs) {
+        AddOnLoader addOnLoader = new AddOnLoader(dirs);
+        addOnLoaders.add(addOnLoader);
+        return addOnLoader;
     }
 
     @ParameterizedTest
@@ -77,7 +100,7 @@ class AddOnLoaderUnitTest extends AddOnTestUtils {
         // Given
         File[] emptyDirectory = {newTempDir().toFile()};
         // When
-        AddOnLoader addOnLoader = new AddOnLoader(emptyDirectory);
+        AddOnLoader addOnLoader = createAddOnLoader(emptyDirectory);
         // Then
         assertThat(addOnLoader.getIdsAddOnsWithRunningIssuesSinceLastRun(), is(empty()));
         assertThat(addOnLoader.getAddOnCollection().getAddOns(), is(empty()));
@@ -91,7 +114,7 @@ class AddOnLoaderUnitTest extends AddOnTestUtils {
         createAddOnFile(dir, "addon2.zap");
         File[] dirWithAddOns = {dir.toFile()};
         // When
-        AddOnLoader addOnLoader = new AddOnLoader(dirWithAddOns);
+        AddOnLoader addOnLoader = createAddOnLoader(dirWithAddOns);
         // Then
         assertThat(addOnLoader.getIdsAddOnsWithRunningIssuesSinceLastRun(), is(empty()));
         assertThat(addOnLoader.getAddOnCollection().getAddOns(), hasSize(2));
@@ -110,7 +133,7 @@ class AddOnLoaderUnitTest extends AddOnTestUtils {
         String extensionA = "org.zaproxy.a.ExtensionA";
         String extensionB = "org.zaproxy.a.ExtensionB";
         createAddOnWithExtensions(dir, "addOnA", List.of(extensionA, extensionB));
-        AddOnLoader addOnLoader = new AddOnLoader(new File[] {dir.toFile()});
+        AddOnLoader addOnLoader = createAddOnLoader(dir.toFile());
         // When
         List<Extension> extensions = sorted(addOnLoader.getExtensions());
         // Then
@@ -131,7 +154,7 @@ class AddOnLoaderUnitTest extends AddOnTestUtils {
         createAddOnWithExtensions(dir, "addOnA", List.of(extensionA));
         String extensionB = "org.zaproxy.b.ExtensionB";
         createAddOnWithExtensions(dir, "addOnB", List.of(extensionB));
-        AddOnLoader addOnLoader = new AddOnLoader(new File[] {dir.toFile()});
+        AddOnLoader addOnLoader = createAddOnLoader(dir.toFile());
         // When
         List<Extension> extensions = sorted(addOnLoader.getExtensions());
         // Then
@@ -160,7 +183,7 @@ class AddOnLoaderUnitTest extends AddOnTestUtils {
                     }
                     return false;
                 });
-        AddOnLoader addOnLoader = new AddOnLoader(new File[] {dir.toFile()});
+        AddOnLoader addOnLoader = createAddOnLoader(dir.toFile());
         // When
         List<Extension> extensions = sorted(addOnLoader.getExtensions());
         // Then
@@ -191,7 +214,7 @@ class AddOnLoaderUnitTest extends AddOnTestUtils {
                     }
                     return false;
                 });
-        AddOnLoader addOnLoader = new AddOnLoader(new File[] {dir.toFile()});
+        AddOnLoader addOnLoader = createAddOnLoader(dir.toFile());
         addOnLoader.getExtensions();
         AddOn addOnA = getAddOn(addOnLoader, addOnIdA);
         AddOn addOnB = getAddOn(addOnLoader, addOnIdB);
@@ -239,7 +262,7 @@ class AddOnLoaderUnitTest extends AddOnTestUtils {
                     }
                     return false;
                 });
-        AddOnLoader addOnLoader = new AddOnLoader(new File[] {dir.toFile()});
+        AddOnLoader addOnLoader = createAddOnLoader(dir.toFile());
         addOnLoader.getExtensions();
         AddOn addOnA = getAddOn(addOnLoader, addOnIdA);
         AddOn addOnC = getAddOn(addOnLoader, addOnIdC);
@@ -262,7 +285,7 @@ class AddOnLoaderUnitTest extends AddOnTestUtils {
         createAddOnFile(dir, "addon2.zap");
         File[] dirWithAddOns = {dir.toFile()};
         // When
-        AddOnLoader addOnLoader = new AddOnLoader(dirWithAddOns);
+        AddOnLoader addOnLoader = createAddOnLoader(dirWithAddOns);
         // Then
         assertThat(addOnLoader.getIdsAddOnsWithRunningIssuesSinceLastRun(), is(empty()));
         assertThat(addOnLoader.getAddOnCollection().getAddOns(), hasSize(2));
@@ -283,12 +306,12 @@ class AddOnLoaderUnitTest extends AddOnTestUtils {
         File[] dirWithAddOns = {dir.toFile()};
         // When
         // 1st run
-        new AddOnLoader(dirWithAddOns);
+        createAddOnLoader(dirWithAddOns);
         // Now with issues
         createAddOnFile(
                 dir, "addon1.zap", manifest -> appendAddOnDependencies(manifest, "missingId"));
         // 2nd run
-        AddOnLoader addOnLoader = new AddOnLoader(dirWithAddOns);
+        AddOnLoader addOnLoader = createAddOnLoader(dirWithAddOns);
         // Then
         assertThat(addOnLoader.getIdsAddOnsWithRunningIssuesSinceLastRun(), contains("addon1"));
         assertThat(addOnLoader.getAddOnCollection().getAddOns(), hasSize(2));
@@ -310,12 +333,12 @@ class AddOnLoaderUnitTest extends AddOnTestUtils {
         File[] dirWithAddOns = {dir.toFile()};
         // When
         // 1st run
-        new AddOnLoader(dirWithAddOns);
+        createAddOnLoader(dirWithAddOns);
         // Now with extension issues
         createAddOnFile(
                 dir, "addon1.zap", manifest -> appendExtensionWithIssues(manifest, "addon3"));
         // 2nd run
-        AddOnLoader addOnLoader = new AddOnLoader(dirWithAddOns);
+        AddOnLoader addOnLoader = createAddOnLoader(dirWithAddOns);
         // Then
         assertThat(addOnLoader.getIdsAddOnsWithRunningIssuesSinceLastRun(), contains("addon1"));
         assertThat(addOnLoader.getAddOnCollection().getAddOns(), hasSize(2));
@@ -333,7 +356,7 @@ class AddOnLoaderUnitTest extends AddOnTestUtils {
         Path dir = newTempDir();
         String addOnId = "id";
         createAddOnFile(dir, addOnId + ".zap");
-        AddOnLoader addOnLoader = new AddOnLoader(new File[] {dir.toFile()});
+        AddOnLoader addOnLoader = createAddOnLoader(dir.toFile());
         AddOn addOn = getAddOn(addOnLoader, addOnId);
         // When
         addOnLoader.removeAddOn(addOn, false, AddOnLoader.NULL_CALLBACK);
@@ -348,7 +371,7 @@ class AddOnLoaderUnitTest extends AddOnTestUtils {
         Path dir = Paths.get(Constant.getZapInstall(), Constant.FOLDER_PLUGIN);
         String addOnId = "id";
         createAddOnFile(dir, addOnId + ".zap");
-        AddOnLoader addOnLoader = new AddOnLoader(new File[] {dir.toFile()});
+        AddOnLoader addOnLoader = createAddOnLoader(dir.toFile());
         AddOn addOn = getAddOn(addOnLoader, addOnId);
         // When
         addOnLoader.removeAddOn(addOn, false, AddOnLoader.NULL_CALLBACK);
@@ -363,7 +386,7 @@ class AddOnLoaderUnitTest extends AddOnTestUtils {
         Path dir = Paths.get(Constant.getZapInstall(), Constant.FOLDER_PLUGIN);
         String addOnId = "id";
         createAddOnFile(dir, addOnId + ".zap");
-        AddOnLoader addOnLoader = new AddOnLoader(new File[] {dir.toFile()});
+        AddOnLoader addOnLoader = createAddOnLoader(dir.toFile());
         AddOn addOn = getAddOn(addOnLoader, addOnId);
         addOn.setMandatory(true);
         // When
