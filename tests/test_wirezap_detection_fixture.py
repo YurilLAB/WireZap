@@ -149,7 +149,7 @@ class DetectionGraderTest(unittest.TestCase):
             jobs = plan(site, Path("/tmp/alerts.json"), chrome=True)["jobs"]
             self.assertEqual([job["type"] for job in jobs], ["spider", "spiderClient", "passiveScan-wait",
                                                              "activeScan", "passiveScan-wait", "export", "report"])
-            self.assertEqual(jobs[5]["parameters"]["fileName"], "/tmp/session.har")
+            self.assertEqual(jobs[5]["parameters"]["fileName"], str(Path("/tmp/session.har")))
             policy = jobs[3]["policyDefinition"]
             self.assertEqual(policy["defaultThreshold"], "off")
             # PTK's own rule runs its browser engines, as the packaged full scan does.

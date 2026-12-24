@@ -51,7 +51,7 @@ class ReportOutputFailureTest(unittest.TestCase):
                                 stderr=subprocess.PIPE, timeout=10,
                             )
                         self.assertEqual(failed.returncode, 1)
-                        self.assertEqual(failed.stderr, b"Could not write the report to standard output.\n")
+                        self.assertEqual(failed.stderr, b"Could not write the report to standard output." + os.linesep.encode())
 
     def test_pipe_with_no_reader(self):
         self.check_sink(closed_pipe)

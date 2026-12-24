@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -180,7 +181,7 @@ class AssessmentCommandTest(unittest.TestCase):
             result = cli(value)
             self.assertEqual(result.returncode, 1)
             self.assertEqual(result.stdout, b"")
-            self.assertEqual(result.stderr, b"Invalid WireZap assessment record.\n")
+            self.assertEqual(result.stderr, b"Invalid WireZap assessment record." + os.linesep.encode())
 
 
 if __name__ == "__main__":

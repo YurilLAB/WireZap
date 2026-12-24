@@ -196,7 +196,7 @@ class EditionPlanReportTest(unittest.TestCase):
         from types import SimpleNamespace
         plan = edition_plan(SimpleNamespace(base=BASE), Path("/tmp/out/alerts.json"), chrome=False)
         export = next(job for job in plan["jobs"] if job["type"] == "export")
-        self.assertEqual(export["parameters"]["fileName"], "/tmp/out/" + SESSION_HAR)
+        self.assertEqual(export["parameters"]["fileName"], str(Path("/tmp/out") / SESSION_HAR))
         self.assertEqual(plan["jobs"][1]["parameters"]["browserId"], "firefox-headless")
 
 

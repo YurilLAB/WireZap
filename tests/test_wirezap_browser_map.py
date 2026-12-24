@@ -275,7 +275,7 @@ class BrowserMapTests(unittest.TestCase):
             self.assertEqual((output.returncode, output.stdout, output.stderr), (3, b"", b""))
             with ZipFile(root / "wirezap-browser-states.zip") as archive:
                 self.assertEqual(archive.namelist(), ["report.json"])
-                self.assertEqual(archive.read("report.json"), plain.stdout)
+                self.assertEqual(archive.read("report.json"), plain.stdout.replace(os.linesep.encode(), b"\n"))
                 self.assertEqual(archive.getinfo("report.json").date_time, (1980, 1, 1, 0, 0, 0))
             cap.unlink()
             missing = subprocess.run(cmd, cwd=ROOT, capture_output=True)

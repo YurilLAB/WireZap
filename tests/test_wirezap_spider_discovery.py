@@ -46,7 +46,8 @@ class BrowserLaunchTest(unittest.TestCase):
     def launch(self, *, chrome, root):
         with TemporaryDirectory() as tmp, \
                 patch.object(live_wirezap_spider_discovery, "run_fixture_job", return_value=("finished", 0)) as run, \
-                patch.object(live_wirezap_spider_discovery.os, "geteuid", return_value=0 if root else 1000):
+                patch.object(live_wirezap_spider_discovery.os, "geteuid", create=True,
+                             return_value=0 if root else 1000):
             work = Path(tmp)
             browser = work / "browser-binary"
             browser.touch()

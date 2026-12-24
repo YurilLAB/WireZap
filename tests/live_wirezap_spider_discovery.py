@@ -396,7 +396,7 @@ def launch_fixture_plan(plan, installation, browser, work, timeout, *, stdout=No
     if chrome:
         # The bundled ChromeDriver must match the browser's major version.
         setting = "selenium.chromeBinary=" + str(browser)
-        if os.geteuid() == 0:
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
             # Chrome will not start as root with its sandbox, for example in a container.
             sandbox = ["-config", "selenium.chromeArgs.arg(0).argument=--no-sandbox",
                        "-config", "selenium.chromeArgs.arg(0).enabled=true"]

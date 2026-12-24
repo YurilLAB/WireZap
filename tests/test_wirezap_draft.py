@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -30,7 +31,7 @@ class IssueDraftTest(unittest.TestCase):
         result = run_draft(raw, "--finding", finding_id)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
-        self.assertEqual(result.stdout.decode(), "\n".join((
+        self.assertEqual(result.stdout.decode(), os.linesep.join((
             f"Review WireZap finding {finding_id[4:16]} for rule 1",
             "",
             f"Finding ID {finding_id}",

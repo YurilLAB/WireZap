@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -44,7 +45,7 @@ class ComparisonCommandTest(unittest.TestCase):
 
     def assert_invalid(self, result):
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (1, b"", b"Invalid WireZap comparison input.\n"))
+                         (1, b"", b"Invalid WireZap comparison input." + os.linesep.encode()))
 
     def test_matching_finding_reports_its_two_distinct_verdicts(self):
         self.before["findings"][0]["evidence"] = "private-evidence-canary"

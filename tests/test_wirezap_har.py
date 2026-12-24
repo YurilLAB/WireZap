@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -95,7 +96,7 @@ class HarCoverageTest(unittest.TestCase):
     def assert_redacted_error(self, result):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, b"")
-        self.assertEqual(result.stderr, b"Invalid WireZap assessment record.\n")
+        self.assertEqual(result.stderr, b"Invalid WireZap assessment record." + os.linesep.encode())
 
     def test_exact_utf8_and_binary_encoded_bodies_count_once(self):
         binary = {"encoding": "base64", "text": base64.b64encode(BODY.encode()).decode()}

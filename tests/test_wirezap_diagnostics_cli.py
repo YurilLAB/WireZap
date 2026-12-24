@@ -75,7 +75,7 @@ class DiagnosticsCommandTest(unittest.TestCase):
         result = self.run_cli(record, self.destination)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, b"")
-        self.assertEqual(result.stderr, b"Invalid WireZap assessment record.\n")
+        self.assertEqual(result.stderr, b"Invalid WireZap assessment record." + os.linesep.encode())
         self.assertFalse(self.destination.exists())
 
     def test_existing_file_cannot_be_replaced_or_truncated(self):
@@ -84,7 +84,7 @@ class DiagnosticsCommandTest(unittest.TestCase):
         result = self.run_cli(record, self.destination)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, b"")
-        self.assertEqual(result.stderr, b"Could not write private route diagnostics.\n")
+        self.assertEqual(result.stderr, b"Could not write private route diagnostics." + os.linesep.encode())
         self.assertEqual(self.destination.read_bytes(), b"existing-private-file")
         self.assertEqual(set(self.root.iterdir()), {self.capture, self.destination})
 
@@ -96,7 +96,7 @@ class DiagnosticsCommandTest(unittest.TestCase):
         result = self.run_cli(record, self.destination)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, b"")
-        self.assertEqual(result.stderr, b"Could not write private route diagnostics.\n")
+        self.assertEqual(result.stderr, b"Could not write private route diagnostics." + os.linesep.encode())
         self.assertEqual(self.destination.readlink(), target)
         self.assertFalse(target.exists())
         self.assertEqual(set(self.root.iterdir()), {self.capture, self.destination})
