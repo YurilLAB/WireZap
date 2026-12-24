@@ -175,7 +175,7 @@ published, which Java CI's gates then check again. Listing the pinned version it
 | Add-on | Pinned | Skipped | Why |
 | --- | --- | --- | --- |
 | Client (`client`) | 0.35.0 | 0.36.0 | With 0.36.0 and the other updates of 21 December 2026, the Client Spider reached 30 of the 37 pages of the museum maze where 32 is the baseline. 0.36.0 makes the browser stop waiting for slow pages sooner. |
-| OWASP PTK (`ptk`) | 0.11.0 | 0.12.0 | With 0.12.0, which bundles PTK 10.0.0 and its new catalogues, PTK reported DOM XSS on the corpus page `/scripted/`, whose script writes only fixed addresses to `location.href`. Browser-edition precision fell from 0.909 to 0.833. |
+| OWASP PTK (`ptk`) | 0.11.0 | 0.12.0, 0.13.0 | With 0.12.0, which bundles PTK 10.0.0 and its new catalogues, PTK reported DOM XSS on the corpus page `/scripted/`, whose script writes only fixed addresses to `location.href`. Browser-edition precision fell from 0.909 to 0.833. 0.13.0 ships the same browser files as 0.12.0, byte for byte; only its ZAP side changed. |
 
 To release a hold, remove the version from `skippedVersions`, pin it, and let Java CI's gates pass with it.
 

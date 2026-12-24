@@ -145,6 +145,7 @@ addOns:
   hash: "SHA-256:24dc508dcf9e5fa2a5ba4524560ed60594a9aadeb6127d2f1b9a8e713eec3c95"
   skippedVersions:
   - "0.12.0"
+  - "0.13.0"
 - id: "quickstart"
   url: "https://github.com/zaproxy/zap-extensions/releases/download/quickstart-v60/quickstart-release-60.zap"
   hash: "SHA-256:5b826775cd2a3b312bd54c36b59a354a5ced680be0e32f7317c142022f40e45e"
