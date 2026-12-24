@@ -23,8 +23,16 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.parosproxy.paros.Constant;
 
 /** Unit test for {@link LangImporter}. */
 class LangImporterUnitTest {
@@ -58,5 +66,34 @@ class LangImporterUnitTest {
         for (String file : resourceFiles) {
             assertThat(file, pattern.matcher(file).matches(), is(equalTo(false)));
         }
+    }
+
+    @Test
+    void shouldOnlyWriteInsideTheInstallDirectory(@TempDir Path dir) throws Exception {
+        // Given
+        Path install = Files.createDirectories(dir.resolve("install"));
+        Files.createDirectories(install.resolve("lang"));
+        Path pack = dir.resolve("pack.zip");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(pack))) {
+            for (String name :
+                    List.of("../Messages_de.properties", "lang/Messages_fr.properties")) {
+                zip.putNextEntry(new ZipEntry(name));
+                zip.write("a=b".getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+        String previous = Constant.getZapInstall();
+        try {
+            Constant.setZapInstall(install.toString());
+            // When
+            LangImporter.importLanguagePack(pack.toString());
+        } finally {
+            Constant.setZapInstall(previous);
+        }
+        // Then
+        assertThat(Files.exists(dir.resolve("Messages_de.properties")), is(equalTo(false)));
+        assertThat(
+                Files.readString(install.resolve("lang/Messages_fr.properties")),
+                is(equalTo("a=b")));
     }
 }

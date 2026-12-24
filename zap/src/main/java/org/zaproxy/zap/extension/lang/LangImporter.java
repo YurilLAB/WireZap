@@ -50,6 +50,7 @@ public final class LangImporter {
 
     public static String importLanguagePack(String languagePack) {
         Pattern includedFilesPattern = createIncludedFilesPattern();
+        Path installDir = Paths.get(Constant.getZapInstall()).toAbsolutePath().normalize();
 
         int langFileCount = 0;
         String message = "";
@@ -69,10 +70,12 @@ public final class LangImporter {
                         byte[] buffer = new byte[2048];
                         String name = zipEntry.getName();
 
-                        if (includedFilesPattern.matcher(name).find()) {
+                        Path outputFile = installDir.resolve(name).normalize();
+
+                        if (includedFilesPattern.matcher(name).find()
+                                && outputFile.startsWith(installDir)) {
                             langFileCount++;
 
-                            Path outputFile = Paths.get(Constant.getZapInstall(), name);
                             try (BufferedOutputStream bos =
                                     new BufferedOutputStream(
                                             Files.newOutputStream(outputFile), buffer.length)) {
